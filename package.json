@@ -1,0 +1,17 @@
+{
+  "name": "tuimao-workbench",
+  "version": "1.0.0",
+  "private": true,
+  "description": "腿毛工作台 — 央国企高层次人才猎头本地化 AI 工作台",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix client",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client",
+    "dev": "npx concurrently -n API,WEB -c cyan,blue \"npm run dev:server\" \"npm run dev:client\"",
+    "build": "npm run build --prefix client && npm run build --prefix server",
+    "start": "NODE_ENV=production node server/dist/index.js"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

@@ -1,0 +1,142 @@
+import { Router } from 'express';
+import { db, getSetting, setSetting } from '../db/database.js';
+import { callSpecificProvider, ModelProvider } from '../services/llm.js';
+import { sendMacNotification } from '../services/notifier.js';
+
+export const settingsRouter = Router();
+
+function maskKey(key: string): string {
+  if (!key || key.length < 8) return key ? '••••' : '';
+  return `${key.slice(0, 4)}••••••${key.slice(-4)}`;
+}
+
+settingsRouter.get('/', (_req, res) => {
+  const providers = (db.prepare('SELECT * FROM model_providers ORDER BY created_at ASC').all() as unknown as ModelProvider[]).map(
+    (p) => ({
+      ...p,
+      has_api_key: Boolean(p.api_key && p.api_key.trim()),
+      api_key_masked: maskKey(p.api_key),
+      api_key: '', // Never expose raw key back to client unless needed
+    })
+  );
+
+  let reminderTimes: string[] = ['09:30', '14:30', '17:30'];
+  try {
+    reminderTimes = JSON.parse(getSetting('reminder_times', '["09:30","14:30","17:30"]'));
+  } catch {}
+
+  res.json({
+    providers,
+    app: {
+      daily_outreach_target: Number(getSetting('daily_outreach_target', '50')) || 50,
+      reminder_enabled: getSetting('reminder_enabled', 'true') === 'true',
+      reminder_times: reminderTimes,
+      stale_demand_days: Number(getSetting('stale_demand_days', '5')) || 5,
+    },
+  });
+});
+
+settingsRouter.post('/providers', (req, res) => {
+  const { name, vendor = 'custom', base_url, api_key = '', model_name, supports_vision = true } = req.body;
+  if (!name || !base_url || !model_name) {
+    return res.status(400).json({ error: '请填写厂商名称、Base URL 和模型名称' });
+  }
+  const id = `custom-${Date.now()}`;
+  db.prepare(`
+    INSERT INTO model_providers (id, name, vendor, base_url, api_key, model_name, supports_vision, enabled)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+  `).run(id, name.trim(), vendor, base_url.trim(), api_key.trim(), model_name.trim(), supports_vision ? 1 : 0);
+
+  res.status(201).json({ id });
+});
+
+settingsRouter.put('/providers/:id', (req, res) => {
+  const id = req.params.id;
+  const existing = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
+  if (!existing) return res.status(404).json({ error: '模型配置不存在' });
+
+  const b = req.body;
+  const nextApiKey =
+    typeof b.api_key === 'string' && b.api_key.trim() !== '' ? b.api_key.trim() : existing.api_key;
+  const nextEnabled = b.enabled !== undefined ? (b.enabled ? 1 : 0) : existing.enabled;
+
+  if (b.is_default_text) {
+    db.prepare('UPDATE model_providers SET is_default_text = 0').run();
+  }
+  if (b.is_default_vision) {
+    db.prepare('UPDATE model_providers SET is_default_vision = 0').run();
+  }
+
+  db.prepare(`
+    UPDATE model_providers SET
+      name = ?, base_url = ?, api_key = ?, model_name = ?,
+      supports_vision = ?, enabled = ?,
+      is_default_text = ?, is_default_vision = ?,
+      updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(
+    b.name ?? existing.name,
+    b.base_url ?? existing.base_url,
+    nextApiKey,
+    b.model_name ?? existing.model_name,
+    b.supports_vision !== undefined ? (b.supports_vision ? 1 : 0) : existing.supports_vision,
+    nextEnabled,
+    b.is_default_text !== undefined ? (b.is_default_text ? 1 : 0) : existing.is_default_text,
+    b.is_default_vision !== undefined ? (b.is_default_vision ? 1 : 0) : existing.is_default_vision,
+    id
+  );
+
+  res.json({ ok: true });
+});
+
+settingsRouter.delete('/providers/:id', (req, res) => {
+  db.prepare('DELETE FROM model_providers WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+settingsRouter.post('/providers/:id/test', async (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
+    if (!existing) return res.status(404).json({ error: '模型配置不存在' });
+
+    const testProvider: ModelProvider = {
+      ...existing,
+      base_url: req.body.base_url || existing.base_url,
+      model_name: req.body.model_name || existing.model_name,
+      api_key: req.body.api_key?.trim() || existing.api_key,
+    };
+
+    const result = await callSpecificProvider(testProvider, {
+      messages: [{ role: 'user', content: '请只回复两个字：连通' }],
+      maxTokens: 32,
+      temperature: 0,
+    });
+
+    res.json({
+      ok: true,
+      reply: result.content.slice(0, 60),
+      latencyMs: result.latencyMs,
+      modelName: result.modelName,
+    });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message || '连通性测试失败' });
+  }
+});
+
+settingsRouter.put('/app', (req, res) => {
+  const { daily_outreach_target, reminder_enabled, reminder_times, stale_demand_days } = req.body;
+  if (daily_outreach_target !== undefined) setSetting('daily_outreach_target', String(daily_outreach_target));
+  if (reminder_enabled !== undefined) setSetting('reminder_enabled', String(Boolean(reminder_enabled)));
+  if (Array.isArray(reminder_times)) setSetting('reminder_times', JSON.stringify(reminder_times));
+  if (stale_demand_days !== undefined) setSetting('stale_demand_days', String(stale_demand_days));
+  res.json({ ok: true });
+});
+
+settingsRouter.post('/test-notification', async (_req, res) => {
+  const sent = await sendMacNotification(
+    '腿毛工作台 · 提醒测试',
+    'macOS 原生桌面提醒已就绪，每日将按时提醒您完成 50 条寻访打卡！'
+  );
+  res.json({ ok: sent });
+});

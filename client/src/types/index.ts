@@ -1,0 +1,216 @@
+export interface Demand {
+  id: number;
+  category: 'non_special' | 'special';
+  start_time: string;
+  group_name: string;
+  company_name: string;
+  priority: '重点关注' | '佛系推进' | '基本无反馈' | '已停止' | string;
+  directions: string;
+  requirements: string;
+  location: string;
+  contact_person: string;
+  notes: string;
+  talent_cc: number;
+  talent_bsh: number;
+  talent_phd: number;
+  max_age: number | null;
+  min_degree: string;
+  min_work_years: number | null;
+  salary_min: number | null;
+  salary_max: number | null;
+  school_requirement: string;
+  is_confidential: number;
+  confidential_note: string;
+  no_ai_comment: number;
+  doc_summary: string;
+  attachment_count?: number;
+  rec_count?: number;
+  interview_count?: number;
+  onboard_count?: number;
+  attachments?: DemandAttachment[];
+  recommendations?: any[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DemandAttachment {
+  id: number;
+  demand_id: number;
+  file_name: string;
+  stored_path: string;
+  file_size: number;
+  mime_type: string;
+  extracted_text: string;
+  ai_summary: string;
+  created_at: string;
+}
+
+export interface Candidate {
+  id: number;
+  name: string;
+  status: string;
+  highest_degree: string;
+  university: string;
+  school_tags: string[];
+  work_years: number | null;
+  overseas_years: number | null;
+  gender: string;
+  age: number | null;
+  expected_salary_min: number | null;
+  expected_salary_max: number | null;
+  expected_salary_text: string;
+  talent_types: string[];
+  current_company: string;
+  current_title: string;
+  location: string;
+  phone: string;
+  email: string;
+  wechat: string;
+  skills: string[];
+  summary: string;
+  raw_resume_text: string;
+  resume_file_name: string;
+  resume_stored_path: string;
+  notes: string;
+  rec_count?: number;
+  activity_count?: number;
+  activities?: CandidateActivity[];
+  recommendations?: CandidateRecommendation[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CandidateActivity {
+  id: number;
+  candidate_id: number;
+  candidate_name?: string;
+  channel: string;
+  activity_type: string;
+  content: string;
+  old_status: string;
+  new_status: string;
+  screenshot_path: string;
+  created_at: string;
+}
+
+export interface CandidateRecommendation {
+  id: number;
+  candidate_id: number;
+  demand_id: number;
+  stage: string;
+  match_score: number | null;
+  match_reason: string;
+  risk_notes: string;
+  company_name?: string;
+  group_name?: string;
+  priority?: string;
+  location?: string;
+  is_confidential?: number;
+  confidential_note?: string;
+  no_ai_comment?: number;
+  updated_at: string;
+}
+
+export interface HardCheckItem {
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface MatchResultItem {
+  demand_id: number;
+  candidate_id: number;
+  company_name: string;
+  group_name: string;
+  category: string;
+  priority: string;
+  location: string;
+  directions: string;
+  candidate_name: string;
+  candidate_university: string;
+  candidate_degree: string;
+  candidate_school_tags: string[];
+  score: number;
+  hard_checks: HardCheckItem[];
+  hard_pass: boolean;
+  reason: string;
+  risks: string[];
+  confidential_alert: string;
+  no_ai_comment: boolean;
+}
+
+export interface ModelProvider {
+  id: string;
+  name: string;
+  vendor: string;
+  base_url: string;
+  api_key: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  model_name: string;
+  supports_vision: number;
+  enabled: number;
+  is_default_text: number;
+  is_default_vision: number;
+}
+
+export interface DashboardData {
+  today: {
+    checkin_date: string;
+    boss_count: number;
+    liepin_count: number;
+    linkedin_count: number;
+    target_count: number;
+    total: number;
+    note: string;
+  };
+  funnel: {
+    outreach_total: number;
+    candidates_total: number;
+    active_demands: number;
+    recommended: number;
+    interviewing: number;
+    salary_talk: number;
+    onboarded: number;
+  };
+  gapDemands: Demand[];
+  checkinHistory: Array<{
+    checkin_date: string;
+    boss_count: number;
+    liepin_count: number;
+    linkedin_count: number;
+    target_count: number;
+    total: number;
+  }>;
+  recentActivities: CandidateActivity[];
+  hasConfiguredModel: boolean;
+}
+
+export type PageKey = 'dashboard' | 'demands' | 'candidates' | 'matching' | 'settings';
+
+export const CANDIDATE_STATUSES = [
+  '新入库',
+  '已触达',
+  '沟通中',
+  '已推荐',
+  '面试中',
+  '谈薪中',
+  'Offer',
+  '已入职',
+  '暂不考虑',
+] as const;
+
+export const REC_STAGES = [
+  '待推荐',
+  '已推荐',
+  '面试中',
+  '谈薪中',
+  'Offer',
+  '已入职',
+  '已淘汰',
+] as const;
+
+export const PRIORITIES = ['重点关注', '佛系推进', '基本无反馈', '已停止'] as const;
+export const DEGREES = ['博士后', '博士', '硕士', '本科', '其他'] as const;
+export const SCHOOL_TAG_OPTIONS = ['QS50', 'QS100', 'QS200', 'C9', '985', '211', '海外高校', '双一流'] as const;
+export const TALENT_TYPE_OPTIONS = ['CC', 'BSH', '应届博士', '社招'] as const;

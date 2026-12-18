@@ -1,0 +1,386 @@
+import { Router } from 'express';
+import multer from 'multer';
+import path from 'node:path';
+import fs from 'node:fs';
+import { db, UPLOADS_DIR } from '../db/database.js';
+import {
+  extractHardRulesFromText,
+  extractTextFromFile,
+  parseDemandsExcel,
+  parseDemandWithAI,
+} from '../services/parser.js';
+import { callLLM, getActiveProvider } from '../services/llm.js';
+
+export const demandsRouter = Router();
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+    cb(null, safeName);
+  },
+});
+const upload = multer({ storage, limits: { fileSize: 30 * 1024 * 1024 } });
+
+function decodeOriginalName(raw: string): string {
+  try {
+    return Buffer.from(raw, 'latin1').toString('utf8');
+  } catch {
+    return raw;
+  }
+}
+
+demandsRouter.get('/', (req, res) => {
+  const { category, priority, q, only_gap } = req.query;
+  const conditions: string[] = [];
+  const params: any[] = [];
+
+  if (category && category !== 'all') {
+    conditions.push('d.category = ?');
+    params.push(String(category));
+  }
+  if (priority && priority !== 'all') {
+    conditions.push('d.priority = ?');
+    params.push(String(priority));
+  }
+  if (q && String(q).trim()) {
+    const like = `%${String(q).trim()}%`;
+    conditions.push(
+      '(d.company_name LIKE ? OR d.group_name LIKE ? OR d.directions LIKE ? OR d.requirements LIKE ? OR d.location LIKE ? OR d.contact_person LIKE ? OR d.notes LIKE ?)'
+    );
+    params.push(like, like, like, like, like, like, like);
+  }
+  if (only_gap === 'true') {
+    conditions.push(`d.priority != '已停止' AND NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.demand_id = d.id)`);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const rows = db
+    .prepare(`
+      SELECT
+        d.*,
+        (SELECT COUNT(*) FROM demand_attachments a WHERE a.demand_id = d.id) as attachment_count,
+        (SELECT COUNT(*) FROM recommendations r WHERE r.demand_id = d.id) as rec_count,
+        (SELECT COUNT(*) FROM recommendations r WHERE r.demand_id = d.id AND r.stage = '面试中') as interview_count,
+        (SELECT COUNT(*) FROM recommendations r WHERE r.demand_id = d.id AND r.stage = '已入职') as onboard_count
+      FROM demands d
+      ${whereClause}
+      ORDER BY
+        CASE d.priority
+          WHEN '重点关注' THEN 1
+          WHEN '佛系推进' THEN 2
+          WHEN '基本无反馈' THEN 3
+          WHEN '已停止' THEN 4
+          ELSE 5
+        END,
+        d.id DESC
+    `)
+    .all(...params);
+
+  res.json(rows);
+});
+
+demandsRouter.get('/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const demand = db.prepare('SELECT * FROM demands WHERE id = ?').get(id);
+  if (!demand) return res.status(404).json({ error: '需求不存在' });
+
+  const attachments = db
+    .prepare('SELECT * FROM demand_attachments WHERE demand_id = ? ORDER BY created_at DESC')
+    .all(id);
+
+  const recommendations = db
+    .prepare(`
+      SELECT r.*, c.name as candidate_name, c.highest_degree, c.university, c.school_tags, c.status as candidate_status
+      FROM recommendations r
+      JOIN candidates c ON c.id = r.candidate_id
+      WHERE r.demand_id = ?
+      ORDER BY r.updated_at DESC
+    `)
+    .all(id);
+
+  res.json({ ...demand, attachments, recommendations });
+});
+
+demandsRouter.post('/', (req, res) => {
+  const b = req.body;
+  if (!b.company_name || !String(b.company_name).trim()) {
+    return res.status(400).json({ error: '请填写客户公司名称' });
+  }
+
+  const autoRules = extractHardRulesFromText(b.requirements || '', b.notes || '');
+
+  const stmt = db.prepare(`
+    INSERT INTO demands (
+      category, start_time, group_name, company_name, priority, directions, requirements,
+      location, contact_person, notes, talent_cc, talent_bsh, talent_phd,
+      max_age, min_degree, min_work_years, salary_min, salary_max, school_requirement,
+      is_confidential, confidential_note, no_ai_comment
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const info = stmt.run(
+    b.category === 'special' ? 'special' : 'non_special',
+    b.start_time || '',
+    b.group_name || '',
+    String(b.company_name).trim(),
+    b.priority || '重点关注',
+    b.directions || '',
+    b.requirements || '',
+    b.location || '',
+    b.contact_person || '',
+    b.notes || '',
+    b.talent_cc ? 1 : 0,
+    b.talent_bsh ? 1 : 0,
+    b.talent_phd ? 1 : 0,
+    b.max_age ?? autoRules.max_age,
+    b.min_degree ?? autoRules.min_degree,
+    b.min_work_years ?? autoRules.min_work_years,
+    b.salary_min ?? autoRules.salary_min,
+    b.salary_max ?? autoRules.salary_max,
+    b.school_requirement ?? autoRules.school_requirement,
+    b.is_confidential !== undefined ? (b.is_confidential ? 1 : 0) : autoRules.is_confidential,
+    b.confidential_note ?? autoRules.confidential_note,
+    b.no_ai_comment !== undefined ? (b.no_ai_comment ? 1 : 0) : autoRules.no_ai_comment
+  );
+
+  const created = db.prepare('SELECT * FROM demands WHERE id = ?').get(info.lastInsertRowid);
+  res.status(201).json(created);
+});
+
+demandsRouter.put('/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM demands WHERE id = ?').get(id) as any;
+  if (!existing) return res.status(404).json({ error: '需求不存在' });
+
+  const b = req.body;
+  const reqText = b.requirements !== undefined ? b.requirements : existing.requirements;
+  const notesText = b.notes !== undefined ? b.notes : existing.notes;
+  const autoRules = extractHardRulesFromText(reqText, notesText);
+
+  db.prepare(`
+    UPDATE demands SET
+      category = ?, start_time = ?, group_name = ?, company_name = ?, priority = ?,
+      directions = ?, requirements = ?, location = ?, contact_person = ?, notes = ?,
+      talent_cc = ?, talent_bsh = ?, talent_phd = ?,
+      max_age = ?, min_degree = ?, min_work_years = ?, salary_min = ?, salary_max = ?,
+      school_requirement = ?, is_confidential = ?, confidential_note = ?, no_ai_comment = ?,
+      updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(
+    b.category ?? existing.category,
+    b.start_time ?? existing.start_time,
+    b.group_name ?? existing.group_name,
+    b.company_name ?? existing.company_name,
+    b.priority ?? existing.priority,
+    b.directions ?? existing.directions,
+    reqText,
+    b.location ?? existing.location,
+    b.contact_person ?? existing.contact_person,
+    notesText,
+    b.talent_cc !== undefined ? (b.talent_cc ? 1 : 0) : existing.talent_cc,
+    b.talent_bsh !== undefined ? (b.talent_bsh ? 1 : 0) : existing.talent_bsh,
+    b.talent_phd !== undefined ? (b.talent_phd ? 1 : 0) : existing.talent_phd,
+    b.max_age !== undefined ? b.max_age : autoRules.max_age,
+    b.min_degree !== undefined ? b.min_degree : autoRules.min_degree,
+    b.min_work_years !== undefined ? b.min_work_years : autoRules.min_work_years,
+    b.salary_min !== undefined ? b.salary_min : autoRules.salary_min,
+    b.salary_max !== undefined ? b.salary_max : autoRules.salary_max,
+    b.school_requirement !== undefined ? b.school_requirement : autoRules.school_requirement,
+    b.is_confidential !== undefined ? (b.is_confidential ? 1 : 0) : autoRules.is_confidential,
+    b.confidential_note !== undefined ? b.confidential_note : autoRules.confidential_note,
+    b.no_ai_comment !== undefined ? (b.no_ai_comment ? 1 : 0) : autoRules.no_ai_comment,
+    id
+  );
+
+  const updated = db.prepare('SELECT * FROM demands WHERE id = ?').get(id);
+  res.json(updated);
+});
+
+demandsRouter.delete('/:id', (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM demands WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+demandsRouter.post('/import-excel', upload.single('file'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: '请上传 Excel (.xlsx/.xls) 台账文件' });
+    const parsedRows = parseDemandsExcel(req.file.path);
+
+    let inserted = 0;
+    let skipped = 0;
+
+    const findDup = db.prepare(
+      'SELECT id FROM demands WHERE category = ? AND company_name = ? AND directions = ? LIMIT 1'
+    );
+    const insertStmt = db.prepare(`
+      INSERT INTO demands (
+        category, start_time, group_name, company_name, priority, directions, requirements,
+        location, contact_person, notes, talent_cc, talent_bsh, talent_phd,
+        max_age, min_degree, min_work_years, salary_min, salary_max, school_requirement,
+        is_confidential, confidential_note, no_ai_comment
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const row of parsedRows) {
+      const exists = findDup.get(row.category, row.company_name, row.directions);
+      if (exists) {
+        skipped++;
+        continue;
+      }
+      insertStmt.run(
+        row.category,
+        row.start_time,
+        row.group_name,
+        row.company_name,
+        row.priority,
+        row.directions,
+        row.requirements,
+        row.location,
+        row.contact_person,
+        row.notes,
+        row.talent_cc,
+        row.talent_bsh,
+        row.talent_phd,
+        row.max_age,
+        row.min_degree,
+        row.min_work_years,
+        row.salary_min,
+        row.salary_max,
+        row.school_requirement,
+        row.is_confidential,
+        row.confidential_note,
+        row.no_ai_comment
+      );
+      inserted++;
+    }
+
+    // Clean up temporary excel file
+    try {
+      fs.unlinkSync(req.file.path);
+    } catch {}
+
+    res.json({ totalParsed: parsedRows.length, inserted, skipped });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Excel 解析失败' });
+  }
+});
+
+demandsRouter.post('/parse-ai', upload.single('file'), async (req, res) => {
+  try {
+    let text = String(req.body.text || '').trim();
+    let imageDataUrl = String(req.body.imageDataUrl || '').trim();
+
+    if (req.file) {
+      const extracted = await extractTextFromFile(req.file.path, req.file.mimetype);
+      if (extracted.isImage && extracted.imageDataUrl) {
+        imageDataUrl = extracted.imageDataUrl;
+      } else {
+        text = [text, extracted.text].filter(Boolean).join('\n\n');
+      }
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch {}
+    }
+
+    if (!text && !imageDataUrl) {
+      return res.status(400).json({ error: '请提供需求文字、截图或文档' });
+    }
+
+    const parsed = await parseDemandWithAI({ text: text || undefined, imageDataUrl: imageDataUrl || undefined });
+    res.json(parsed);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'AI 解析需求失败' });
+  }
+});
+
+demandsRouter.post('/:id/attachments', upload.single('file'), async (req, res) => {
+  try {
+    const demandId = Number(req.params.id);
+    const demand = db.prepare('SELECT * FROM demands WHERE id = ?').get(demandId) as any;
+    if (!demand) return res.status(404).json({ error: '需求不存在' });
+    if (!req.file) return res.status(400).json({ error: '请上传附件文件' });
+
+    const originalName = decodeOriginalName(req.file.originalname);
+    const extracted = await extractTextFromFile(req.file.path, req.file.mimetype);
+
+    let aiSummary = '';
+    const provider = getActiveProvider(extracted.isImage ? 'vision' : 'text');
+
+    if (provider) {
+      try {
+        const prompt = '请将这份客户JD/招聘需求附件浓缩为高密度的结构化要点（列出细分岗位、关键技术方向、硬性门槛、薪酬与福利、特殊注意事项），控制在400字内：';
+        const messages: any[] = [
+          { role: 'system', content: '你是专业猎头需求分析助手，提炼要点准确精炼。' },
+          extracted.isImage && extracted.imageDataUrl
+            ? {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url: extracted.imageDataUrl } },
+                ],
+              }
+            : { role: 'user', content: `${prompt}\n\n${extracted.text.slice(0, 18000)}` },
+        ];
+        const llmRes = await callLLM({ messages, mode: extracted.isImage ? 'vision' : 'text', temperature: 0.1 });
+        aiSummary = llmRes.content;
+      } catch {
+        aiSummary = extracted.text.slice(0, 500);
+      }
+    } else {
+      aiSummary = extracted.text.slice(0, 500);
+    }
+
+    const info = db
+      .prepare(`
+        INSERT INTO demand_attachments (demand_id, file_name, stored_path, file_size, mime_type, extracted_text, ai_summary)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        demandId,
+        originalName,
+        req.file.filename,
+        req.file.size,
+        req.file.mimetype,
+        extracted.text.slice(0, 50000),
+        aiSummary
+      );
+
+    // Refresh demand's combined doc_summary
+    const allSummaries = db
+      .prepare('SELECT file_name, ai_summary FROM demand_attachments WHERE demand_id = ?')
+      .all(demandId) as Array<{ file_name: string; ai_summary: string }>;
+
+    const combinedSummary = allSummaries
+      .map((a) => `【${a.file_name}】\n${a.ai_summary}`)
+      .join('\n\n');
+
+    db.prepare(`UPDATE demands SET doc_summary = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
+      combinedSummary,
+      demandId
+    );
+
+    const created = db.prepare('SELECT * FROM demand_attachments WHERE id = ?').get(info.lastInsertRowid);
+    res.status(201).json(created);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '附件上传解析失败' });
+  }
+});
+
+demandsRouter.delete('/:demandId/attachments/:attId', (req, res) => {
+  const demandId = Number(req.params.demandId);
+  const attId = Number(req.params.attId);
+  const att = db
+    .prepare('SELECT * FROM demand_attachments WHERE id = ? AND demand_id = ?')
+    .get(attId, demandId) as any;
+
+  if (att) {
+    try {
+      fs.unlinkSync(path.join(UPLOADS_DIR, att.stored_path));
+    } catch {}
+    db.prepare('DELETE FROM demand_attachments WHERE id = ?').run(attId);
+  }
+  res.json({ ok: true });
+});

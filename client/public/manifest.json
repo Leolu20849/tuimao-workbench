@@ -1,0 +1,9 @@
+{
+  "name": "腿毛工作台",
+  "short_name": "腿毛工作台",
+  "description": "央国企高层次人才猎头本地化 AI 工作台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8F9FB",
+  "theme_color": "#0F172A"
+}
