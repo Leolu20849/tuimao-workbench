@@ -3,15 +3,19 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Flame,
   Loader2,
   ShieldAlert,
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { getWorkbenchDemandUrl } from '../../shared/sites.ts';
 import type { TopMatchDemand } from '../../shared/types.ts';
+import { openExternalUrl } from '../runtime.ts';
 
 interface TopMatchesCardProps {
+  apiBase: string;
   matches: TopMatchDemand[];
   selectedDemandId: number | null;
   knownCandidateId: number | null;
@@ -22,6 +26,7 @@ interface TopMatchesCardProps {
 }
 
 export function TopMatchesCard({
+  apiBase,
   matches,
   selectedDemandId,
   knownCandidateId,
@@ -33,13 +38,15 @@ export function TopMatchesCard({
   const topThree = matches.slice(0, 3);
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200/90 shadow-xs p-3 space-y-2.5">
+    <section className="animate-fade-in bg-white rounded-xl border border-slate-200/85 shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-          <h2 className="text-[12.5px] font-semibold text-slate-900">Top 3 重点缺口匹配雷达</h2>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+          <h2 className="text-[12.5px] font-semibold text-slate-900 truncate">
+            Top 3 重点缺口匹配雷达
+          </h2>
         </div>
-        <span className="text-[10px] text-slate-400">点选设为目标推荐岗</span>
+        <span className="text-[10px] text-slate-400 shrink-0">点选设为目标岗</span>
       </div>
 
       {topThree.length === 0 ? (
@@ -52,12 +59,13 @@ export function TopMatchesCard({
             const isSelected = selectedDemandId === match.demand_id;
             const isPriority = match.priority === '重点关注';
             const isBusy = busyDemandId === match.demand_id;
+            const demandUrl = getWorkbenchDemandUrl(apiBase, match.demand_id);
             const scoreColor =
               match.score >= 80
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200/90'
                 : match.score >= 60
-                ? 'bg-blue-50 text-blue-700 border-blue-200'
-                : 'bg-slate-100 text-slate-600 border-slate-200';
+                ? 'bg-blue-50 text-blue-700 border-blue-200/90'
+                : 'bg-slate-100 text-slate-600 border-slate-200/90';
 
             return (
               <div
@@ -65,20 +73,31 @@ export function TopMatchesCard({
                 onClick={() => onSelectDemand(isSelected ? null : match.demand_id)}
                 className={`rounded-lg border p-2.5 space-y-2 transition-all cursor-pointer ${
                   isSelected
-                    ? 'border-blue-500 bg-blue-50/35 ring-1 ring-blue-500/30'
-                    : 'border-slate-200/90 bg-white hover:border-slate-300 hover:bg-slate-50/50'
+                    ? 'border-blue-500 bg-blue-50/35 ring-1 ring-blue-500/25'
+                    : 'border-slate-200/85 bg-white hover:border-slate-300 hover:bg-slate-50/40'
                 }`}
               >
                 {/* Title & Score */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[12px] font-semibold text-slate-900 leading-tight">
-                        {match.group_name ? `${match.group_name} · ` : ''}
-                        {match.company_name}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openExternalUrl(demandUrl);
+                        }}
+                        className="group inline-flex items-center gap-1 text-[12px] font-semibold text-slate-900 hover:text-blue-700 leading-tight text-left cursor-pointer max-w-full"
+                        title={`在工作台打开岗位详情（${demandUrl}）`}
+                      >
+                        <span className="group-hover:underline truncate">
+                          {match.group_name ? `${match.group_name} · ` : ''}
+                          {match.company_name}
+                        </span>
+                        <ExternalLink className="w-3 h-3 shrink-0 text-slate-400 group-hover:text-blue-600 transition-colors" />
+                      </button>
                       {isPriority && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold">
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200/80 text-[10px] font-semibold">
                           <Flame className="w-2.5 h-2.5" />
                           重点关注
                         </span>
@@ -118,14 +137,14 @@ export function TopMatchesCard({
                   )}
 
                   {match.is_confidential && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-semibold">
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300/80 text-[10px] font-semibold">
                       <ShieldAlert className="w-3 h-3" />
                       保密脱敏
                     </span>
                   )}
 
                   {match.no_ai_comment && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 border border-purple-300 text-[10px] font-semibold">
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 border border-purple-300/80 text-[10px] font-semibold">
                       <Ban className="w-3 h-3" />
                       评述禁AI
                     </span>
@@ -140,7 +159,7 @@ export function TopMatchesCard({
 
                 {/* Hard fails list */}
                 {!match.hardPass && match.hardFails.length > 0 && (
-                  <div className="text-[10.5px] text-rose-700 bg-rose-50/70 rounded px-2 py-1 space-y-0.5">
+                  <div className="text-[10.5px] text-rose-700 bg-rose-50/75 rounded px-2 py-1 space-y-0.5">
                     {match.hardFails.slice(0, 3).map((fail, i) => (
                       <div key={i}>• {fail}</div>
                     ))}
@@ -153,7 +172,7 @@ export function TopMatchesCard({
                     {match.reasons.slice(0, 4).map((reason, i) => (
                       <span
                         key={i}
-                        className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]"
+                        className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100/90 text-slate-600 text-[10px]"
                       >
                         {reason}
                       </span>

@@ -1,22 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Camera,
   ChevronDown,
   ChevronUp,
+  FileSearch,
   FileText,
   Loader2,
   Radar,
+  RotateCcw,
   Send,
   Sparkles,
   Table2,
   TriangleAlert,
 } from 'lucide-react';
+import { NON_PROFILE_HINT } from '../../shared/parsers.ts';
 import { getChannelCheckinLabel } from '../../shared/sites.ts';
 import { parseOptionalNumber } from '../../shared/state.ts';
 import type { CaptureMode, ExtractedCandidate, TopMatchDemand } from '../../shared/types.ts';
+import { isMacPlatform } from '../runtime.ts';
 
 interface ProfileFormCardProps {
   candidate: ExtractedCandidate;
+  isDirty: boolean;
   mode: CaptureMode;
   autoCheckin: boolean;
   capturing: boolean;
@@ -24,6 +29,7 @@ interface ProfileFormCardProps {
   selectedDemand: TopMatchDemand | null;
   lastScreenshotUrl: string | null;
   onChangeCandidate: (patch: Partial<ExtractedCandidate>) => void;
+  onResetCandidate: () => void;
   onChangeMode: (mode: CaptureMode) => void;
   onChangeAutoCheckin: (checked: boolean) => void;
   onRefreshRadar: () => void;
@@ -34,6 +40,7 @@ const DEGREE_OPTIONS = ['', '博士后', '博士', '硕士', '本科', '大专']
 
 export function ProfileFormCard({
   candidate,
+  isDirty,
   mode,
   autoCheckin,
   capturing,
@@ -41,6 +48,7 @@ export function ProfileFormCard({
   selectedDemand,
   lastScreenshotUrl,
   onChangeCandidate,
+  onResetCandidate,
   onChangeMode,
   onChangeAutoCheckin,
   onRefreshRadar,
@@ -48,6 +56,11 @@ export function ProfileFormCard({
 }: ProfileFormCardProps) {
   const hasContactInfo = Boolean(candidate.phone || candidate.wechat || candidate.email);
   const [showContact, setShowContact] = useState(hasContactInfo);
+  const shortcutLabel = isMacPlatform() ? '⌘↵' : 'Ctrl+↵';
+
+  useEffect(() => {
+    setShowContact(Boolean(candidate.phone || candidate.wechat || candidate.email));
+  }, [candidate.extractedAt]);
 
   const modes: Array<{ id: CaptureMode; label: string; hint: string; icon: typeof Table2 }> = [
     { id: 'structured', label: '结构化速录', hint: '最快·零消耗', icon: Table2 },
@@ -74,16 +87,18 @@ export function ProfileFormCard({
   })();
 
   const inputClass =
-    'w-full rounded-md border border-slate-200 bg-slate-50/50 focus:bg-white px-2 py-1 text-[12px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-colors';
+    'w-full rounded-md border border-slate-200/90 bg-slate-50/50 focus:bg-white px-2 py-1 text-[12px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-colors';
+
+  const isNonProfilePage = candidate.isProfileDetected === false;
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200/90 shadow-xs p-3 space-y-2.5">
+    <section className="animate-fade-in bg-white rounded-xl border border-slate-200/85 shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-3 space-y-2.5">
       {/* Header row */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <h2 className="text-[12.5px] font-semibold text-slate-900">候选人信息预览</h2>
+          <h2 className="text-[12.5px] font-semibold text-slate-900 truncate">候选人信息预览</h2>
           {candidate.selectionUsed && (
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-medium">
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[10px] font-medium tabular-nums shrink-0">
               划选 {candidate.raw_text.length} 字
             </span>
           )}
@@ -92,13 +107,72 @@ export function ProfileFormCard({
           type="button"
           onClick={onRefreshRadar}
           disabled={scanningRadar}
-          className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
-          title="用当前微调后的字段重新查重并匹配岗位"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-blue-600 hover:text-blue-700 hover:bg-blue-50/70 transition-colors disabled:opacity-50 shrink-0 cursor-pointer"
+          title="用当前表单中的候选人信息重新查重并匹配岗位"
         >
           <Radar className={`w-3 h-3 ${scanningRadar ? 'animate-spin' : ''}`} />
           <span>重算雷达</span>
         </button>
       </div>
+
+      {/* Dirty bar: reset to page-extracted values or rerun radar with edited fields */}
+      {isDirty && (
+        <div className="animate-fade-in flex items-center justify-between gap-2 rounded-lg bg-blue-50/70 border border-blue-200/80 px-2.5 py-1.5 text-[11px]">
+          <button
+            type="button"
+            onClick={onResetCandidate}
+            className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>重置为页面识别值</span>
+          </button>
+          <button
+            type="button"
+            onClick={onRefreshRadar}
+            disabled={scanningRadar}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-[10.5px] font-medium transition-colors cursor-pointer shrink-0"
+          >
+            <Radar className={`w-3 h-3 ${scanningRadar ? 'animate-spin' : ''}`} />
+            <span>用修改后信息重跑雷达</span>
+          </button>
+        </div>
+      )}
+
+      {/* Non-profile page guidance */}
+      {isNonProfilePage && (
+        <div className="rounded-lg bg-slate-50 border border-slate-200/90 border-l-[3px] border-l-slate-400 p-2.5 space-y-2">
+          <div className="flex items-start gap-1.5 text-[11px] text-slate-700 leading-snug">
+            <FileSearch className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+            <span>{candidate.profileHint || NON_PROFILE_HINT}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onChangeMode('text')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium border transition-colors cursor-pointer ${
+                mode === 'text'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <FileText className="w-3 h-3" />
+              <span>全文 AI 解析</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeMode('screenshot')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium border transition-colors cursor-pointer ${
+                mode === 'screenshot'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <Camera className="w-3 h-3" />
+              <span>截屏视觉解析</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Font obfuscation hint */}
       {candidate.fontObfuscationDetected && mode !== 'screenshot' && (
@@ -121,7 +195,7 @@ export function ProfileFormCard({
       <div className="space-y-2">
         <div className="grid grid-cols-5 gap-1.5">
           <div className="col-span-3">
-            <label className="block text-[10px] text-slate-500 mb-0.5">姓名 / 称呼</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">姓名 / 称呼</label>
             <input
               type="text"
               value={candidate.name}
@@ -131,7 +205,7 @@ export function ProfileFormCard({
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-[10px] text-slate-500 mb-0.5">最高学历</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">最高学历</label>
             <select
               value={candidate.degree}
               onChange={(e) => onChangeCandidate({ degree: e.target.value })}
@@ -148,7 +222,7 @@ export function ProfileFormCard({
 
         <div className="grid grid-cols-5 gap-1.5">
           <div className="col-span-3">
-            <label className="block text-[10px] text-slate-500 mb-0.5">毕业院校</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">毕业院校</label>
             <input
               type="text"
               value={candidate.university}
@@ -158,7 +232,7 @@ export function ProfileFormCard({
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-[10px] text-slate-500 mb-0.5">所在城市</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">所在城市</label>
             <input
               type="text"
               value={candidate.location}
@@ -171,7 +245,7 @@ export function ProfileFormCard({
 
         <div className="grid grid-cols-2 gap-1.5">
           <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">现公司 / 单位</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">现公司 / 单位</label>
             <input
               type="text"
               value={candidate.current_company}
@@ -181,7 +255,7 @@ export function ProfileFormCard({
             />
           </div>
           <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">当前职位 / 头衔</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">当前职位 / 头衔</label>
             <input
               type="text"
               value={candidate.current_title}
@@ -194,7 +268,7 @@ export function ProfileFormCard({
 
         <div className="grid grid-cols-3 gap-1.5">
           <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">工作年限</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">工作年限</label>
             <input
               type="number"
               min={0}
@@ -207,20 +281,22 @@ export function ProfileFormCard({
             />
           </div>
           <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">海外年限</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">海外年限</label>
             <input
               type="number"
               min={0}
               max={45}
               step="0.5"
               value={candidate.overseas_years ?? ''}
-              onChange={(e) => onChangeCandidate({ overseas_years: parseOptionalNumber(e.target.value) })}
+              onChange={(e) =>
+                onChangeCandidate({ overseas_years: parseOptionalNumber(e.target.value) })
+              }
               placeholder="年"
               className={`${inputClass} tabular-nums`}
             />
           </div>
           <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">年龄</label>
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">年龄</label>
             <input
               type="number"
               min={18}
@@ -234,20 +310,24 @@ export function ProfileFormCard({
         </div>
 
         <div className="flex items-end gap-1.5">
-          <div className="flex-1">
-            <label className="block text-[10px] text-slate-500 mb-0.5">期望薪资</label>
+          <div className="flex-1 min-w-0">
+            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">期望薪资</label>
             <input
               type="text"
               value={candidate.expected_salary}
               onChange={(e) => onChangeCandidate({ expected_salary: e.target.value })}
               placeholder="如：50-70K / 年薪80万"
-              className={inputClass}
+              className={`${inputClass} tabular-nums`}
             />
           </div>
           <button
             type="button"
             onClick={() => setShowContact((prev) => !prev)}
-            className="inline-flex items-center gap-0.5 px-2 py-1.5 rounded-md border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50 shrink-0 cursor-pointer"
+            className={`inline-flex items-center gap-0.5 px-2 py-1.5 rounded-md border text-[11px] shrink-0 transition-colors cursor-pointer ${
+              hasContactInfo
+                ? 'border-blue-200 bg-blue-50/50 text-blue-700 hover:bg-blue-50'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
           >
             <span>联系方式</span>
             {showContact ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
@@ -255,9 +335,9 @@ export function ProfileFormCard({
         </div>
 
         {showContact && (
-          <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+          <div className="grid grid-cols-3 gap-1.5 pt-0.5 animate-fade-in">
             <div>
-              <label className="block text-[10px] text-slate-500 mb-0.5">手机号</label>
+              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">手机号</label>
               <input
                 type="text"
                 value={candidate.phone}
@@ -267,7 +347,7 @@ export function ProfileFormCard({
               />
             </div>
             <div>
-              <label className="block text-[10px] text-slate-500 mb-0.5">微信号</label>
+              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">微信号</label>
               <input
                 type="text"
                 value={candidate.wechat}
@@ -277,7 +357,7 @@ export function ProfileFormCard({
               />
             </div>
             <div>
-              <label className="block text-[10px] text-slate-500 mb-0.5">邮箱</label>
+              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">邮箱</label>
               <input
                 type="text"
                 value={candidate.email}
@@ -291,7 +371,7 @@ export function ProfileFormCard({
       </div>
 
       {/* 3-layer Capture Mode Selector */}
-      <div className="pt-1 border-t border-slate-100 space-y-2">
+      <div className="pt-2 border-t border-slate-100 space-y-2">
         <div className="grid grid-cols-3 gap-1.5">
           {modes.map((m) => {
             const Icon = m.icon;
@@ -304,7 +384,7 @@ export function ProfileFormCard({
                 className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 text-center transition-all cursor-pointer ${
                   active
                     ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                    : 'bg-slate-50/70 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    : 'bg-slate-50/70 text-slate-700 border-slate-200/90 hover:bg-slate-100/90'
                 }`}
               >
                 <div className="flex items-center gap-1 text-[11px] font-semibold leading-tight">
@@ -322,7 +402,9 @@ export function ProfileFormCard({
         {mode === 'text' && (
           <div className="text-[10.5px] text-slate-500 bg-slate-50 rounded-md px-2 py-1.5 border border-slate-200/70">
             将发送当前页面{candidate.selectionUsed ? '划选文本' : '正文'}（共{' '}
-            <span className="font-medium text-slate-700 tabular-nums">{candidate.raw_text.length}</span>{' '}
+            <span className="font-semibold text-slate-700 tabular-nums">
+              {candidate.raw_text.length}
+            </span>{' '}
             字）交由工作台 AI 深度解析结构化入库。
           </div>
         )}
@@ -363,7 +445,8 @@ export function ProfileFormCard({
           type="button"
           disabled={capturing}
           onClick={onCapture}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-[12.5px] font-semibold py-2.5 shadow-xs transition-colors cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-[0.995] disabled:opacity-55 text-white text-[12.5px] font-semibold py-2.5 px-3 shadow-[0_1px_2px_rgba(15,23,42,0.16)] transition-all cursor-pointer"
+          title={`触发当前模式入库（快捷键 ${shortcutLabel}）`}
         >
           {capturing ? (
             <Loader2 className="w-4 h-4 animate-spin" />
@@ -373,10 +456,15 @@ export function ProfileFormCard({
             <Sparkles className="w-3.5 h-3.5" />
           )}
           <span>{primaryCtaLabel}</span>
+          {!capturing && (
+            <kbd className="ml-1 hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-medium text-slate-200 tracking-tight">
+              {shortcutLabel}
+            </kbd>
+          )}
         </button>
 
         {selectedDemand && (
-          <div className="text-[10.5px] text-center text-blue-700 bg-blue-50/70 border border-blue-200/80 rounded-md px-2 py-1 truncate">
+          <div className="text-[10.5px] text-center text-blue-700 bg-blue-50/75 border border-blue-200/80 rounded-md px-2 py-1 truncate">
             已选目标岗位：{selectedDemand.group_name ? `${selectedDemand.group_name} · ` : ''}
             {selectedDemand.company_name}（{selectedDemand.direction}）
           </div>

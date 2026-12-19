@@ -197,3 +197,32 @@ export function parseOptionalNumber(raw: string): number | null {
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : null;
 }
+
+const EDITABLE_CANDIDATE_KEYS = [
+  'name',
+  'degree',
+  'university',
+  'location',
+  'current_company',
+  'current_title',
+  'work_years',
+  'overseas_years',
+  'age',
+  'expected_salary',
+  'phone',
+  'wechat',
+  'email',
+] as const;
+
+export function isCandidateDirty(
+  original: ExtractedCandidate | null,
+  current: ExtractedCandidate | null
+): boolean {
+  if (!original || !current) return false;
+  for (const key of EDITABLE_CANDIDATE_KEYS) {
+    if (original[key] !== current[key]) {
+      return true;
+    }
+  }
+  return false;
+}

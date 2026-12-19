@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  cleanCompanyName,
+  cleanJobTitle,
+  cleanPunctuation,
+  cleanText,
+  estimateOverseasYearsFromRanges,
   hasFontObfuscation,
+  NON_PROFILE_HINT,
   parseAge,
   parseDegree,
   parseEmail,
@@ -195,4 +201,219 @@ test('parseGenericSnapshot prioritizes user selection text when available', () =
   assert.equal(result.location, '北京');
   assert.ok(result.raw_text?.includes('博士生导师'));
   assert.ok(!result.raw_text?.includes('其他导航菜单'));
+});
+
+test('cleaning utilities strip zero-width chars, repeated punctuation, and job title noise', () => {
+  assert.equal(cleanText('\uFEFF张\u200B先生\u00A0\u200D  \n\n\n  高级工程师'), '张先生\n\n高级工程师');
+  assert.equal(cleanPunctuation('·· 华为技术有限公司 || 2012实验室 ··'), '华为技术有限公司 | 2012实验室');
+  assert.equal(cleanJobTitle('首席算法专家 · Full-time（急聘）'), '首席算法专家');
+  assert.equal(cleanJobTitle('Senior Staff Engineer · 全职 2021.03-至今'), 'Senior Staff Engineer');
+  assert.equal(cleanCompanyName('现就职于 字节跳动 · 已认证 · D轮及以上'), '字节跳动');
+});
+
+test('hardened parsers prevent false positives and estimate overseas years from date ranges', () => {
+  // Degree: avoid Scrum Master false positive, support Dr.-Ing. and M.Phil
+  assert.equal(parseDegree('Certified Scrum Master | Agile Coach'), '');
+  assert.equal(parseDegree('Dr.-Ing. in Robotics, TU Munich'), '博士');
+  assert.equal(parseDegree('M.Phil. in Computer Vision'), '硕士');
+  assert.equal(parseDegree('全日制本科 计算机科学'), '本科');
+
+  // Age: ignore work experience start date, parse explicit birth context
+  assert.equal(parseAge('工作经历：2004.07 - 2008.06 华为技术有限公司'), null);
+  assert.equal(parseAge('男 | 1991.05 | 上海', 2026), 35);
+  assert.equal(parseAge('出生年月：1990-08', 2026), 36);
+
+  // Email & phone boundary guards
+  assert.equal(parseEmail('img: avatar@2x.png contact: \u200BAlice.Wang@MIT.edu.'), 'alice.wang@mit.edu');
+  assert.equal(parsePhone('简历编号 91381234567890 联系 +86 139 8765 4321'), '13987654321');
+  assert.equal(parseUniversity('北京市海淀区学院路37号'), '');
+
+  // Overseas years inferred from overseas university & big-tech intervals (merging overlaps, excluding domestic branches)
+  const refDate = new Date(2026, 6, 1); // July 2026
+  const overseasText = [
+    'Stanford University · Ph.D. in Computer Science 2018.09 - 2022.06',
+    'Google DeepMind, London · Research Intern 2021.06 - 2021.09',
+    'Google DeepMind, London · Research Scientist 2022.07 - 2025.07',
+    '微软亚洲研究院 北京 · 研究员 2017.07 - 2018.08',
+  ].join('\n');
+  const estimated = estimateOverseasYearsFromRanges(overseasText, refDate);
+  // 2018.09 -> 2025.07 is 82 months (~6.8 yrs); domestic MSRA Beijing must NOT be counted
+  assert.ok(estimated !== null && estimated >= 6.5 && estimated <= 7.0, `Expected ~6.8 yrs, got ${estimated}`);
+
+  const domesticOnly = '微软亚洲研究院 北京 · 研究员 2019.01 - 2023.01\n清华大学 博士 2014 - 2019';
+  assert.equal(parseOverseasYears(domesticOnly, refDate), null);
+});
+
+test('all six adapters reject non-resume homepages/search pages and return clear profileHint', () => {
+  const bossHome = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/index',
+    nameText: '推荐牛人',
+    baseTags: [],
+    expectTexts: [],
+    workItems: [],
+    eduItems: [],
+    summaryText: '',
+    selectionText: '',
+    bodyText: 'BOSS直聘 推荐牛人 沟通 职位管理 全部职位',
+  });
+  assert.equal(bossHome.isProfileDetected, false);
+  assert.equal(bossHome.name, '');
+  assert.equal(bossHome.profileHint, NON_PROFILE_HINT);
+
+  const liepinSearch = parseLiepinSnapshot({
+    url: 'https://lpt.liepin.com/search/resume',
+    nameText: '简历搜索',
+    basicTags: [],
+    salaryText: '',
+    workItems: [],
+    eduItems: [],
+    summaryText: '',
+    selectionText: '',
+    bodyText: '猎聘通 人才搜索 简历管理 全部职位',
+  });
+  assert.equal(liepinSearch.isProfileDetected, false);
+  assert.equal(liepinSearch.name, '');
+  assert.equal(liepinSearch.profileHint, NON_PROFILE_HINT);
+
+  const maimaiFeed = parseMaimaiSnapshot({
+    url: 'https://maimai.cn/feed',
+    nameText: '职言',
+    headlineText: '',
+    eduItems: [],
+    introText: '',
+    selectionText: '',
+    bodyText: '脉脉 首页 职言 人脉 动态',
+  });
+  assert.equal(maimaiFeed.isProfileDetected, false);
+  assert.equal(maimaiFeed.name, '');
+
+  const linkedinFeed = parseLinkedinSnapshot({
+    url: 'https://www.linkedin.com/feed/',
+    nameText: 'Feed',
+    headlineText: '',
+    locationText: '',
+    experienceItems: [],
+    educationItems: [],
+    aboutText: '',
+    selectionText: '',
+    bodyText: 'Home My Network Jobs Messaging Notifications',
+  });
+  assert.equal(linkedinFeed.isProfileDetected, false);
+  assert.equal(linkedinFeed.name, '');
+
+  const scholarSearch = parseScholarSnapshot({
+    url: 'https://scholar.google.com/scholar?q=embodied+ai',
+    pageTitle: 'Google Scholar',
+    nameText: 'Google Scholar',
+    affiliationText: '',
+    interestTags: [],
+    paperTitles: [],
+    metaDescription: '',
+    selectionText: '',
+    bodyText: 'Articles Case law Profiles My library',
+  });
+  assert.equal(scholarSearch.isProfileDetected, false);
+  assert.equal(scholarSearch.name, '');
+
+  const genericNav = parseGenericSnapshot({
+    url: 'https://example.com/',
+    pageTitle: '首页 职位 公司 校园 海归',
+    h1Text: '首页 职位 公司 校园 海归',
+    selectionText: '',
+    bodyText: '首页 职位 公司 校园 海归 登录 注册',
+  });
+  assert.equal(genericNav.isProfileDetected, false);
+  assert.equal(genericNav.name, '');
+  assert.equal(genericNav.profileHint, NON_PROFILE_HINT);
+});
+
+test('site adapters handle boundary cases cleanly across BOSS, Liepin, Maimai, LinkedIn, Scholar, and Generic', () => {
+  // BOSS with zero-width chars, date-range work_years fallback, and overseas education interval
+  const bossEdge = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/recommend',
+    nameText: '\u200B赵博士（在职-月内到岗）',
+    baseTags: ['33岁', '博士'],
+    expectTexts: ['期望薪资：90-120W · 深圳'],
+    workItems: ['腾讯混元 · 架构师（全职） 2021.07 - 2025.07'],
+    eduItems: ['ETH Zurich · PhD 2017.09 - 2021.06'],
+    summaryText: '邮箱：\u200Bzhao.ai@ethz.ch',
+    selectionText: '',
+    bodyText: '赵博士 33岁 博士 腾讯混元 架构师',
+  });
+  assert.equal(bossEdge.isProfileDetected, true);
+  assert.equal(bossEdge.name, '赵博士');
+  assert.equal(bossEdge.current_company, '腾讯混元');
+  assert.equal(bossEdge.current_title, '架构师');
+  assert.equal(bossEdge.work_years, 4);
+  assert.ok(typeof bossEdge.overseas_years === 'number' && bossEdge.overseas_years >= 3.5);
+  assert.equal(bossEdge.email, 'zhao.ai@ethz.ch');
+
+  // Liepin body fallback without workItems
+  const liepinEdge = parseLiepinSnapshot({
+    nameText: '',
+    basicTags: ['硕士', '杭州'],
+    salaryText: '',
+    workItems: [],
+    eduItems: ['浙江大学 计算机硕士'],
+    summaryText: '',
+    selectionText: '',
+    bodyText: '姓名：孙工\n目前公司：阿里云（已认证）\n目前职位：资深内核专家（急聘）\n工作年限：7年\n期望薪资：65-80K·16薪',
+  });
+  assert.equal(liepinEdge.isProfileDetected, true);
+  assert.equal(liepinEdge.name, '孙工');
+  assert.equal(liepinEdge.current_company, '阿里云');
+  assert.equal(liepinEdge.current_title, '资深内核专家');
+  assert.equal(liepinEdge.work_years, 7);
+  assert.equal(liepinEdge.expected_salary, '65-80K·16薪');
+
+  // Maimai noisy headline & body fallback
+  const maimaiEdge = parseMaimaiSnapshot({
+    nameText: '吴同学（已认证）',
+    headlineText: '现就职于 华为技术有限公司 · 昇腾编译器专家 · 全职',
+    eduItems: ['中国科学技术大学 博士'],
+    introText: '联系手机 137-0011-2233',
+    selectionText: '',
+    bodyText: '吴同学 深圳 8年工作经验',
+  });
+  assert.equal(maimaiEdge.isProfileDetected, true);
+  assert.equal(maimaiEdge.name, '吴同学');
+  assert.equal(maimaiEdge.current_company, '华为技术有限公司');
+  assert.equal(maimaiEdge.current_title, '昇腾编译器专家');
+  assert.equal(maimaiEdge.phone, '13700112233');
+
+  // LinkedIn comma headline + date-range experience
+  const linkedinEdge = parseLinkedinSnapshot({
+    url: 'https://www.linkedin.com/in/li-chen/',
+    nameText: '\uFEFFLi Chen',
+    headlineText: 'Principal Engineer, NVIDIA',
+    locationText: 'Santa Clara, California, United States',
+    experienceItems: ['Principal Engineer · NVIDIA · Full-time · 2020.01 - 2025.01'],
+    educationItems: ['Carnegie Mellon University · Master of Science · 2018 - 2020'],
+    aboutText: '',
+    selectionText: '',
+    bodyText: 'Li Chen Principal Engineer NVIDIA',
+  });
+  assert.equal(linkedinEdge.isProfileDetected, true);
+  assert.equal(linkedinEdge.name, 'Li Chen');
+  assert.equal(linkedinEdge.current_title, 'Principal Engineer');
+  assert.equal(linkedinEdge.current_company, 'NVIDIA');
+  assert.equal(linkedinEdge.degree, '硕士');
+  assert.equal(linkedinEdge.work_years, 5);
+  assert.ok(typeof linkedinEdge.overseas_years === 'number' && linkedinEdge.overseas_years >= 6.5);
+
+  // Generic explicit labels fallback
+  const genericEdge = parseGenericSnapshot({
+    url: 'https://blog.example.org/resume',
+    pageTitle: '个人简介',
+    h1Text: '个人简介',
+    selectionText: '',
+    bodyText: '姓名：周明\n现公司：智谱AI\n当前职位：大模型预训练负责人\n毕业于清华大学博士，10年工作经验，邮箱 zhouming@example.org',
+  });
+  assert.equal(genericEdge.isProfileDetected, true);
+  assert.equal(genericEdge.name, '周明');
+  assert.equal(genericEdge.current_company, '智谱AI');
+  assert.equal(genericEdge.current_title, '大模型预训练负责人');
+  assert.equal(genericEdge.degree, '博士');
+  assert.equal(genericEdge.university, '清华大学');
+  assert.equal(genericEdge.email, 'zhouming@example.org');
 });
