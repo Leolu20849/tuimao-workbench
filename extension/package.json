@@ -1,0 +1,30 @@
+{
+  "name": "tuimao-workbench-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "腿毛工作台 Chrome MV3 伴侣插件（一键采集 + 实时查重/匹配雷达）",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && node scripts/build.mjs",
+    "dev": "vite",
+    "test": "node --test --experimental-strip-types tests/*.test.ts"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/chrome": "^0.0.320",
+    "@types/node": "^22.15.3",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.2",
+    "vite": "^6.3.5"
+  }
+}
