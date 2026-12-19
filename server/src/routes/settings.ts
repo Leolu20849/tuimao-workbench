@@ -1,8 +1,13 @@
 import { Router } from 'express';
-import { db, getSetting, setSetting } from '../db/database.js';
+import { db, generateExtensionToken, getSetting, setSetting } from '../db/database.js';
 import { callSpecificProvider, ModelProvider } from '../services/llm.js';
 import { sendMacNotification } from '../services/notifier.js';
 import { createDatabaseBackup, getBackupStatus } from '../services/backup.js';
+import {
+  getEmbeddingConfig,
+  rebuildAllIndexesAndEmbeddings,
+  testEmbeddingConnection,
+} from '../services/search.js';
 
 export const settingsRouter = Router();
 
@@ -26,6 +31,11 @@ settingsRouter.get('/', (_req, res) => {
     reminderTimes = JSON.parse(getSetting('reminder_times', '["09:30","14:30","17:30"]'));
   } catch {}
 
+  const embCfg = getEmbeddingConfig();
+  const embCountRow = db
+    .prepare('SELECT COUNT(*) as c FROM embeddings')
+    .get() as { c: number };
+
   res.json({
     providers,
     app: {
@@ -33,8 +43,14 @@ settingsRouter.get('/', (_req, res) => {
       reminder_enabled: getSetting('reminder_enabled', 'true') === 'true',
       reminder_times: reminderTimes,
       stale_demand_days: Number(getSetting('stale_demand_days', '5')) || 5,
+      client_nudge_days: Number(getSetting('client_nudge_days', '3')) || 3,
       backup_dir: getSetting('backup_dir', ''),
       backup_keep_days: Number(getSetting('backup_keep_days', '14')) || 14,
+      embedding_base_url: embCfg.base_url,
+      embedding_model: embCfg.model,
+      has_embedding_api_key: Boolean(embCfg.api_key),
+      embedding_api_key_masked: maskKey(embCfg.api_key),
+      embedding_vector_count: embCountRow?.c || 0,
     },
     backup: getBackupStatus(),
   });
@@ -134,16 +150,77 @@ settingsRouter.put('/app', (req, res) => {
     reminder_enabled,
     reminder_times,
     stale_demand_days,
+    client_nudge_days,
     backup_dir,
     backup_keep_days,
+    embedding_base_url,
+    embedding_api_key,
+    embedding_model,
   } = req.body;
   if (daily_outreach_target !== undefined) setSetting('daily_outreach_target', String(daily_outreach_target));
   if (reminder_enabled !== undefined) setSetting('reminder_enabled', String(Boolean(reminder_enabled)));
   if (Array.isArray(reminder_times)) setSetting('reminder_times', JSON.stringify(reminder_times));
-  if (stale_demand_days !== undefined) setSetting('stale_demand_days', String(stale_demand_days));
+  if (stale_demand_days !== undefined) setSetting('stale_demand_days', String(Math.max(1, Number(stale_demand_days) || 5)));
+  if (client_nudge_days !== undefined) setSetting('client_nudge_days', String(Math.max(1, Number(client_nudge_days) || 3)));
   if (backup_dir !== undefined) setSetting('backup_dir', String(backup_dir).trim());
   if (backup_keep_days !== undefined) setSetting('backup_keep_days', String(Math.max(1, Number(backup_keep_days) || 14)));
+  if (embedding_base_url !== undefined) setSetting('embedding_base_url', String(embedding_base_url).trim());
+  if (embedding_model !== undefined) setSetting('embedding_model', String(embedding_model).trim() || 'bge-m3');
+  if (typeof embedding_api_key === 'string' && embedding_api_key.trim() !== '') {
+    setSetting('embedding_api_key', embedding_api_key.trim());
+  } else if (embedding_api_key === null) {
+    setSetting('embedding_api_key', '');
+  }
   res.json({ ok: true, backup: getBackupStatus() });
+});
+
+settingsRouter.post('/embedding/test', async (req, res) => {
+  try {
+    const result = await testEmbeddingConnection({
+      base_url: req.body?.embedding_base_url !== undefined ? String(req.body.embedding_base_url) : undefined,
+      api_key:
+        typeof req.body?.embedding_api_key === 'string' && req.body.embedding_api_key.trim() !== ''
+          ? req.body.embedding_api_key.trim()
+          : undefined,
+      model: req.body?.embedding_model !== undefined ? String(req.body.embedding_model) : undefined,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message || 'Embedding 连通性测试失败' });
+  }
+});
+
+settingsRouter.post('/search/rebuild', async (_req, res) => {
+  try {
+    const result = await rebuildAllIndexesAndEmbeddings();
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message || '重建全文与向量索引失败' });
+  }
+});
+
+function getLocalApiBase(): string {
+  const port = Number(process.env.PORT) || 3888;
+  return `http://127.0.0.1:${port}`;
+}
+
+settingsRouter.get('/extension-token', (_req, res) => {
+  let token = getSetting('extension_token', '').trim();
+  if (!token) {
+    token = generateExtensionToken();
+  }
+  res.json({
+    token,
+    apiBase: getLocalApiBase(),
+  });
+});
+
+settingsRouter.post('/extension-token/regenerate', (_req, res) => {
+  const token = generateExtensionToken();
+  res.json({
+    token,
+    apiBase: getLocalApiBase(),
+  });
 });
 
 settingsRouter.post('/backup', (req, res) => {

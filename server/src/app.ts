@@ -7,8 +7,15 @@ import { demandsRouter } from './routes/demands.js';
 import { candidatesRouter } from './routes/candidates.js';
 import { matchingRouter } from './routes/matching.js';
 import { settingsRouter } from './routes/settings.js';
+import { tasksRouter } from './routes/tasks.js';
+import { extensionRouter } from './routes/extension.js';
 
 const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost)(:\d+)?$/i;
+const CHROME_EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-z0-9_-]+$/i;
+
+export function isChromeExtensionOrigin(origin: string): boolean {
+  return CHROME_EXTENSION_ORIGIN_RE.test(origin.trim().replace(/\/+$/, ''));
+}
 
 export function buildAllowedOrigins(port: number): Set<string> {
   return new Set([
@@ -47,12 +54,26 @@ export function createApp(port = Number(process.env.PORT) || 3888) {
   const app = express();
   const allowedOrigins = buildAllowedOrigins(port);
 
-  // Strict local-only CORS & cross-site request guard
+  // Strict local-only CORS & cross-site request guard (with controlled chrome-extension://* allowlist for /api/extension/*)
   const localSecurityGuard: express.RequestHandler = (req, res, next) => {
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
     const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
     const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].trim().toLowerCase() : '';
     const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const isExtensionEndpoint =
+      req.baseUrl === '/api' && (req.path === '/extension' || req.path.startsWith('/extension/'));
+
+    // Chrome Extension bridge: allow chrome-extension://* ONLY on /api/extension/* (token verified by extensionRouter)
+    if (isExtensionEndpoint && originHeader && isChromeExtensionOrigin(originHeader)) {
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Workbench-Token');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+      return next();
+    }
 
     if (secFetchSite === 'cross-site') {
       return res.status(403).json({ error: '拒绝跨站请求访问本地工作台资源' });
@@ -65,7 +86,7 @@ export function createApp(port = Number(process.env.PORT) || 3888) {
       res.setHeader('Access-Control-Allow-Origin', originHeader);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Workbench-Client');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Workbench-Client, X-Workbench-Token');
       if (req.method === 'OPTIONS') {
         return res.status(204).end();
       }
@@ -73,7 +94,11 @@ export function createApp(port = Number(process.env.PORT) || 3888) {
 
     if (refererHeader) {
       const refOrigin = parseRefererOrigin(refererHeader);
-      if (!refOrigin || !isAllowedLocalOrigin(refOrigin, allowedOrigins, hostHeader)) {
+      const allowedRef =
+        refOrigin &&
+        (isAllowedLocalOrigin(refOrigin, allowedOrigins, hostHeader) ||
+          (isExtensionEndpoint && isChromeExtensionOrigin(refOrigin)));
+      if (!allowedRef) {
         return res.status(403).json({ error: '拒绝非本机来源 Referer 访问敏感接口或附件' });
       }
     }
@@ -101,6 +126,8 @@ export function createApp(port = Number(process.env.PORT) || 3888) {
   app.use('/api/candidates', candidatesRouter);
   app.use('/api/matching', matchingRouter);
   app.use('/api/settings', settingsRouter);
+  app.use('/api/tasks', tasksRouter);
+  app.use('/api/extension', extensionRouter);
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', time: new Date().toISOString() });
