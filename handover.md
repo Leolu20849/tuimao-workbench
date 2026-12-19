@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 16:25
+> 最后更新：2026-12-19 16:40
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -14,13 +14,16 @@
 - 多模型厂商配置中心（内置 MiniMax 国内/国际站、Gemini、DeepSeek、通义千问、OpenAI 及自定义中转）
 
 ## 2. 技术栈与文件结构
-- **后端**：Node.js v26 (`node:sqlite` 原生零编译 SQLite) + Express 5 + TypeScript + `xlsx` + `mammoth` + `pdf-parse` + `multer`
+- **后端**：Node.js v26 (`node:sqlite` 原生零编译 SQLite) + Express 5 + TypeScript + `xlsx` + `mammoth` + `pdf-parse` + `multer` + `docx` + `docxtemplater` + `pizzip`
 - **前端**：React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Lucide Icons（支持 PWA 安装为独立桌面应用）
 - **核心目录**：
   - `start.command`：Mac 双击启动器（自动启动并打开浏览器 `http://127.0.0.1:3888`）
   - `data/workbench.db`：本地 SQLite 数据库（已加入 `.gitignore`，100% 本地存储）
-  - `data/uploads/`：原始简历、客户 JD 附件与微信截图存档
-  - `server/src/db/database.ts`：Schema 初始化、向后兼容列迁移（`min_overseas_years` / `birth_year` / `education_history` / `deleted_at` / `maimai_count` / `wechat_count`）、FTS5 虚拟表（`candidates_fts` / `demands_fts` 中文 2-gram 预处理同步）、`embeddings` / `match_alerts` / `follow_up_tasks` 建表、历史院校标签刷新与 `extension_token` 自动初始化
+  - `data/uploads/`：原始简历、客户 JD 附件、微信多图截图（`screenshots/`）、自定义 `.docx` 模板（`templates/`）与电话录音文件（`audio/`）存档
+  - `server/src/db/database.ts`：Schema 初始化、向后兼容列迁移（`min_overseas_years` / `birth_year` / `education_history` / `deleted_at` / `maimai_count` / `wechat_count` / `audio_path` / `transcript` / `structured_summary` / `screenshots_json`）、FTS5 虚拟表（`candidates_fts` / `demands_fts` 中文 2-gram 预处理同步）、`embeddings` / `match_alerts` / `follow_up_tasks` / `report_templates`（内置 3 套标准模板）建表、历史院校标签刷新与 `extension_token` / ASR 默认设置初始化
+  - `server/src/services/reportExport.ts`：一键盲推脱敏引擎（`anonymizeCandidateForBlindReport`：复姓/性别/博士智能称呼、联系方式清零、现公司泛化与正文全脱敏）、Word `.docx` 交付引擎（3 套内置版式 + `docxtemplater` 自定义占位符模板渲染 + `no_ai_comment` 原始自评红线保护 + RFC 5987 中文文件名编码）
+  - `server/src/routes/reports.ts`：`/api/reports/templates`（列表/上传校验/删除清理）与 `/api/reports/export-docx`（支持同步归档与二进制下载）
+  - `server/src/services/audio.ts`：Mac 本地 Whisper 环境探测（`mlx_whisper` / `whisper-cpp` / `whisper` / `ffmpeg`）+ 云端 Whisper 兼容 ASR 接口 + 6 维猎头电话访谈纪要提炼（LLM + 无 Key 本地规则降级）
   - `server/src/app.ts`：Express 应用工厂、本地白名单 CORS 跨站护栏与 `/api/extension/*` 受控 `chrome-extension://*` 放行策略
   - `server/src/services/search.ts`：SQLite FTS5 中文 2-gram 全文检索 + OpenAI/Ollama 兼容 Embedding 向量余弦相似度混合检索引擎、自然语言搜人解析（LLM + 本地正则降级）与一键索引重建
   - `server/src/services/taskEngine.ts`：猎头每日动作规则引擎（已推荐超期自动催反馈 `client_nudge`、重点需求停滞告警 `stale_demand`、高优到期任务 macOS 通知联动）
@@ -28,7 +31,7 @@
   - `server/src/routes/extension.ts`：Chrome 伴侣插件后端契约（`X-Workbench-Token` 鉴权、`/ping`、`/radar` 毫秒级查重/防撞单/Top 3 岗位雷达、`/capture` 三模式采集与自动打卡 `+1`、`/outreach` 保密脱敏破冰话术）
   - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
   - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
-  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0 API 集成测试与 Phase 2A 全链路测试套件（`npm test`）
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0 API 集成测试、Phase 2A 与 Phase 2C 全链路测试套件（`npm test`，共 22 项全部通过）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
   - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
@@ -66,7 +69,11 @@
   - **混合检索引擎 & 自然语言搜人 & 后台预匹配**：新增 `candidates_fts` / `demands_fts`（中文 2-gram + 英文词项预处理，增删改/软删除/恢复自动同步）、`embeddings`（`Float32Array` BLOB 存储，支持本地 Ollama `bge-m3` / OpenAI 兼容接口，未配置或异常时优雅降级为 FTS5 本地混合打分）与 `match_alerts`；升级 `matcher.ts` 召回池融合 FTS5 + 向量相似度 + 硬门槛；新增 `POST /api/candidates/nl-search` 与 `CandidatesPage` AI 自然语言搜人栏（支持可微调解析条件标签）；候选人建档/重点需求创建异步写入 `>=80` 分 Top 3 预警并在侧边栏/作战台/匹配页展示未读红点。
   - **猎头每日动作引擎（Call List）**：新增 `follow_up_tasks` 与 `/api/tasks` REST API，作战台新增「今日待办动作流（Call List）」卡片（已逾期/今日必做/即将到期、一键完成记跟进/延后/忽略/新建）；服务端自动扫描「已推荐超 3 天催反馈」与「重点关注需求超 `stale_demand_days` 天停滞告警」（`source_key` 防重复），高优到期任务联动 macOS 系统通知并加固 `osascript` AppleScript 字符串转义；微信 AI 解析新增 `suggested_task` 与确认框一键勾选创建待办；打卡渠道扩展支持脉脉与微信/转介绍。
   - **Chrome 伴侣插件后端契约**：`app_settings` 首次启动自动生成 32 字节 hex `extension_token`，设置页新增「Chrome 伴侣插件配对」卡片（遮罩展示/一键复制/重新生成）；`app.ts` 仅对 `/api/extension/*` 放行 `chrome-extension://*` CORS 预检与请求，仍严格 403 拒绝恶意外部网页 Origin 与插件越权访问其他 `/api/*`；实现 `/api/extension/ping`、`/radar`（绿/黄/红灯 + 180 天撞单 + `<100ms` 零 LLM Top 3 岗位匹配）、`/capture`（`structured`/`text`/`screenshot` + P0 查重合并 + 自动打卡 `+1` + 可选话术生成）、`/outreach`（自动保密脱敏）。
+- **Phase 2C 核心能力落地（分支 `Leolu20849/phase2c-docx-whisper`）**：
+  - **专业推荐报告 Word `.docx` 交付引擎 & 一键盲推脱敏**：新增 `report_templates` 表并自动预置 3 套模板（`builtin_soe` 央国企高层次专项标准表、`builtin_blind` 精简盲推版、`builtin_exec` 通用专业版），支持在设置页上传带占位符（`{candidate_name}` / `{university}` / `{report_content}` / `{candidate_self_comment}` 等）的自定义 `.docx` 模板；实现纯函数 `anonymizeCandidateForBlindReport` 与 `POST /api/reports/export-docx`，支持一键盲推脱敏（保密需求或盲推模板自动默认勾选）、严格保护 `no_ai_comment` 候选人原始自评、同步保存归档及打印/另存 PDF；在 `CandidatesPage` 与 `MatchingPage` 均打通完整交付流水线。
+  - **Mac 本地 Whisper 电话录音转写 & 6 维猎头访谈纪要**：新增 `GET /api/settings/asr-status`（探测 `mlx_whisper` / `whisper-cpp` / `whisper` / `ffmpeg` 与云端 ASR，提供 Mac Mini 一键安装命令）、`POST /api/candidates/:id/transcribe-audio`（录音落盘 `data/uploads/audio/`，继承 `/uploads` 跨站保护）、`POST /api/candidates/:id/summarize-interview`（支持直接贴文本无 Whisper 使用，无 LLM Key 优雅降级为本地规则提炼 6 维纪要）及 `POST /api/candidates/:id/apply-interview-summary`（落库时间轴带 `<audio controls>` 播放条与折叠原文，支持一键回填薪酬/城市/亮点/备注并创建待办）。
+  - **微信多图批量解析 & 客户推荐阶段同步**：升级 `/wechat-update`、`/wechat-commit` 与 `/activities` 兼容单图与最多 6 张 `imageDataUrls` / 多文件批量上传，落盘路径写入 `screenshots_json`（兼容 `screenshot_path`），时间轴支持多图网格与灯箱左右切换；Prompt 注入候选人当前关联推荐列表，支持识别并勾选同步更新 `recommendations.stage` 与联动建待办；彻底删除候选人同步清理全部多图截图与电话录音文件。
 
 ## 5. 下一步待办 / 可选扩展
-- 将 `Leolu20849/phase2a-core` 与并行开发的 `Leolu20849/phase2b-extension`（Chrome MV3 伴侣插件）联调测试并合并发布。
-- 后续按审查报告推进：全局 Pipeline 推荐看板、扫描 PDF 转图 / `.doc` 解析及 Word `.docx` 定制模板导出。
+- 将 `Leolu20849/phase2a-core`、`Leolu20849/phase2b-extension` 与 `Leolu20849/phase2c-docx-whisper` 联调合入主分支发布。
+- 后续按审查报告推进：全局 Pipeline 推荐看板、扫描 PDF 转图 / `.doc` 解析等能力。
