@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 20:28
+> 最后更新：2026-12-19 20:55
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -31,14 +31,14 @@
   - `server/src/routes/extension.ts`：Chrome 伴侣插件后端契约（`X-Workbench-Token` 鉴权、`/ping`、`/radar` 毫秒级查重/防撞单/Top 3 岗位雷达、`/capture` 三模式采集与自动打卡 `+1`、`/outreach` 保密脱敏破冰话术）
   - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
   - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
-  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C 及后端极致打磨全链路测试套件（`npm test`，共 29 项全部通过）
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C、后端极致打磨及 AI 匹配真取消与信号透传回归测试套件（`npm test`，共 32 项全部通过）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
   - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
   - `server/src/services/parser.ts`：Excel 双表台账解析器（含合并单元格展开与 CC/BSH/博士复选框识别）+ PDF/Word/图片多模态解析器
   - `server/src/services/matcher.ts`：双层人岗匹配引擎 + 破冰话术 + 推荐报告生成器
   - `server/src/services/notifier.ts`：macOS `osascript` 原生系统定时提醒服务
-  - `client/src/pages/`：6 大核心页面（`DashboardPage`、`PipelinePage`、`DemandsPage`、`CandidatesPage`、`MatchingPage`、`SettingsPage`），搭配全局 `ToastProvider`/`ConfirmDialog`、URL Hash 深链接路由、`Cmd+K` 命令面板（`CommandPalette`）、可模糊搜索下拉（`SearchableSelect`）及 192px/512px PWA 桌面图标
+  - `client/src/pages/`：6 大核心页面（`DashboardPage`、`PipelinePage`、`DemandsPage`、`CandidatesPage`、`MatchingPage`、`SettingsPage`），搭配全局 `ToastProvider`/`ConfirmDialog`、全局 `MatchingContext`（双 Tab 状态隔离 + `${mode}:${targetId}` 会话缓存 + 真实时间戳后台任务管理 + 单飞锁）、URL Hash 深链接路由、`Cmd+K` 命令面板（`CommandPalette`）、可模糊搜索下拉（`SearchableSelect`）及 192px/512px PWA 桌面图标
   - `client/public/mock-linkedin.html`：零外链高仿真 LinkedIn 静态人才信息测试页（部署后直接通过 `http://127.0.0.1:3888/mock-linkedin.html` 访问，内置 `?profile=new|existing|exec` 3 套测试场景一键切换，开箱验收 Chrome 伴侣插件全链路能力）
   - `extension/`：Chrome MV3 伴侣雷达插件（React 19 + TypeScript + Vite 6 + Tailwind v4，支持 BOSS直聘 / 猎聘 / 脉脉 / LinkedIn / Google Scholar / 本地 `mock-linkedin.html` 仿真测试页及通用网页采集、SPA 防抖监听与指纹去重、实时红黄绿撞单雷达、深链接与一键入库/打卡，`extension/dist` 为可直接加载产物，含 28 项 `node:test` 测试）
 
@@ -96,6 +96,11 @@
 - **Chrome 伴侣插件打磨与全栈合并本地发布（分支 `Leolu20849/polish-extension` + 本地 `main` 合并，2026-12-19）**：
   - **伴侣插件打磨（`Leolu20849/polish-extension`）**：新增防抖 SPA 页面监听与指纹去重（`spaMonitor.ts`），加固 6 大站点适配器文本清洗、非简历页拦截与海外工作年限估算，优化侧边栏骨架屏、深链接跳转、快捷键与入库成功反馈卡片；扩展单测至 28/28 项全绿。
   - **本地 `main` 合并与发布**：已将 `Leolu20849/polish-frontend-e2e`（快进合并，含后端打磨 + 前端打磨 +「职位管理」更名）与 `Leolu20849/polish-extension`（零冲突合并）全部合入本地 `main`（严格未执行 `git push`）；三端构建零错误零警告，`29 + 28 = 57` 项全量自动化测试全绿；已重新打包 `extension/dist` 并优雅重启本地生产服务 `http://127.0.0.1:3888`（5 项实时 HTTP 检查全 200，`/api/health` 返回 `ok/dbOk/fts5Ok` 均为 `true`）。
+- **AI 岗位匹配页面 3 大体验与 Token 浪费问题根治（分支 `Leolu20849/fix-matching-ux`，2026-12-19）**：
+  - **根因定位**：① `MatchingPage` 原将「人找岗 / 岗找人」共用同一份 `results`/`engineInfo` 且切换按钮显式 `setResults([])` 导致切 Tab 即丢详情；② `MatchingPage` 存在 `useEffect([initialCandidateId/initialDemandId])` 自动触发 `runMatch`，点「库内捞人」即自动烧 Token，且 `App.tsx` 条件卸载重建导致每次切回匹配页再次触发二次匹配；③ 计时器与 `AbortController` 放在组件局部状态，切菜单卸载即丢进度、重算倒计时，且后端未监听客户端断开透传 `AbortSignal` 至 LLM 请求。
+  - **后端真取消与元信息增强**：`server/src/services/llm.ts`（`callLLM`/`callSpecificProvider`/`callLLMJson`）与 `matcher.ts` 全面支持 `AbortSignal` 透传（含退避重试期间立即中止，区分取消与超时）并返回准确 `hardPassCount`；`server/src/routes/matching.ts` 正确监听 `res.on('close')`（规避 Node 18+ `req 'close'` 在 POST body 读完即触发的陷阱）并透传 `signal` 中止上游 LLM 请求；新增 `server/tests/matching-abort.test.mjs`（3 项回归测试，全套扩展至 32/32 全绿）。
+  - **前端全局任务中心与零隐式 Token 铁律**：新增全局 `client/src/components/MatchingContext.tsx` 挂载于 `App.tsx` 顶层，彻底隔离 `candidate` 与 `demand` 两套任务/选中目标/结果/元信息/筛选/展开卡片状态，内置 `${mode}:${targetId}` 会话内存缓存（命中即零 Token 展示「缓存结果 · HH:MM 生成」+「重新 AI 匹配」按钮）、单飞锁防重、基于真实 `Date.now()` 时间戳的连续计时、以及左侧菜单栏「AI 人岗匹配」实时运行转圈秒数与后台完成绿点「结果就绪」提示；彻底移除所有 `useEffect` 自动匹配逻辑，点「库内捞人」或「一鱼多吃」仅 0-Token 预选并展示目标摘要卡与本地预检，需手动点击「开始 AI 匹配」才调用大模型。
+  - **构建与真机 Headless Chrome CDP 验收**：`server` (`tsc` + 32/32 测试全绿)、`client` (`tsc --noEmit` + Vite 零警告构建)；在独立临时端口 `3898`（隔离数据库 + 4.5s Mock LLM）经 Headless Chrome CDP 网络拦截实测证明：① 点「库内捞人」跳转匹配页 AI 匹配请求严格为 `0` 次且正确预选；② 手动点击「开始 AI 匹配」后切去「人才库」停留 2s 再切回，AI 匹配请求总数严格为 `1` 次、耗时由 `1s → 3s` 连续递增不归零并完整展示结果；③ 「岗找人 → 人找岗 → 岗找人」切换 100% 保留结果与元信息；④ 复访已匹配职位命中会话缓存（0 额外请求）、点「取消匹配」上游 LLM 立即中止（`mockLlmAborts=1`）、后台跑完侧边栏亮起「结果就绪」，全程 0 console error / 0 uncaught exception。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
