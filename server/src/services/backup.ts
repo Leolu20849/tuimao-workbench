@@ -166,10 +166,32 @@ export function cleanupOrphanUploads(maxAgeMs = 24 * 60 * 60 * 1000): number {
   }>;
   for (const r of candRows) referenced.add(r.resume_stored_path);
 
-  const actRows = db.prepare("SELECT screenshot_path FROM candidate_activities WHERE screenshot_path != ''").all() as Array<{
+  const actRows = db
+    .prepare(
+      `SELECT screenshot_path, screenshots_json, audio_path
+       FROM candidate_activities
+       WHERE screenshot_path != '' OR screenshots_json != '[]' OR audio_path != ''`
+    )
+    .all() as Array<{
     screenshot_path: string;
+    screenshots_json: string;
+    audio_path: string;
   }>;
-  for (const r of actRows) referenced.add(r.screenshot_path);
+  for (const r of actRows) {
+    if (r.screenshot_path) referenced.add(r.screenshot_path);
+    if (r.audio_path) referenced.add(r.audio_path);
+    try {
+      const arr = JSON.parse(r.screenshots_json || '[]');
+      if (Array.isArray(arr)) {
+        for (const p of arr) if (p) referenced.add(String(p));
+      }
+    } catch {}
+  }
+
+  const tplRows = db.prepare("SELECT file_path FROM report_templates WHERE file_path != ''").all() as Array<{
+    file_path: string;
+  }>;
+  for (const r of tplRows) referenced.add(r.file_path);
 
   let removed = 0;
   const now = Date.now();
@@ -222,4 +244,11 @@ export function startBackupScheduler(): void {
     }
   }, 60 * 60 * 1000);
   backupTimer.unref();
+}
+
+export function stopBackupScheduler(): void {
+  if (backupTimer) {
+    clearInterval(backupTimer);
+    backupTimer = null;
+  }
 }

@@ -19,6 +19,7 @@ import {
 } from '../services/matcher.js';
 import { insertNewCandidate, saveDataUrlScreenshot } from './candidates.js';
 import { CheckinChannel, incrementDailyCheckin } from './dashboard.js';
+import { parsePositiveIntId } from '../utils/validate.js';
 
 export const extensionRouter = Router();
 
@@ -440,8 +441,8 @@ extensionRouter.post('/capture', async (req, res) => {
 // 4. Outreach script generation for extension
 extensionRouter.post('/outreach', async (req, res) => {
   try {
-    const candidateId = Number(req.body?.candidateId);
-    const demandId = Number(req.body?.demandId);
+    const candidateId = parsePositiveIntId(req.body?.candidateId);
+    const demandId = parsePositiveIntId(req.body?.demandId);
     if (!candidateId || !demandId) {
       return res.status(400).json({ error: '请提供有效的 candidateId 和 demandId' });
     }

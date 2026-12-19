@@ -9,23 +9,24 @@ import {
   testEmbeddingConnection,
 } from '../services/search.js';
 import { detectAsrEnvironment, getAsrConfig } from '../services/audio.js';
+import { isMaskedApiKey, maskApiKey } from '../utils/validate.js';
 
 export const settingsRouter = Router();
 
-function maskKey(key: string): string {
-  if (!key || key.length < 8) return key ? '••••' : '';
-  return `${key.slice(0, 4)}••••••${key.slice(-4)}`;
+function serializeProvider(p: ModelProvider) {
+  const masked = maskApiKey(p.api_key);
+  return {
+    ...p,
+    has_api_key: Boolean(p.api_key && p.api_key.trim()),
+    api_key_masked: masked,
+    api_key: masked,
+  };
 }
 
 settingsRouter.get('/', (_req, res) => {
-  const providers = (db.prepare('SELECT * FROM model_providers ORDER BY created_at ASC').all() as unknown as ModelProvider[]).map(
-    (p) => ({
-      ...p,
-      has_api_key: Boolean(p.api_key && p.api_key.trim()),
-      api_key_masked: maskKey(p.api_key),
-      api_key: '', // Never expose raw key back to client unless needed
-    })
-  );
+  const providers = (
+    db.prepare('SELECT * FROM model_providers ORDER BY created_at ASC').all() as unknown as ModelProvider[]
+  ).map(serializeProvider);
 
   let reminderTimes: string[] = ['09:30', '14:30', '17:30'];
   try {
@@ -37,6 +38,9 @@ settingsRouter.get('/', (_req, res) => {
   const embCountRow = db
     .prepare('SELECT COUNT(*) as c FROM embeddings')
     .get() as { c: number };
+
+  const embMasked = maskApiKey(embCfg.api_key);
+  const asrMasked = maskApiKey(asrCfg.asr_api_key);
 
   res.json({
     providers,
@@ -51,7 +55,8 @@ settingsRouter.get('/', (_req, res) => {
       embedding_base_url: embCfg.base_url,
       embedding_model: embCfg.model,
       has_embedding_api_key: Boolean(embCfg.api_key),
-      embedding_api_key_masked: maskKey(embCfg.api_key),
+      embedding_api_key: embMasked,
+      embedding_api_key_masked: embMasked,
       embedding_vector_count: embCountRow?.c || 0,
       asr_provider: asrCfg.asr_provider,
       asr_local_bin: asrCfg.asr_local_bin,
@@ -59,10 +64,18 @@ settingsRouter.get('/', (_req, res) => {
       asr_base_url: asrCfg.asr_base_url,
       asr_model: asrCfg.asr_model,
       has_asr_api_key: Boolean(asrCfg.asr_api_key),
-      asr_api_key_masked: maskKey(asrCfg.asr_api_key),
+      asr_api_key: asrMasked,
+      asr_api_key_masked: asrMasked,
     },
     backup: getBackupStatus(),
   });
+});
+
+settingsRouter.get('/providers', (_req, res) => {
+  const providers = (
+    db.prepare('SELECT * FROM model_providers ORDER BY created_at ASC').all() as unknown as ModelProvider[]
+  ).map(serializeProvider);
+  res.json(providers);
 });
 
 settingsRouter.post('/providers', (req, res) => {
@@ -84,9 +97,13 @@ settingsRouter.put('/providers/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
   if (!existing) return res.status(404).json({ error: '模型配置不存在' });
 
-  const b = req.body;
-  const nextApiKey =
-    typeof b.api_key === 'string' && b.api_key.trim() !== '' ? b.api_key.trim() : existing.api_key;
+  const b = req.body || {};
+  let nextApiKey = existing.api_key;
+  if (b.clear_api_key === true || b.api_key === null) {
+    nextApiKey = '';
+  } else if (typeof b.api_key === 'string' && b.api_key.trim() !== '' && !isMaskedApiKey(b.api_key)) {
+    nextApiKey = b.api_key.trim();
+  }
   const nextEnabled = b.enabled !== undefined ? (b.enabled ? 1 : 0) : existing.enabled;
 
   if (b.is_default_text) {
@@ -129,11 +146,12 @@ settingsRouter.post('/providers/:id/test', async (req, res) => {
     const existing = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
     if (!existing) return res.status(404).json({ error: '模型配置不存在' });
 
+    const providedKey = typeof req.body?.api_key === 'string' ? req.body.api_key.trim() : '';
     const testProvider: ModelProvider = {
       ...existing,
-      base_url: req.body.base_url || existing.base_url,
-      model_name: req.body.model_name || existing.model_name,
-      api_key: req.body.api_key?.trim() || existing.api_key,
+      base_url: req.body?.base_url || existing.base_url,
+      model_name: req.body?.model_name || existing.model_name,
+      api_key: providedKey && !isMaskedApiKey(providedKey) ? providedKey : existing.api_key,
     };
 
     const result = await callSpecificProvider(testProvider, {
@@ -164,15 +182,17 @@ settingsRouter.put('/app', (req, res) => {
     backup_keep_days,
     embedding_base_url,
     embedding_api_key,
+    clear_embedding_api_key,
     embedding_model,
     asr_provider,
     asr_local_bin,
     asr_local_model,
     asr_base_url,
     asr_api_key,
+    clear_asr_api_key,
     asr_model,
-  } = req.body;
-  if (daily_outreach_target !== undefined) setSetting('daily_outreach_target', String(daily_outreach_target));
+  } = req.body || {};
+  if (daily_outreach_target !== undefined) setSetting('daily_outreach_target', String(Math.max(1, Number(daily_outreach_target) || 50)));
   if (reminder_enabled !== undefined) setSetting('reminder_enabled', String(Boolean(reminder_enabled)));
   if (Array.isArray(reminder_times)) setSetting('reminder_times', JSON.stringify(reminder_times));
   if (stale_demand_days !== undefined) setSetting('stale_demand_days', String(Math.max(1, Number(stale_demand_days) || 5)));
@@ -181,20 +201,20 @@ settingsRouter.put('/app', (req, res) => {
   if (backup_keep_days !== undefined) setSetting('backup_keep_days', String(Math.max(1, Number(backup_keep_days) || 14)));
   if (embedding_base_url !== undefined) setSetting('embedding_base_url', String(embedding_base_url).trim());
   if (embedding_model !== undefined) setSetting('embedding_model', String(embedding_model).trim() || 'bge-m3');
-  if (typeof embedding_api_key === 'string' && embedding_api_key.trim() !== '') {
-    setSetting('embedding_api_key', embedding_api_key.trim());
-  } else if (embedding_api_key === null) {
+  if (clear_embedding_api_key === true || embedding_api_key === null) {
     setSetting('embedding_api_key', '');
+  } else if (typeof embedding_api_key === 'string' && embedding_api_key.trim() !== '' && !isMaskedApiKey(embedding_api_key)) {
+    setSetting('embedding_api_key', embedding_api_key.trim());
   }
   if (asr_provider !== undefined) setSetting('asr_provider', String(asr_provider).trim() || 'auto');
   if (asr_local_bin !== undefined) setSetting('asr_local_bin', String(asr_local_bin).trim());
   if (asr_local_model !== undefined) setSetting('asr_local_model', String(asr_local_model).trim() || 'small');
   if (asr_base_url !== undefined) setSetting('asr_base_url', String(asr_base_url).trim());
   if (asr_model !== undefined) setSetting('asr_model', String(asr_model).trim() || 'whisper-1');
-  if (typeof asr_api_key === 'string' && asr_api_key.trim() !== '') {
-    setSetting('asr_api_key', asr_api_key.trim());
-  } else if (asr_api_key === null) {
+  if (clear_asr_api_key === true || asr_api_key === null) {
     setSetting('asr_api_key', '');
+  } else if (typeof asr_api_key === 'string' && asr_api_key.trim() !== '' && !isMaskedApiKey(asr_api_key)) {
+    setSetting('asr_api_key', asr_api_key.trim());
   }
   res.json({ ok: true, backup: getBackupStatus(), asr: detectAsrEnvironment() });
 });
@@ -205,12 +225,11 @@ settingsRouter.get('/asr-status', (_req, res) => {
 
 settingsRouter.post('/embedding/test', async (req, res) => {
   try {
+    const providedEmbKey =
+      typeof req.body?.embedding_api_key === 'string' ? req.body.embedding_api_key.trim() : '';
     const result = await testEmbeddingConnection({
       base_url: req.body?.embedding_base_url !== undefined ? String(req.body.embedding_base_url) : undefined,
-      api_key:
-        typeof req.body?.embedding_api_key === 'string' && req.body.embedding_api_key.trim() !== ''
-          ? req.body.embedding_api_key.trim()
-          : undefined,
+      api_key: providedEmbKey && !isMaskedApiKey(providedEmbKey) ? providedEmbKey : undefined,
       model: req.body?.embedding_model !== undefined ? String(req.body.embedding_model) : undefined,
     });
     res.json(result);

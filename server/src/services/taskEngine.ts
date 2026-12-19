@@ -210,22 +210,41 @@ export function notifyDueHighPriorityTasks(now: Date = new Date()): number {
   return dueTasks.length;
 }
 
+let taskBootTimer: NodeJS.Timeout | null = null;
+let taskIntervalTimer: NodeJS.Timeout | null = null;
+
 export function startTaskEngineScheduler(): void {
+  stopTaskEngineScheduler();
+
   // Initial scan shortly after boot
-  setTimeout(() => {
+  taskBootTimer = setTimeout(() => {
+    taskBootTimer = null;
     try {
       scanAndGenerateTasks({ notify: true });
     } catch {
       // ignore
     }
   }, 3000);
+  taskBootTimer.unref();
 
   // Periodic scan every 10 minutes
-  setInterval(() => {
+  taskIntervalTimer = setInterval(() => {
     try {
       scanAndGenerateTasks({ notify: true });
     } catch {
       // ignore
     }
   }, 10 * 60 * 1000);
+  taskIntervalTimer.unref();
+}
+
+export function stopTaskEngineScheduler(): void {
+  if (taskBootTimer) {
+    clearTimeout(taskBootTimer);
+    taskBootTimer = null;
+  }
+  if (taskIntervalTimer) {
+    clearInterval(taskIntervalTimer);
+    taskIntervalTimer = null;
+  }
 }

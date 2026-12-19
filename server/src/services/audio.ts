@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { getSetting } from '../db/database.js';
 import { callLLMJson, getActiveProvider } from './llm.js';
 import { buildSuggestedTaskFromAction, SuggestedFollowUpTask } from './parser.js';
+import { maskApiKey } from '../utils/validate.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -69,8 +70,7 @@ export interface InterviewSummary6D {
 }
 
 function maskKey(key: string): string {
-  if (!key || key.length < 8) return key ? '••••' : '';
-  return `${key.slice(0, 4)}••••••${key.slice(-4)}`;
+  return maskApiKey(key);
 }
 
 export function getAsrConfig(): AsrConfig {

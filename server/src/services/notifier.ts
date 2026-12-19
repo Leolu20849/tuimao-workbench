@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { db, getSetting } from '../db/database.js';
 
 let lastTriggeredKey = '';
+let reminderTimer: NodeJS.Timeout | null = null;
 
 export function escapeAppleScriptString(raw: string): string {
   return String(raw || '')
@@ -36,7 +37,8 @@ function getTodayDateString(): string {
 }
 
 export function startReminderScheduler(): void {
-  setInterval(() => {
+  if (reminderTimer) clearInterval(reminderTimer);
+  reminderTimer = setInterval(() => {
     const enabled = getSetting('reminder_enabled', 'true') === 'true';
     if (!enabled) return;
 
@@ -75,7 +77,11 @@ export function startReminderScheduler(): void {
       .prepare(`
         SELECT COUNT(*) as c FROM demands d
         WHERE d.deleted_at IS NULL AND d.priority = '重点关注'
-        AND NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.demand_id = d.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM recommendations r
+          JOIN candidates c ON c.id = r.candidate_id AND c.deleted_at IS NULL
+          WHERE r.demand_id = d.id AND r.stage != '待推荐'
+        )
       `)
       .get() as { c: number };
 
@@ -87,4 +93,12 @@ export function startReminderScheduler(): void {
       );
     }
   }, 30_000);
+  reminderTimer.unref();
+}
+
+export function stopReminderScheduler(): void {
+  if (reminderTimer) {
+    clearInterval(reminderTimer);
+    reminderTimer = null;
+  }
 }

@@ -9,6 +9,7 @@ import {
   ReportTemplateRecord,
   validateCustomDocxTemplate,
 } from '../services/reportExport.js';
+import { decodeOriginalName, parseIdOr400, parsePositiveIntId, resolveSafePath } from '../utils/validate.js';
 
 export const reportsRouter = Router();
 
@@ -39,19 +40,10 @@ const uploadTemplate = multer({
   },
 });
 
-function decodeOriginalName(raw: string): string {
-  try {
-    return Buffer.from(raw, 'latin1').toString('utf8');
-  } catch {
-    return raw;
-  }
-}
-
 function safeUnlinkUploadRelative(relPath?: string | null): void {
   if (!relPath) return;
-  const normalized = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  const full = path.resolve(UPLOADS_DIR, normalized);
-  if (!full.startsWith(path.resolve(UPLOADS_DIR))) return;
+  const full = resolveSafePath(UPLOADS_DIR, relPath);
+  if (!full) return;
   try {
     if (fs.existsSync(full)) fs.unlinkSync(full);
   } catch {
@@ -117,7 +109,8 @@ reportsRouter.post('/templates', (req, res) => {
 });
 
 reportsRouter.delete('/templates/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db
     .prepare('SELECT * FROM report_templates WHERE id = ?')
     .get(id) as ReportTemplateRecord | undefined;
@@ -147,12 +140,14 @@ reportsRouter.post('/export-docx', async (req, res) => {
     } = req.body || {};
 
     let rec: any = null;
-    if (recommendationId) {
-      rec = db.prepare('SELECT * FROM recommendations WHERE id = ?').get(Number(recommendationId));
+    if (recommendationId !== undefined && recommendationId !== null && recommendationId !== '') {
+      const recIdNum = parsePositiveIntId(recommendationId);
+      if (recIdNum === null) return res.status(400).json({ error: '无效的 recommendationId' });
+      rec = db.prepare('SELECT * FROM recommendations WHERE id = ?').get(recIdNum);
     }
 
-    const resolvedCandidateId = Number(candidateId || rec?.candidate_id || 0);
-    const resolvedDemandId = Number(demandId || rec?.demand_id || 0);
+    const resolvedCandidateId = parsePositiveIntId(candidateId ?? rec?.candidate_id);
+    const resolvedDemandId = parsePositiveIntId(demandId ?? rec?.demand_id);
     if (!resolvedCandidateId || !resolvedDemandId) {
       return res.status(400).json({ error: '请提供有效的 candidateId 和 demandId（或 recommendationId）' });
     }
@@ -178,10 +173,12 @@ reportsRouter.post('/export-docx', async (req, res) => {
     }
 
     let template: ReportTemplateRecord | undefined;
-    if (templateId) {
+    if (templateId !== undefined && templateId !== null && templateId !== '') {
+      const tplIdNum = parsePositiveIntId(templateId);
+      if (tplIdNum === null) return res.status(400).json({ error: '无效的 templateId' });
       template = db
         .prepare('SELECT * FROM report_templates WHERE id = ?')
-        .get(Number(templateId)) as ReportTemplateRecord | undefined;
+        .get(tplIdNum) as ReportTemplateRecord | undefined;
       if (!template) {
         return res.status(404).json({ error: '指定的推荐报告模板不存在' });
       }

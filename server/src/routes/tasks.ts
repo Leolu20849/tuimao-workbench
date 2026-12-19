@@ -6,19 +6,16 @@ import {
   normalizeDueAt,
   scanAndGenerateTasks,
 } from '../services/taskEngine.js';
+import {
+  parseIdOr400,
+  parsePositiveIntId,
+  TASK_PRIORITY_SET,
+  TASK_STATUS_SET,
+  TASK_TYPE_SET,
+  validateEnumValue,
+} from '../utils/validate.js';
 
 export const tasksRouter = Router();
-
-const VALID_TASK_TYPES = new Set([
-  'follow_up',
-  'client_nudge',
-  'interview_prep',
-  'stale_demand',
-  'guarantee_check',
-  'custom',
-]);
-const VALID_PRIORITIES = new Set(['high', 'normal', 'low']);
-const VALID_STATUSES = new Set(['pending', 'done', 'snoozed', 'dismissed']);
 
 function hydrateTaskRow(row: any, now: Date = new Date()) {
   if (!row) return null;
@@ -65,7 +62,7 @@ tasksRouter.get('/', (req, res) => {
 
   if (statusParam === 'active') {
     conditions.push("t.status IN ('pending', 'snoozed')");
-  } else if (statusParam !== 'all' && VALID_STATUSES.has(statusParam)) {
+  } else if (statusParam !== 'all' && TASK_STATUS_SET.has(statusParam)) {
     conditions.push('t.status = ?');
     params.push(statusParam);
   }
@@ -126,13 +123,34 @@ tasksRouter.post('/', (req, res) => {
     return res.status(400).json({ error: '请填写待办任务标题' });
   }
 
-  const taskType = VALID_TASK_TYPES.has(String(b.task_type || '')) ? String(b.task_type) : 'follow_up';
-  const priority = VALID_PRIORITIES.has(String(b.priority || '')) ? String(b.priority) : 'normal';
-  const status = VALID_STATUSES.has(String(b.status || '')) ? String(b.status) : 'pending';
+  let taskType = 'follow_up';
+  if (b.task_type !== undefined && String(b.task_type).trim() !== '') {
+    const check = validateEnumValue(b.task_type, TASK_TYPE_SET, '任务类型');
+    if (!check.valid) return res.status(400).json({ error: check.error });
+    taskType = check.value;
+  }
+
+  let priority = 'normal';
+  if (b.priority !== undefined && String(b.priority).trim() !== '') {
+    const check = validateEnumValue(b.priority, TASK_PRIORITY_SET, '任务优先级');
+    if (!check.valid) return res.status(400).json({ error: check.error });
+    priority = check.value;
+  }
+
+  let status = 'pending';
+  if (b.status !== undefined && String(b.status).trim() !== '') {
+    const check = validateEnumValue(b.status, TASK_STATUS_SET, '任务状态');
+    if (!check.valid) return res.status(400).json({ error: check.error });
+    status = check.value;
+  }
+
   const dueAt = normalizeDueAt(b.due_at);
-  const candidateId = b.candidate_id ? Number(b.candidate_id) : null;
-  const demandId = b.demand_id ? Number(b.demand_id) : null;
-  const recId = b.recommendation_id ? Number(b.recommendation_id) : null;
+  const candidateId = b.candidate_id ? parsePositiveIntId(b.candidate_id) : null;
+  if (b.candidate_id && candidateId === null) return res.status(400).json({ error: '无效的 candidate_id' });
+  const demandId = b.demand_id ? parsePositiveIntId(b.demand_id) : null;
+  if (b.demand_id && demandId === null) return res.status(400).json({ error: '无效的 demand_id' });
+  const recId = b.recommendation_id ? parsePositiveIntId(b.recommendation_id) : null;
+  if (b.recommendation_id && recId === null) return res.status(400).json({ error: '无效的 recommendation_id' });
   const note = String(b.note || '').trim();
   const sourceKey = b.source_key ? String(b.source_key).trim() : null;
 
@@ -150,27 +168,56 @@ tasksRouter.post('/', (req, res) => {
 });
 
 tasksRouter.put('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT * FROM follow_up_tasks WHERE id = ?').get(id) as any;
   if (!existing) return res.status(404).json({ error: '待办任务不存在' });
 
   const b = req.body || {};
   const title = b.title !== undefined ? String(b.title).trim() || existing.title : existing.title;
-  const taskType =
-    b.task_type !== undefined && VALID_TASK_TYPES.has(String(b.task_type))
-      ? String(b.task_type)
-      : existing.task_type;
-  const priority =
-    b.priority !== undefined && VALID_PRIORITIES.has(String(b.priority))
-      ? String(b.priority)
-      : existing.priority;
-  const status =
-    b.status !== undefined && VALID_STATUSES.has(String(b.status))
-      ? String(b.status)
-      : existing.status;
+
+  let taskType = existing.task_type;
+  if (b.task_type !== undefined) {
+    const check = validateEnumValue(b.task_type, TASK_TYPE_SET, '任务类型');
+    if (!check.valid) return res.status(400).json({ error: check.error });
+    taskType = check.value;
+  }
+
+  let priority = existing.priority;
+  if (b.priority !== undefined) {
+    const check = validateEnumValue(b.priority, TASK_PRIORITY_SET, '任务优先级');
+    if (!check.valid) return res.status(400).json({ error: check.error });
+    priority = check.value;
+  }
+
+  let status = existing.status;
+  if (b.status !== undefined) {
+    const check = validateEnumValue(b.status, TASK_STATUS_SET, '任务状态');
+    if (!check.valid) return res.status(400).json({ error: check.error });
+    status = check.value;
+  }
+
   const dueAt = b.due_at !== undefined ? normalizeDueAt(b.due_at) : existing.due_at;
-  const candidateId = b.candidate_id !== undefined ? (b.candidate_id ? Number(b.candidate_id) : null) : existing.candidate_id;
-  const demandId = b.demand_id !== undefined ? (b.demand_id ? Number(b.demand_id) : null) : existing.demand_id;
+  let candidateId = existing.candidate_id;
+  if (b.candidate_id !== undefined) {
+    if (b.candidate_id === null || b.candidate_id === '') {
+      candidateId = null;
+    } else {
+      const parsed = parsePositiveIntId(b.candidate_id);
+      if (parsed === null) return res.status(400).json({ error: '无效的 candidate_id' });
+      candidateId = parsed;
+    }
+  }
+  let demandId = existing.demand_id;
+  if (b.demand_id !== undefined) {
+    if (b.demand_id === null || b.demand_id === '') {
+      demandId = null;
+    } else {
+      const parsed = parsePositiveIntId(b.demand_id);
+      if (parsed === null) return res.status(400).json({ error: '无效的 demand_id' });
+      demandId = parsed;
+    }
+  }
   const note = b.note !== undefined ? String(b.note) : existing.note;
 
   db.prepare(`
@@ -185,7 +232,8 @@ tasksRouter.put('/:id', (req, res) => {
 });
 
 tasksRouter.post('/:id/complete', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT * FROM follow_up_tasks WHERE id = ?').get(id) as any;
   if (!existing) return res.status(404).json({ error: '待办任务不存在' });
 
@@ -223,7 +271,8 @@ tasksRouter.post('/:id/complete', (req, res) => {
 });
 
 tasksRouter.post('/:id/snooze', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT * FROM follow_up_tasks WHERE id = ?').get(id) as any;
   if (!existing) return res.status(404).json({ error: '待办任务不存在' });
 
@@ -260,7 +309,8 @@ tasksRouter.post('/:id/snooze', (req, res) => {
 });
 
 tasksRouter.delete('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT id FROM follow_up_tasks WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: '待办任务不存在' });
   db.prepare('DELETE FROM follow_up_tasks WHERE id = ?').run(id);
