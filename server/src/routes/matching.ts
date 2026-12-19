@@ -251,10 +251,57 @@ matchingRouter.get('/pipeline', (req, res) => {
     };
   });
 
+  // Unlinked in-flight candidates: status in advancing stages but no active (non-rejected) recommendation on any live demand
+  const unlinkedRows = db
+    .prepare(`
+      SELECT
+        c.id,
+        c.name,
+        c.status,
+        c.highest_degree,
+        c.university,
+        c.school_tags,
+        c.current_company,
+        c.current_title,
+        c.updated_at
+      FROM candidates c
+      WHERE c.deleted_at IS NULL
+        AND c.status IN ('已推荐', '面试中', '谈薪中', 'Offer', '已入职')
+        AND NOT EXISTS (
+          SELECT 1
+          FROM recommendations r
+          JOIN demands d ON d.id = r.demand_id AND d.deleted_at IS NULL
+          WHERE r.candidate_id = c.id
+            AND r.stage != '已淘汰'
+        )
+      ORDER BY c.updated_at DESC, c.id DESC
+    `)
+    .all() as any[];
+
+  const unlinkedCandidates = unlinkedRows.map((c) => {
+    let schoolTags: string[] = [];
+    try {
+      const parsed = JSON.parse(c.school_tags || '[]');
+      if (Array.isArray(parsed)) schoolTags = parsed.map(String);
+    } catch {}
+    return {
+      id: c.id,
+      name: c.name || '',
+      status: c.status || '',
+      highest_degree: c.highest_degree || '',
+      university: c.university || '',
+      school_tags: schoolTags,
+      current_company: c.current_company || '',
+      current_title: c.current_title || '',
+      updated_at: c.updated_at || '',
+    };
+  });
+
   res.json({
     items,
     total: items.length,
     stageCounts,
+    unlinkedCandidates,
   });
 });
 
