@@ -109,7 +109,73 @@ export interface CandidateActivity {
   old_status: string;
   new_status: string;
   screenshot_path: string;
+  screenshots_json?: string;
+  screenshots?: string[];
+  audio_path?: string;
+  transcript?: string;
+  structured_summary?: string;
+  structured_summary_obj?: InterviewSummary6D | null;
   created_at: string;
+}
+
+export interface ReportTemplate {
+  id: number;
+  name: string;
+  template_type: 'builtin_soe' | 'builtin_blind' | 'builtin_exec' | 'custom_docx';
+  description: string;
+  file_path: string;
+  is_default: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReportPlaceholderDoc {
+  key: string;
+  label: string;
+  example: string;
+}
+
+export interface AsrStatus {
+  detected: {
+    mlx_whisper: { installed: boolean; path: string };
+    whisper_cpp: { installed: boolean; path: string };
+    whisper: { installed: boolean; path: string };
+    ffmpeg: { installed: boolean; path: string };
+  };
+  cloudConfigured: boolean;
+  activeBackend: 'local_mlx' | 'local_whisper_cpp' | 'local_whisper' | 'cloud_asr' | 'unavailable';
+  activeBackendLabel: string;
+  config: {
+    asr_provider: string;
+    asr_local_bin: string;
+    asr_local_model: string;
+    asr_base_url: string;
+    asr_model: string;
+    has_asr_api_key: boolean;
+    asr_api_key_masked: string;
+  };
+  installGuides: Array<{
+    title: string;
+    recommended?: boolean;
+    command: string;
+    note: string;
+  }>;
+}
+
+export interface InterviewSummary6D {
+  motivation: string;
+  compensation: string;
+  location_constraints: string;
+  competing_processes: string;
+  key_achievements: string;
+  risks_and_next_action: string;
+  extracted_salary_min: number | null;
+  extracted_salary_max: number | null;
+  extracted_salary_text: string;
+  extracted_location: string;
+  extracted_highlights: string;
+  suggested_status: string;
+  suggested_task: SuggestedFollowUpTask | null;
 }
 
 export interface CandidateRecommendation {
@@ -124,6 +190,7 @@ export interface CandidateRecommendation {
   has_report?: boolean;
   company_name?: string;
   group_name?: string;
+  directions?: string;
   priority?: string;
   location?: string;
   is_confidential?: number;

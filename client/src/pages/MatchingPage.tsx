@@ -12,9 +12,15 @@ import {
   FileWarning,
   BellRing,
   X,
+  FileText,
+  Download,
+  Printer,
+  Save,
+  EyeOff,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { Candidate, ConflictItem, Demand, MatchAlert, MatchResultItem } from '../types';
+import { openPrintableReportWindow } from '../lib/reportPrint';
+import type { Candidate, ConflictItem, Demand, MatchAlert, MatchResultItem, ReportTemplate } from '../types';
 import { Modal, PriorityBadge, SchoolTag, StatusBadge } from '../components/ui';
 
 export function MatchingPage({
@@ -58,6 +64,19 @@ export function MatchingPage({
   } | null>(null);
   const [forcingRecommend, setForcingRecommend] = useState(false);
 
+  // Report Delivery Modal state (Phase 2C: Word .docx export + blind push + no_ai_comment)
+  const [reportTemplates, setReportTemplates] = useState<ReportTemplate[]>([]);
+  const [reportModal, setReportModal] = useState<{
+    item: MatchResultItem;
+    templateId: number | '';
+    blindMode: boolean;
+    reportContent: string;
+    candidateSelfComment: string;
+    generating: boolean;
+    saving: boolean;
+    exporting: boolean;
+  } | null>(null);
+
   const loadAlerts = async () => {
     try {
       const res = await api.getMatchAlerts(true);
@@ -69,10 +88,11 @@ export function MatchingPage({
   };
 
   useEffect(() => {
-    Promise.all([api.getCandidates(), api.getDemands()])
-      .then(([cands, dems]) => {
+    Promise.all([api.getCandidates(), api.getDemands(), api.getReportTemplates()])
+      .then(([cands, dems, tplRes]) => {
         setCandidates(cands);
         setDemands(dems.filter((d) => d.priority !== '已停止'));
+        setReportTemplates(tplRes.templates || []);
       })
       .catch((e) => toast('error', e.message));
     void loadAlerts();
@@ -183,6 +203,81 @@ export function MatchingPage({
       await submitRecommend(conflictModal.item, true);
     } finally {
       setForcingRecommend(false);
+    }
+  };
+
+  const openReportModal = (item: MatchResultItem) => {
+    const defaultTpl =
+      reportTemplates.find((t) => t.is_default === 1) || reportTemplates[0];
+    const autoBlind =
+      Boolean(item.confidential_alert) || defaultTpl?.template_type === 'builtin_blind';
+    const initialBody = [
+      `## 人岗契合亮点`,
+      item.reason || '候选人综合背景与目标岗位高度契合。',
+      item.risks.length > 0 ? `\n## 需重点关注事项\n${item.risks.map((r) => `- ${r}`).join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    setReportModal({
+      item,
+      templateId: defaultTpl ? defaultTpl.id : '',
+      blindMode: autoBlind,
+      reportContent: initialBody,
+      candidateSelfComment: '',
+      generating: false,
+      saving: false,
+      exporting: false,
+    });
+  };
+
+  const handleGenerateModalReport = async () => {
+    if (!reportModal) return;
+    setReportModal((prev) => (prev ? { ...prev, generating: true } : prev));
+    try {
+      const res = await api.generateReport(reportModal.item.candidate_id, reportModal.item.demand_id);
+      setReportModal((prev) => (prev ? { ...prev, reportContent: res.content, generating: false } : prev));
+      toast('success', 'AI 推荐报告已生成，可编辑微调后保存或导出 Word');
+    } catch (e: any) {
+      toast('error', e.message || '生成推荐报告失败');
+      setReportModal((prev) => (prev ? { ...prev, generating: false } : prev));
+    }
+  };
+
+  const handleSaveModalReport = async () => {
+    if (!reportModal) return;
+    setReportModal((prev) => (prev ? { ...prev, saving: true } : prev));
+    try {
+      await api.upsertRecommendationReport({
+        candidate_id: reportModal.item.candidate_id,
+        demand_id: reportModal.item.demand_id,
+        report_content: reportModal.reportContent,
+      });
+      toast('success', '推荐报告已归档保存至推荐记录');
+    } catch (e: any) {
+      toast('error', e.message);
+    } finally {
+      setReportModal((prev) => (prev ? { ...prev, saving: false } : prev));
+    }
+  };
+
+  const handleExportModalDocx = async () => {
+    if (!reportModal) return;
+    setReportModal((prev) => (prev ? { ...prev, exporting: true } : prev));
+    try {
+      const res = await api.exportReportDocx({
+        candidateId: reportModal.item.candidate_id,
+        demandId: reportModal.item.demand_id,
+        templateId: reportModal.templateId ? Number(reportModal.templateId) : undefined,
+        blindMode: reportModal.blindMode,
+        reportContent: reportModal.reportContent,
+        candidateSelfComment: reportModal.candidateSelfComment,
+      });
+      toast('success', `已导出 Word 报告：${res.fileName}${res.blindMode ? '（已自动盲推脱敏）' : ''}`);
+    } catch (e: any) {
+      toast('error', e.message || '导出 Word 失败');
+    } finally {
+      setReportModal((prev) => (prev ? { ...prev, exporting: false } : prev));
     }
   };
 
@@ -569,25 +664,198 @@ export function MatchingPage({
                     </div>
                   </div>
 
-                  {/* Action button */}
-                  <button
-                    disabled={isRec}
-                    onClick={() => handleRecommend(item)}
-                    className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                      isRec
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-blue-600 text-white hover:bg-blue-700'
-                    }`}
-                  >
-                    {isRec ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-                    {isRec ? '已加入推荐' : '标记已推荐'}
-                  </button>
+                  {/* Action buttons */}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openReportModal(item)}
+                      className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      导出 Word 报告
+                    </button>
+                    <button
+                      disabled={isRec}
+                      onClick={() => handleRecommend(item)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                        isRec
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-blue-600 text-white hover:bg-blue-700'
+                      }`}
+                    >
+                      {isRec ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
+                      {isRec ? '已加入推荐' : '标记已推荐'}
+                    </button>
+                  </div>
                 </div>
               </div>
             );
           })}
         </div>
       )}
+
+      {/* Recommendation Report Delivery Modal (.docx + Blind Push + no_ai_comment) */}
+      <Modal
+        open={Boolean(reportModal)}
+        onClose={() => setReportModal(null)}
+        title="推荐报告交付引擎（Word .docx 模板导出 & 一键盲推脱敏）"
+        subtitle={
+          reportModal
+            ? `候选人「${reportModal.item.candidate_name}」 → 「${reportModal.item.group_name ? reportModal.item.group_name + ' · ' : ''}${reportModal.item.company_name}」`
+            : ''
+        }
+        maxWidth="max-w-3xl"
+      >
+        {reportModal && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div className="sm:col-span-7">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">选择报告模板</label>
+                <select
+                  value={reportModal.templateId}
+                  onChange={(e) => {
+                    const nextId = e.target.value ? Number(e.target.value) : '';
+                    const tpl = reportTemplates.find((t) => t.id === nextId);
+                    setReportModal((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            templateId: nextId,
+                            blindMode:
+                              tpl?.template_type === 'builtin_blind'
+                                ? true
+                                : prev.blindMode,
+                          }
+                        : prev
+                    );
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                >
+                  {reportTemplates.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>
+                      {tpl.name}
+                      {tpl.template_type === 'custom_docx' ? ' [自定义 .docx]' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-5">
+                <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50/70 text-amber-900 font-medium cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={reportModal.blindMode}
+                    onChange={(e) =>
+                      setReportModal((prev) => (prev ? { ...prev, blindMode: e.target.checked } : prev))
+                    }
+                    className="rounded border-amber-400"
+                  />
+                  <EyeOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span>一键盲推脱敏</span>
+                </label>
+              </div>
+            </div>
+
+            {reportModal.item.confidential_alert && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                该客户需求标记为保密/脱敏（{reportModal.item.confidential_alert}），已自动默认开启盲推脱敏保护。
+              </div>
+            )}
+
+            {reportModal.item.no_ai_comment && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+                <div className="flex items-center gap-1.5 text-amber-900 font-semibold">
+                  <FileWarning className="w-4 h-4 text-amber-600 shrink-0" />
+                  候选人原始自评（该客户明确要求评述禁 AI 改写，导出 Word 时原样置入评述区）
+                </div>
+                <textarea
+                  rows={3}
+                  value={reportModal.candidateSelfComment}
+                  onChange={(e) =>
+                    setReportModal((prev) => (prev ? { ...prev, candidateSelfComment: e.target.value } : prev))
+                  }
+                  placeholder="在此原样粘贴候选人本人撰写的自评内容（绝不做 AI 改写）..."
+                  className="w-full p-2.5 rounded-xl border border-amber-300 bg-white focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-medium text-slate-600">推荐报告正文（支持 Markdown 标题与要点，导出 Word 自动排版）</label>
+                <button
+                  type="button"
+                  disabled={reportModal.generating}
+                  onClick={handleGenerateModalReport}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium flex items-center gap-1 disabled:opacity-50"
+                >
+                  {reportModal.generating ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  AI 一键扩写报告
+                </button>
+              </div>
+              <textarea
+                rows={10}
+                value={reportModal.reportContent}
+                onChange={(e) =>
+                  setReportModal((prev) => (prev ? { ...prev, reportContent: e.target.value } : prev))
+                }
+                className="w-full p-3 rounded-xl border border-slate-200 bg-white leading-relaxed focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() =>
+                  openPrintableReportWindow({
+                    title: '候选人推荐报告',
+                    candidateName: reportModal.blindMode
+                      ? `${reportModal.item.candidate_name.slice(0, 1)}（盲推）`
+                      : reportModal.item.candidate_name,
+                    demandTitle: reportModal.item.company_name,
+                    blindMode: reportModal.blindMode,
+                    noAiComment: reportModal.item.no_ai_comment,
+                    reportContent: reportModal.reportContent,
+                    candidateSelfComment: reportModal.candidateSelfComment,
+                  })
+                }
+                className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 font-medium hover:bg-slate-50 flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                打印 / 另存 PDF
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={reportModal.saving || !reportModal.reportContent.trim()}
+                  onClick={handleSaveModalReport}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  {reportModal.saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  保存归档
+                </button>
+                <button
+                  type="button"
+                  disabled={reportModal.exporting}
+                  onClick={handleExportModalDocx}
+                  className="px-4 py-2 rounded-xl bg-blue-600 text-white font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  {reportModal.exporting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  一键导出 Word (.docx)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Anti-collision Conflict Warning Modal */}
       <Modal

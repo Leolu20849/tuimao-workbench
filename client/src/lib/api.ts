@@ -1,4 +1,5 @@
 import type {
+  AsrStatus,
   BackupStatus,
   Candidate,
   ConflictItem,
@@ -7,6 +8,7 @@ import type {
   Demand,
   ExtensionTokenInfo,
   FollowUpTask,
+  InterviewSummary6D,
   MatchAlert,
   MatchResultItem,
   ModelProvider,
@@ -14,6 +16,8 @@ import type {
   NLSearchResponse,
   PendingDuplicateResume,
   RebuildSearchIndexResult,
+  ReportPlaceholderDoc,
+  ReportTemplate,
   SuggestedFollowUpTask,
 } from '../types';
 
@@ -218,18 +222,24 @@ export const api = {
     payload: {
       text?: string;
       imageDataUrl?: string;
+      imageDataUrls?: string[];
       channel?: string;
       autoApply?: boolean;
       createTask?: boolean;
       taskTitle?: string;
       taskDueAt?: string;
+      syncRecommendation?: boolean;
+      recommendationId?: number | null;
+      recommendationStage?: string;
     }
   ) =>
     request<{
       parsed: any;
       suggested_task?: SuggestedFollowUpTask | null;
       created_task?: FollowUpTask | null;
+      updated_recommendation?: any;
       screenshot_path?: string;
+      screenshots?: string[];
       candidate: Candidate;
     }>(`/api/candidates/${candidateId}/wechat-update`, {
       method: 'POST',
@@ -247,23 +257,84 @@ export const api = {
       expected_salary_text?: string;
       next_action?: string;
       imageDataUrl?: string;
+      imageDataUrls?: string[];
+      syncRecommendation?: boolean;
+      recommendationId?: number | null;
+      recommendationStage?: string;
       createTask?: boolean;
       task?: SuggestedFollowUpTask | null;
     }
   ) =>
-    request<{ ok: boolean; screenshot_path?: string; created_task?: FollowUpTask | null; candidate: Candidate }>(
-      `/api/candidates/${candidateId}/wechat-commit`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }
-    ),
+    request<{
+      ok: boolean;
+      screenshot_path?: string;
+      screenshots?: string[];
+      updated_recommendation?: any;
+      created_task?: FollowUpTask | null;
+      candidate: Candidate;
+    }>(`/api/candidates/${candidateId}/wechat-commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   addActivity: (
     candidateId: number,
-    payload: { channel: string; content: string; new_status?: string; imageDataUrl?: string }
+    payload: {
+      channel: string;
+      content: string;
+      new_status?: string;
+      imageDataUrl?: string;
+      imageDataUrls?: string[];
+    }
   ) =>
     request<any>(`/api/candidates/${candidateId}/activities`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  transcribeCandidateAudio: (candidateId: number, payload: { file?: File; transcript?: string }) => {
+    const fd = new FormData();
+    if (payload.file) fd.append('file', payload.file);
+    if (payload.transcript) fd.append('transcript', payload.transcript);
+    return request<{
+      audio_path: string;
+      transcript: string;
+      backend: string;
+      durationMs: number;
+      mode: 'ai' | 'local_rules';
+      summary: InterviewSummary6D;
+    }>(`/api/candidates/${candidateId}/transcribe-audio`, { method: 'POST', body: fd });
+  },
+  summarizeCandidateInterview: (candidateId: number, payload: { transcript: string; audio_path?: string }) =>
+    request<{
+      audio_path: string;
+      transcript: string;
+      mode: 'ai' | 'local_rules';
+      summary: InterviewSummary6D;
+    }>(`/api/candidates/${candidateId}/summarize-interview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  applyCandidateInterviewSummary: (
+    candidateId: number,
+    payload: {
+      transcript?: string;
+      audio_path?: string;
+      summary: InterviewSummary6D;
+      backfillProfile?: boolean;
+      backfillFields?: { salary?: boolean; location?: boolean; highlights?: boolean; notes?: boolean };
+      new_status?: string;
+      createTask?: boolean;
+      task?: SuggestedFollowUpTask | null;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      activity: any;
+      created_task?: FollowUpTask | null;
+      candidate: Candidate;
+    }>(`/api/candidates/${candidateId}/apply-interview-summary`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -391,7 +462,73 @@ export const api = {
     }),
   deleteTask: (id: number) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
 
-  // Settings & Backup & Embedding & Extension Token
+  // Report Templates & Word .docx Export
+  getReportTemplates: () =>
+    request<{ templates: ReportTemplate[]; placeholders: ReportPlaceholderDoc[] }>('/api/reports/templates'),
+  uploadReportTemplate: (payload: { file: File; name?: string; description?: string }) => {
+    const fd = new FormData();
+    fd.append('file', payload.file);
+    if (payload.name) fd.append('name', payload.name);
+    if (payload.description) fd.append('description', payload.description);
+    return request<ReportTemplate>('/api/reports/templates', { method: 'POST', body: fd });
+  },
+  deleteReportTemplate: (id: number) =>
+    request<{ ok: boolean; id: number }>(`/api/reports/templates/${id}`, { method: 'DELETE' }),
+  exportReportDocx: async (payload: {
+    recommendationId?: number;
+    candidateId: number;
+    demandId: number;
+    templateId?: number;
+    blindMode?: boolean;
+    reportContent?: string;
+    candidateSelfComment?: string;
+    saveToRecommendation?: boolean;
+  }): Promise<{ fileName: string; blindMode: boolean }> => {
+    const res = await fetch('/api/reports/export-docx', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Workbench-Client': 'local-ui',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new ApiError(errData.error || `导出 Word 报告失败 (${res.status})`, res.status, errData);
+    }
+    const blob = await res.blob();
+    const headerName = res.headers.get('X-Report-Filename');
+    let fileName = '候选人推荐报告.docx';
+    if (headerName) {
+      try {
+        fileName = decodeURIComponent(headerName);
+      } catch {
+        fileName = headerName;
+      }
+    } else {
+      const cd = res.headers.get('Content-Disposition') || '';
+      const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+      if (m?.[1]) {
+        try {
+          fileName = decodeURIComponent(m[1]);
+        } catch {}
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return {
+      fileName,
+      blindMode: res.headers.get('X-Report-Blind-Mode') === 'true',
+    };
+  },
+
+  // Settings & Backup & Embedding & ASR & Extension Token
   getSettings: () =>
     request<{
       providers: ModelProvider[];
@@ -408,9 +545,17 @@ export const api = {
         has_embedding_api_key: boolean;
         embedding_api_key_masked: string;
         embedding_vector_count: number;
+        asr_provider: string;
+        asr_local_bin: string;
+        asr_local_model: string;
+        asr_base_url: string;
+        asr_model: string;
+        has_asr_api_key: boolean;
+        asr_api_key_masked: string;
       };
       backup: BackupStatus;
     }>('/api/settings'),
+  getAsrStatus: () => request<AsrStatus>('/api/settings/asr-status'),
   addProvider: (payload: {
     name: string;
     vendor?: string;
@@ -452,8 +597,14 @@ export const api = {
     embedding_base_url?: string;
     embedding_api_key?: string | null;
     embedding_model?: string;
+    asr_provider?: string;
+    asr_local_bin?: string;
+    asr_local_model?: string;
+    asr_base_url?: string;
+    asr_api_key?: string | null;
+    asr_model?: string;
   }) =>
-    request<{ ok: boolean; backup?: BackupStatus }>('/api/settings/app', {
+    request<{ ok: boolean; backup?: BackupStatus; asr?: AsrStatus }>('/api/settings/app', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

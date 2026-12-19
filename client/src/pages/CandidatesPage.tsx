@@ -27,22 +27,36 @@ import {
   AlertTriangle,
   X,
   CalendarClock,
+  Mic,
+  Download,
+  Printer,
+  EyeOff,
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Briefcase,
+  Volume2,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { openPrintableReportWindow } from '../lib/reportPrint';
 import {
   CANDIDATE_STATUSES,
   DEGREES,
   REC_STAGES,
   SCHOOL_TAG_OPTIONS,
   TALENT_TYPE_OPTIONS,
+  type AsrStatus,
   type Candidate,
   type ConflictItem,
   type Demand,
   type DuplicateMatch,
   type EducationEntry,
+  type InterviewSummary6D,
   type NLHardFilters,
   type NLSearchResponse,
   type PendingDuplicateResume,
+  type ReportTemplate,
   type SuggestedFollowUpTask,
 } from '../types';
 import { Modal, SchoolTag, SlideOver, StatusBadge } from '../components/ui';
@@ -105,16 +119,20 @@ export function CandidatesPage({
   const [trashList, setTrashList] = useState<Candidate[]>([]);
   const [loadingTrash, setLoadingTrash] = useState(false);
 
-  // Screenshot Lightbox Modal
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  // Screenshot Lightbox Modal (supports multi-image gallery navigation)
+  const [lightboxGallery, setLightboxGallery] = useState<{ images: string[]; index: number } | null>(null);
 
-  // WeChat quick update inside drawer (with parsed confirmation + follow-up task linkage)
+  // WeChat quick update inside drawer (multi-image queue up to 6 + recommendation stage sync + follow-up task)
   const [wxText, setWxText] = useState('');
-  const [wxImage, setWxImage] = useState('');
+  const [wxImages, setWxImages] = useState<string[]>([]);
   const [wxChannel, setWxChannel] = useState('微信');
   const [wxLoading, setWxLoading] = useState(false);
+  const wxFileInputRef = useRef<HTMLInputElement>(null);
   const [wxPending, setWxPending] = useState<{
     parsed: any;
+    syncRec: boolean;
+    recommendationId: number | '';
+    recommendationStage: string;
     createTask: boolean;
     taskTitle: string;
     taskDueAt: string;
@@ -123,12 +141,38 @@ export function CandidatesPage({
   } | null>(null);
   const [wxCommitting, setWxCommitting] = useState(false);
 
-  // Outreach & Report tools inside drawer
+  // Phase 2C: Phone Call Audio Transcription & 6-Dim Interview Summary inside drawer
+  const [asrStatus, setAsrStatus] = useState<AsrStatus | null>(null);
+  const [audioPanelOpen, setAudioPanelOpen] = useState(false);
+  const [audioTranscriptInput, setAudioTranscriptInput] = useState('');
+  const [audioTranscribing, setAudioTranscribing] = useState(false);
+  const audioFileInputRef = useRef<HTMLInputElement>(null);
+  const [interviewDraft, setInterviewDraft] = useState<{
+    audio_path: string;
+    transcript: string;
+    mode: 'ai' | 'local_rules';
+    backend?: string;
+    summary: InterviewSummary6D;
+    backfillProfile: boolean;
+    createTask: boolean;
+    taskTitle: string;
+    taskDueAt: string;
+  } | null>(null);
+  const [applyingInterview, setApplyingInterview] = useState(false);
+  const [expandedActivityIds, setExpandedActivityIds] = useState<Record<number, boolean>>({});
+
+  // Outreach & Report Delivery Pipeline inside drawer (Phase 2C: Word .docx + blind mode + no_ai_comment)
+  const [reportTemplates, setReportTemplates] = useState<ReportTemplate[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | ''>('');
+  const [reportBlindMode, setReportBlindMode] = useState(false);
+  const [candidateSelfComment, setCandidateSelfComment] = useState('');
+  const [exportingDocx, setExportingDocx] = useState(false);
   const [toolDemandId, setToolDemandId] = useState<number | ''>('');
   const [toolHintError, setToolHintError] = useState('');
   const [generatedOutput, setGeneratedOutput] = useState<{
     kind: 'outreach' | 'report';
     demandId?: number;
+    recommendationId?: number;
     title: string;
     content: string;
     warning?: string;
@@ -191,6 +235,15 @@ export function CandidatesPage({
 
   useEffect(() => {
     api.getDemands().then((d) => setDemands(d.filter((x) => x.priority !== '已停止'))).catch(() => {});
+    api
+      .getReportTemplates()
+      .then((res) => {
+        setReportTemplates(res.templates || []);
+        const def = (res.templates || []).find((t) => t.is_default === 1) || res.templates?.[0];
+        if (def) setSelectedTemplateId(def.id);
+      })
+      .catch(() => {});
+    api.getAsrStatus().then(setAsrStatus).catch(() => {});
   }, []);
 
   const copyText = (val: string, key: string, label: string) => {
@@ -208,7 +261,11 @@ export function CandidatesPage({
       setIsEditing(false);
       setGeneratedOutput(null);
       setWxText('');
-      setWxImage('');
+      setWxImages([]);
+      setWxPending(null);
+      setInterviewDraft(null);
+      setAudioTranscriptInput('');
+      setCandidateSelfComment('');
     } catch (e: any) {
       toast('error', e.message);
     }
@@ -460,20 +517,40 @@ export function CandidatesPage({
     }
   };
 
+  const appendWxImageFiles = (files: File[]) => {
+    const remaining = Math.max(0, 6 - wxImages.length);
+    if (remaining === 0) {
+      toast('info', '单次最多支持 6 张微信聊天截图');
+      return;
+    }
+    const valid = files.filter((f) => f.type.startsWith('image/')).slice(0, remaining);
+    if (valid.length === 0) return;
+
+    for (const file of valid) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (!dataUrl) return;
+        setWxImages((prev) => (prev.length >= 6 ? prev : [...prev, dataUrl]));
+      };
+      reader.readAsDataURL(file);
+    }
+    toast('info', `已加入 ${valid.length} 张截图到队列（支持继续 Cmd+V 累加，最多 6 张）`);
+  };
+
   const handleWxPaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const imgFiles: File[] = [];
     for (const item of Array.from(items)) {
       if (item.type.startsWith('image/')) {
-        e.preventDefault();
-        const file = item.getAsFile();
-        if (!file) continue;
-        const reader = new FileReader();
-        reader.onload = () => setWxImage(String(reader.result || ''));
-        reader.readAsDataURL(file);
-        toast('info', '已捕获微信截图，点击「AI 识别并更新进度」或「仅记录文字/截图」即可落盘保存');
-        return;
+        const f = item.getAsFile();
+        if (f) imgFiles.push(f);
       }
+    }
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      appendWxImageFiles(imgFiles);
     }
   };
 
@@ -530,12 +607,12 @@ export function CandidatesPage({
   };
 
   const handleWechatAIUpdate = async () => {
-    if (!selected || (!wxText.trim() && !wxImage)) return;
+    if (!selected || (!wxText.trim() && wxImages.length === 0)) return;
     setWxLoading(true);
     try {
       const res = await api.parseWechatUpdate(selected.id, {
         text: wxText.trim() || undefined,
-        imageDataUrl: wxImage || undefined,
+        imageDataUrls: wxImages.length > 0 ? wxImages : undefined,
         channel: wxChannel,
         autoApply: false,
       });
@@ -545,8 +622,14 @@ export function CandidatesPage({
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T10:00`;
       })();
       const dueLocal = st?.due_at ? String(st.due_at).replace(' ', 'T').slice(0, 16) : defaultTomorrow;
+      const matchedRecId = res.parsed?.matched_recommendation_id ? Number(res.parsed.matched_recommendation_id) : '';
+      const matchedRecStage = String(res.parsed?.suggested_recommendation_stage || '');
+      const fallbackRec = (selected.recommendations || [])[0];
       setWxPending({
         parsed: res.parsed,
+        syncRec: Boolean(matchedRecId && matchedRecStage),
+        recommendationId: matchedRecId || (fallbackRec ? fallbackRec.id : ''),
+        recommendationStage: matchedRecStage || (fallbackRec ? fallbackRec.stage : '面试中'),
         createTask: Boolean(st?.title || res.parsed?.next_action),
         taskTitle: st?.title || (res.parsed?.next_action ? `${selected.name}：${res.parsed.next_action}` : ''),
         taskDueAt: dueLocal,
@@ -572,7 +655,10 @@ export function CandidatesPage({
         expected_salary_max: wxPending.parsed.expected_salary_max,
         expected_salary_text: wxPending.parsed.expected_salary_text,
         next_action: wxPending.parsed.next_action,
-        imageDataUrl: wxImage || undefined,
+        imageDataUrls: wxImages.length > 0 ? wxImages : undefined,
+        syncRecommendation: wxPending.syncRec && Boolean(wxPending.recommendationId) && Boolean(wxPending.recommendationStage),
+        recommendationId: wxPending.recommendationId ? Number(wxPending.recommendationId) : null,
+        recommendationStage: wxPending.recommendationStage || '',
         createTask: wxPending.createTask && Boolean(wxPending.taskTitle.trim()),
         task:
           wxPending.createTask && wxPending.taskTitle.trim()
@@ -585,13 +671,16 @@ export function CandidatesPage({
               }
             : null,
       });
-      toast(
-        'success',
-        `已更新跟进进度：${wxPending.parsed.suggested_status}${res.created_task ? ' + 已创建待办提醒' : ''}${res.screenshot_path ? '（截图已存档）' : ''}`
-      );
+      const badges = [
+        `状态：${wxPending.parsed.suggested_status}`,
+        res.updated_recommendation ? `客户阶段已同步为「${res.updated_recommendation.stage}」` : '',
+        res.created_task ? '已创建待办提醒' : '',
+        res.screenshots?.length ? `已存档 ${res.screenshots.length} 张截图` : '',
+      ].filter(Boolean);
+      toast('success', `已落库更新（${badges.join(' · ')}）`);
       setWxPending(null);
       setWxText('');
-      setWxImage('');
+      setWxImages([]);
       await openDetail(selected.id);
       await load();
     } catch (e: any) {
@@ -602,19 +691,116 @@ export function CandidatesPage({
   };
 
   const handleManualActivity = async () => {
-    if (!selected || (!wxText.trim() && !wxImage)) return;
+    if (!selected || (!wxText.trim() && wxImages.length === 0)) return;
     try {
       await api.addActivity(selected.id, {
         channel: wxChannel,
         content: wxText.trim(),
-        imageDataUrl: wxImage || undefined,
+        imageDataUrls: wxImages.length > 0 ? wxImages : undefined,
       });
       setWxText('');
-      setWxImage('');
+      setWxImages([]);
       toast('success', '跟进记录已保存');
       await openDetail(selected.id);
     } catch (e: any) {
       toast('error', e.message);
+    }
+  };
+
+  // Phase 2C: Audio Upload -> Whisper Transcribe -> 6-Dim Interview Summary
+  const buildInterviewDraft = (res: {
+    audio_path: string;
+    transcript: string;
+    mode: 'ai' | 'local_rules';
+    backend?: string;
+    summary: InterviewSummary6D;
+  }) => {
+    const defaultTomorrow = (() => {
+      const d = new Date(Date.now() + 86400_000);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T10:00`;
+    })();
+    const st = res.summary.suggested_task;
+    const dueLocal = st?.due_at ? String(st.due_at).replace(' ', 'T').slice(0, 16) : defaultTomorrow;
+    setInterviewDraft({
+      audio_path: res.audio_path || '',
+      transcript: res.transcript || '',
+      mode: res.mode,
+      backend: res.backend,
+      summary: res.summary,
+      backfillProfile: true,
+      createTask: Boolean(st?.title || res.summary.risks_and_next_action),
+      taskTitle: st?.title || (selected ? `${selected.name}：电话访谈后续跟进` : '电话访谈后续跟进'),
+      taskDueAt: dueLocal,
+    });
+  };
+
+  const handleAudioFileUpload = async (file: File | null) => {
+    if (!selected || !file) return;
+    setAudioTranscribing(true);
+    try {
+      const res = await api.transcribeCandidateAudio(selected.id, { file });
+      setAudioTranscriptInput(res.transcript);
+      buildInterviewDraft(res);
+      toast('success', `录音转写并提炼 6 维访谈纪要完成（${res.backend}）`);
+    } catch (e: any) {
+      toast('error', e.message || '音频转写失败');
+    } finally {
+      setAudioTranscribing(false);
+      if (audioFileInputRef.current) audioFileInputRef.current.value = '';
+    }
+  };
+
+  const handleSummarizeTranscriptText = async () => {
+    if (!selected || !audioTranscriptInput.trim()) return;
+    setAudioTranscribing(true);
+    try {
+      const res = await api.summarizeCandidateInterview(selected.id, {
+        transcript: audioTranscriptInput.trim(),
+        audio_path: interviewDraft?.audio_path || '',
+      });
+      buildInterviewDraft(res);
+      toast('success', `已提炼 6 维猎头访谈纪要（${res.mode === 'ai' ? 'AI 结构化' : '本地规则摘录'}）`);
+    } catch (e: any) {
+      toast('error', e.message || '提炼访谈纪要失败');
+    } finally {
+      setAudioTranscribing(false);
+    }
+  };
+
+  const handleApplyInterviewSummary = async () => {
+    if (!selected || !interviewDraft) return;
+    setApplyingInterview(true);
+    try {
+      const res = await api.applyCandidateInterviewSummary(selected.id, {
+        audio_path: interviewDraft.audio_path,
+        transcript: interviewDraft.transcript,
+        summary: interviewDraft.summary,
+        backfillProfile: interviewDraft.backfillProfile,
+        createTask: interviewDraft.createTask && Boolean(interviewDraft.taskTitle.trim()),
+        task:
+          interviewDraft.createTask && interviewDraft.taskTitle.trim()
+            ? {
+                title: interviewDraft.taskTitle.trim(),
+                task_type: interviewDraft.summary.suggested_task?.task_type || 'follow_up',
+                due_at: interviewDraft.taskDueAt.replace('T', ' '),
+                priority: interviewDraft.summary.suggested_task?.priority || 'high',
+                note: interviewDraft.summary.risks_and_next_action || '',
+              }
+            : null,
+      });
+      toast(
+        'success',
+        `6 维访谈纪要已存入时间轴${interviewDraft.backfillProfile ? '并回填档案' : ''}${res.created_task ? ' + 已建待办' : ''}`
+      );
+      setInterviewDraft(null);
+      setAudioTranscriptInput('');
+      setAudioPanelOpen(false);
+      await openDetail(selected.id);
+      await load();
+    } catch (e: any) {
+      toast('error', e.message || '保存访谈纪要失败');
+    } finally {
+      setApplyingInterview(false);
     }
   };
 
@@ -759,6 +945,59 @@ export function CandidatesPage({
       setSavingReport(false);
     }
   };
+
+  const handleExportReportDocx = async () => {
+    if (!selected) return;
+    const demId = generatedOutput?.demandId || (toolDemandId ? Number(toolDemandId) : 0);
+    if (!demId) {
+      setToolHintError('请先选择目标客户需求，再导出 Word 推荐报告');
+      toast('info', '请先选择目标客户需求');
+      return;
+    }
+    setExportingDocx(true);
+    try {
+      const matchedRec = (selected.recommendations || []).find((r) => r.demand_id === demId);
+      const res = await api.exportReportDocx({
+        recommendationId: generatedOutput?.recommendationId || matchedRec?.id,
+        candidateId: selected.id,
+        demandId: demId,
+        templateId: selectedTemplateId ? Number(selectedTemplateId) : undefined,
+        blindMode: reportBlindMode,
+        reportContent:
+          generatedOutput?.kind === 'report'
+            ? generatedOutput.content
+            : matchedRec?.report_content || '',
+        candidateSelfComment,
+      });
+      toast('success', `已导出 Word 推荐报告：${res.fileName}${res.blindMode ? '（已自动盲推脱敏）' : ''}`);
+    } catch (e: any) {
+      toast('error', e.message || '导出 Word 报告失败');
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const handlePrintReportPdf = () => {
+    if (!selected) return;
+    const demId = generatedOutput?.demandId || (toolDemandId ? Number(toolDemandId) : 0);
+    const dem = demands.find((d) => d.id === demId);
+    const matchedRec = (selected.recommendations || []).find((r) => r.demand_id === demId);
+    const body =
+      generatedOutput?.kind === 'report'
+        ? generatedOutput.content
+        : matchedRec?.report_content || selected.summary || '';
+    openPrintableReportWindow({
+      title: '候选人推荐报告',
+      candidateName: reportBlindMode ? `${selected.name.slice(0, 1)}（盲推脱敏）` : selected.name,
+      demandTitle: dem ? `${dem.group_name ? dem.group_name + ' · ' : ''}${dem.company_name}` : '目标岗位',
+      blindMode: reportBlindMode,
+      noAiComment: Boolean(dem?.no_ai_comment),
+      reportContent: body,
+      candidateSelfComment,
+    });
+  };
+
+  const activeToolDemand = toolDemandId ? demands.find((d) => d.id === Number(toolDemandId)) || null : null;
 
   const selectedDemandSavedRec =
     selected && toolDemandId
@@ -2126,61 +2365,117 @@ export function CandidatesPage({
                 </div>
               )}
 
-              {/* WeChat Screenshot / Text Quick Progress Updater */}
+              {/* WeChat Multi-Image Screenshot / Text Quick Progress Updater (Phase 2C) */}
               <div
                 onPaste={handleWxPaste}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const files = Array.from(e.dataTransfer?.files || []);
+                  if (files.length > 0) appendWxImageFiles(files);
+                }}
                 className="p-4 rounded-2xl border border-blue-200/80 bg-blue-50/30 space-y-3"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                     <MessageSquare className="w-4 h-4 text-blue-600" />
-                    微信沟通快录（支持直接 Cmd+V 贴微信截图，自动落盘存档并 AI 更新状态）
+                    微信沟通快录（支持连续 Cmd+V / 拖入最多 6 张截图，AI 自动识别推进岗位与待办）
                   </div>
-                  <select
-                    value={wxChannel}
-                    onChange={(e) => setWxChannel(e.target.value)}
-                    className="px-2 py-1 text-[11px] rounded-lg border border-slate-200 bg-white"
-                  >
-                    <option value="微信">微信</option>
-                    <option value="电话">电话</option>
-                    <option value="邮件">邮件</option>
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={wxFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onChange={(e) => {
+                        appendWxImageFiles(Array.from(e.target.files || []));
+                        if (wxFileInputRef.current) wxFileInputRef.current.value = '';
+                      }}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => wxFileInputRef.current?.click()}
+                      className="px-2 py-1 text-[11px] rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 flex items-center gap-1"
+                    >
+                      <ImageIcon className="w-3 h-3" />
+                      选多图 ({wxImages.length}/6)
+                    </button>
+                    <select
+                      value={wxChannel}
+                      onChange={(e) => setWxChannel(e.target.value)}
+                      className="px-2 py-1 text-[11px] rounded-lg border border-slate-200 bg-white"
+                    >
+                      <option value="微信">微信</option>
+                      <option value="电话">电话</option>
+                      <option value="邮件">邮件</option>
+                    </select>
+                  </div>
                 </div>
 
                 <textarea
                   rows={3}
                   value={wxText}
                   onChange={(e) => setWxText(e.target.value)}
-                  placeholder="输入沟通纪要，或直接在此按 Cmd+V 粘贴微信聊天截图..."
+                  placeholder="输入沟通纪要，或直接在此连续按 Cmd+V 粘贴多张微信聊天截图（也可直接拖入图片）..."
                   className="w-full p-3 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-blue-500"
                 />
 
-                {wxImage && (
-                  <div className="relative rounded-xl border border-slate-200 bg-white p-2">
-                    <img src={wxImage} alt="微信截图" className="max-h-40 mx-auto rounded object-contain" />
-                    <button
-                      onClick={() => setWxImage('')}
-                      className="absolute top-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[10px]"
-                    >
-                      移除
-                    </button>
+                {wxImages.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>已加入 {wxImages.length} 张微信截图（按顺序识别时间轴）</span>
+                      <button
+                        type="button"
+                        onClick={() => setWxImages([])}
+                        className="text-rose-600 hover:underline"
+                      >
+                        清空全部
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                      {wxImages.map((imgSrc, idx) => (
+                        <div
+                          key={idx}
+                          className="relative group rounded-xl border border-slate-200 bg-white p-1 overflow-hidden"
+                        >
+                          <img
+                            src={imgSrc}
+                            alt={`微信截图 ${idx + 1}`}
+                            onClick={() => setLightboxGallery({ images: wxImages, index: idx })}
+                            className="h-20 w-full object-cover rounded-lg cursor-zoom-in"
+                          />
+                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[9px] tabular-nums">
+                            #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setWxImages((prev) => prev.filter((_, i) => i !== idx))}
+                            className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-slate-900/80 text-white text-[10px] flex items-center justify-center hover:bg-rose-600"
+                            title="移除此图"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                    <ImageIcon className="w-3.5 h-3.5" /> 截图后 Cmd+V 即可识别并永久存盘
+                    <ImageIcon className="w-3.5 h-3.5" /> 连续 Cmd+V 累加多图，落库后自动永久存盘
                   </span>
                   <div className="flex items-center gap-2">
                     <button
-                      disabled={!wxText.trim() && !wxImage}
+                      disabled={!wxText.trim() && wxImages.length === 0}
                       onClick={handleManualActivity}
                       className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     >
-                      仅记录{wxImage ? '图文' : '文字'}
+                      仅记录{wxImages.length > 0 ? `图文(${wxImages.length})` : '文字'}
                     </button>
                     <button
-                      disabled={wxLoading || (!wxText.trim() && !wxImage)}
+                      disabled={wxLoading || (!wxText.trim() && wxImages.length === 0)}
                       onClick={handleWechatAIUpdate}
                       className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-40 flex items-center gap-1.5"
                     >
@@ -2190,7 +2485,7 @@ export function CandidatesPage({
                   </div>
                 </div>
 
-                {/* Parsed WeChat Confirmation Box + Optional Follow-up Task Creation */}
+                {/* Parsed WeChat Confirmation Box + Recommendation Stage Sync + Follow-up Task Creation */}
                 {wxPending && (
                   <div className="mt-2 p-3.5 rounded-xl bg-white border border-blue-300/90 space-y-2.5 text-xs shadow-xs">
                     <div className="flex items-center justify-between">
@@ -2215,6 +2510,62 @@ export function CandidatesPage({
                         </div>
                       )}
                     </div>
+
+                    {/* Linked Client Recommendation Stage Sync */}
+                    {(selected.recommendations || []).length > 0 && (
+                      <div className="p-2.5 rounded-lg bg-indigo-50/50 border border-indigo-200/70 space-y-2">
+                        <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={wxPending.syncRec}
+                            onChange={(e) => setWxPending({ ...wxPending, syncRec: e.target.checked })}
+                            className="rounded border-slate-300"
+                          />
+                          <Briefcase className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>同步更新对应客户推荐岗位阶段</span>
+                          {wxPending.parsed.recommendation_match_reason && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700">
+                              AI 命中：{wxPending.parsed.recommendation_match_reason}
+                            </span>
+                          )}
+                        </label>
+                        {wxPending.syncRec && (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                            <select
+                              value={wxPending.recommendationId}
+                              onChange={(e) =>
+                                setWxPending({
+                                  ...wxPending,
+                                  recommendationId: e.target.value ? Number(e.target.value) : '',
+                                })
+                              }
+                              className="sm:col-span-8 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                            >
+                              <option value="">选择要同步的推荐客户...</option>
+                              {(selected.recommendations || []).map((rec) => (
+                                <option key={rec.id} value={rec.id}>
+                                  {rec.group_name ? `${rec.group_name} · ` : ''}
+                                  {rec.company_name}（当前：{rec.stage}）
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={wxPending.recommendationStage}
+                              onChange={(e) =>
+                                setWxPending({ ...wxPending, recommendationStage: e.target.value })
+                              }
+                              className="sm:col-span-4 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                            >
+                              {REC_STAGES.map((st) => (
+                                <option key={st} value={st}>
+                                  更新为：{st}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Linked Follow-up Task Checkbox */}
                     <div className="p-2.5 rounded-lg bg-amber-50/50 border border-amber-200/70 space-y-2">
@@ -2261,23 +2612,269 @@ export function CandidatesPage({
                         className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
                       >
                         {wxCommitting && <Loader2 className="w-3 h-3 animate-spin" />}
-                        确认落库{wxPending.createTask ? '并创建待办' : ''}
+                        确认落库{wxPending.syncRec ? '并同步阶段' : ''}{wxPending.createTask ? ' + 建待办' : ''}
                       </button>
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* AI Assistant Tools: Outreach + Editable/Persistent Recommendation Report + Quick Recommend */}
+              {/* Phase 2C: Phone Call Audio Transcription & 6-Dim Interview Summary Panel */}
+              <div className="p-4 rounded-2xl border border-violet-200/80 bg-violet-50/25 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAudioPanelOpen((v) => !v)}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-900"
+                  >
+                    <Mic className="w-4 h-4 text-violet-600" />
+                    电话录音转写 / 6 维猎头访谈纪要
+                    {audioPanelOpen ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+                  <div className="flex items-center gap-2">
+                    {asrStatus && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-medium border ${
+                          asrStatus.activeBackend === 'unavailable'
+                            ? 'bg-amber-50 border-amber-200 text-amber-800'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}
+                      >
+                        {asrStatus.activeBackend === 'unavailable'
+                          ? 'Whisper 未安装（支持贴文本提炼）'
+                          : `ASR 就绪：${asrStatus.activeBackend}`}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setAudioPanelOpen((v) => !v)}
+                      className="text-[11px] text-violet-700 hover:underline font-medium"
+                    >
+                      {audioPanelOpen ? '收起' : '展开录音/纪要面板'}
+                    </button>
+                  </div>
+                </div>
+
+                {audioPanelOpen && (
+                  <div className="space-y-3 text-xs">
+                    {/* Audio Dropzone */}
+                    <div
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const f = e.dataTransfer?.files?.[0];
+                        if (f) void handleAudioFileUpload(f);
+                      }}
+                      className="p-3.5 rounded-xl border border-dashed border-violet-300 bg-white/90 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-800">
+                          拖入或上传通话录音（支持 .m4a / .mp3 / .wav / .ogg / .webm，上限 100MB）
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {asrStatus?.activeBackendLabel || '自动调用本机 Mac Whisper 或云端 ASR 转写并提炼 6 维访谈纪要'}
+                        </div>
+                      </div>
+                      <div>
+                        <input
+                          ref={audioFileInputRef}
+                          type="file"
+                          accept=".m4a,.mp3,.wav,.ogg,.webm,audio/*"
+                          onChange={(e) => void handleAudioFileUpload(e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          disabled={audioTranscribing}
+                          onClick={() => audioFileInputRef.current?.click()}
+                          className="px-3 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-medium hover:bg-violet-700 disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                          {audioTranscribing ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
+                          上传录音转写
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Direct Transcript Input (always works even without local Whisper) */}
+                    <div className="space-y-2">
+                      <textarea
+                        rows={3}
+                        value={audioTranscriptInput}
+                        onChange={(e) => setAudioTranscriptInput(e.target.value)}
+                        placeholder="或者直接粘贴电话通话文字 / 外部语音转写稿，一键提炼 6 维结构化猎头访谈纪要..."
+                        className="w-full p-3 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-violet-500"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={audioTranscribing || !audioTranscriptInput.trim()}
+                          onClick={handleSummarizeTranscriptText}
+                          className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5"
+                        >
+                          {audioTranscribing ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3.5 h-3.5" />
+                          )}
+                          提炼 6 维访谈纪要
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 6-Dimension Editable Cards */}
+                    {interviewDraft && (
+                      <div className="p-3.5 rounded-xl bg-white border border-violet-300 space-y-3 shadow-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-violet-900 flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+                            6 维猎头访谈纪要预览（可直接微调后落库）
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-violet-50 text-violet-700 text-[10px] font-medium">
+                            {interviewDraft.mode === 'ai' ? 'AI 深度提炼' : '本地规则摘录'}
+                          </span>
+                        </div>
+
+                        {interviewDraft.audio_path && (
+                          <audio
+                            controls
+                            src={`/uploads/${interviewDraft.audio_path}`}
+                            className="w-full h-9"
+                          />
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {(
+                            [
+                              ['motivation', '1. 核心动因（为什么看机会）'],
+                              ['compensation', '2. 当前薪资包与底线期望'],
+                              ['location_constraints', '3. 家庭 / 配偶 / 落户 / 城市约束'],
+                              ['competing_processes', '4. 手头其他流程 / 竞品 Offer'],
+                              ['key_achievements', '5. 学术 / 项目硬核业绩数字'],
+                              ['risks_and_next_action', '6. 核心风险点与下一步动作'],
+                            ] as const
+                          ).map(([key, label]) => (
+                            <div key={key} className="space-y-1">
+                              <label className="block text-[11px] font-semibold text-slate-700">{label}</label>
+                              <textarea
+                                rows={2}
+                                value={interviewDraft.summary[key]}
+                                onChange={(e) =>
+                                  setInterviewDraft({
+                                    ...interviewDraft,
+                                    summary: { ...interviewDraft.summary, [key]: e.target.value },
+                                  })
+                                }
+                                className="w-full p-2 text-xs rounded-lg border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:border-violet-500"
+                              />
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Backfill + Follow-up Task Options */}
+                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2">
+                          <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={interviewDraft.backfillProfile}
+                              onChange={(e) =>
+                                setInterviewDraft({ ...interviewDraft, backfillProfile: e.target.checked })
+                              }
+                              className="rounded border-slate-300"
+                            />
+                            自动将期望薪酬 / 意向城市 / 核心亮点 / 顾问备注回填至候选人档案
+                          </label>
+                          <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-500 pl-5">
+                            {interviewDraft.summary.extracted_salary_text && (
+                              <span className="px-2 py-0.5 rounded bg-white border border-slate-200">
+                                薪酬：{interviewDraft.summary.extracted_salary_text}
+                              </span>
+                            )}
+                            {interviewDraft.summary.extracted_location && (
+                              <span className="px-2 py-0.5 rounded bg-white border border-slate-200">
+                                城市：{interviewDraft.summary.extracted_location}
+                              </span>
+                            )}
+                          </div>
+
+                          <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer pt-1">
+                            <input
+                              type="checkbox"
+                              checked={interviewDraft.createTask}
+                              onChange={(e) =>
+                                setInterviewDraft({ ...interviewDraft, createTask: e.target.checked })
+                              }
+                              className="rounded border-slate-300"
+                            />
+                            <CalendarClock className="w-3.5 h-3.5 text-amber-600" />
+                            将下一步动作一键转为待办提醒
+                          </label>
+                          {interviewDraft.createTask && (
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                              <input
+                                value={interviewDraft.taskTitle}
+                                onChange={(e) =>
+                                  setInterviewDraft({ ...interviewDraft, taskTitle: e.target.value })
+                                }
+                                className="sm:col-span-7 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                              />
+                              <input
+                                type="datetime-local"
+                                value={interviewDraft.taskDueAt}
+                                onChange={(e) =>
+                                  setInterviewDraft({ ...interviewDraft, taskDueAt: e.target.value })
+                                }
+                                className="sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setInterviewDraft(null)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={applyingInterview}
+                            onClick={handleApplyInterviewSummary}
+                            className="px-4 py-1.5 rounded-lg bg-violet-600 text-white font-medium hover:bg-violet-700 disabled:opacity-50 flex items-center gap-1.5"
+                          >
+                            {applyingInterview && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            保存纪要{interviewDraft.backfillProfile ? '并回填档案' : ''}
+                            {interviewDraft.createTask ? ' + 建待办' : ''}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* AI Assistant Tools & Word .docx Delivery Pipeline (Phase 2C) */}
               <div className="p-4 rounded-2xl border border-slate-200/80 bg-white space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-semibold text-slate-900">AI 交付提效工具 & 防撞单推荐</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-900">
+                    AI 交付提效工具 · Word 推荐报告引擎 & 防撞单推荐
+                  </div>
                   {selectedDemandSavedRec && (
                     <button
                       onClick={() =>
                         setGeneratedOutput({
                           kind: 'report',
                           demandId: selectedDemandSavedRec.demand_id,
+                          recommendationId: selectedDemandSavedRec.id,
                           title: `已存档推荐报告 · ${selectedDemandSavedRec.company_name}`,
                           content: selectedDemandSavedRec.report_content || '',
                           warning: selectedDemandSavedRec.no_ai_comment
@@ -2296,14 +2893,19 @@ export function CandidatesPage({
                   <select
                     value={toolDemandId}
                     onChange={(e) => {
-                      setToolDemandId(e.target.value ? Number(e.target.value) : '');
+                      const nextId = e.target.value ? Number(e.target.value) : '';
+                      setToolDemandId(nextId);
                       setToolHintError('');
+                      const dem = demands.find((d) => d.id === nextId);
+                      if (dem?.is_confidential) {
+                        setReportBlindMode(true);
+                      }
                     }}
                     className={`flex-1 min-w-[200px] px-3 py-2 text-xs rounded-xl border bg-slate-50/50 ${
                       toolHintError ? 'border-rose-400 ring-1 ring-rose-200' : 'border-slate-200'
                     }`}
                   >
-                    <option value="">选择目标客户需求（生成话术 / 推荐报告 / 发起推荐）...</option>
+                    <option value="">选择目标客户需求（生成话术 / 导出 Word 报告 / 发起推荐）...</option>
                     {demands.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.group_name ? `${d.group_name}-` : ''}
@@ -2325,7 +2927,7 @@ export function CandidatesPage({
                     className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-1.5"
                   >
                     <FileText className="w-3.5 h-3.5" />
-                    生成推荐报告
+                    AI 撰写报告
                   </button>
                   <button
                     disabled={toolLoading || !toolDemandId}
@@ -2335,6 +2937,89 @@ export function CandidatesPage({
                     <UserPlus className="w-3.5 h-3.5" />
                     推荐至该需求
                   </button>
+                </div>
+
+                {/* Word Export & Blind Push Controls */}
+                <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={selectedTemplateId}
+                      onChange={(e) => {
+                        const nextTplId = e.target.value ? Number(e.target.value) : '';
+                        setSelectedTemplateId(nextTplId);
+                        const tpl = reportTemplates.find((t) => t.id === nextTplId);
+                        if (tpl?.template_type === 'builtin_blind') {
+                          setReportBlindMode(true);
+                        }
+                      }}
+                      className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                    >
+                      {reportTemplates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          模板：{tpl.name}
+                          {tpl.template_type === 'custom_docx' ? ' [自定义]' : ''}
+                        </option>
+                      ))}
+                    </select>
+
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 font-medium cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={reportBlindMode}
+                        onChange={(e) => setReportBlindMode(e.target.checked)}
+                        className="rounded border-amber-400"
+                      />
+                      <EyeOff className="w-3.5 h-3.5 text-amber-700" />
+                      盲推脱敏
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={exportingDocx || !toolDemandId}
+                      onClick={handleExportReportDocx}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-40 flex items-center gap-1.5"
+                    >
+                      {exportingDocx ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      导出 Word (.docx)
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!toolDemandId}
+                      onClick={handlePrintReportPdf}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium hover:bg-slate-100 disabled:opacity-40 flex items-center gap-1"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      打印 / PDF
+                    </button>
+                  </div>
+
+                  {activeToolDemand?.is_confidential === 1 && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-rose-700">
+                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                      当前目标需求标记为保密需求，已自动默认开启「盲推脱敏」（自动隐藏真名、联系方式与现公司名）。
+                    </div>
+                  )}
+
+                  {activeToolDemand?.no_ai_comment === 1 && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900">
+                        <FileWarning className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        候选人原始自评（该需求红线：禁止 AI 改写，导出 Word 将原样置入评述专区）
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={candidateSelfComment}
+                        onChange={(e) => setCandidateSelfComment(e.target.value)}
+                        placeholder="请原样粘贴候选人本人撰写的自评内容..."
+                        className="w-full p-2 text-xs rounded-lg border border-amber-300 bg-white focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {toolHintError && <div className="text-[11px] text-rose-600 font-medium">{toolHintError}</div>}
@@ -2377,7 +3062,7 @@ export function CandidatesPage({
                                 ) : (
                                   <Save className="w-3 h-3" />
                                 )}
-                                保存至推荐记录
+                                保存归档
                               </button>
                             )}
                             <button
@@ -2446,9 +3131,11 @@ export function CandidatesPage({
                           <button
                             onClick={() => {
                               setToolDemandId(rec.demand_id);
+                              if (rec.is_confidential) setReportBlindMode(true);
                               setGeneratedOutput({
                                 kind: 'report',
                                 demandId: rec.demand_id,
+                                recommendationId: rec.id,
                                 title: `推荐报告存档 · ${rec.company_name}`,
                                 content: rec.report_content || '',
                                 warning: rec.no_ai_comment
@@ -2458,7 +3145,7 @@ export function CandidatesPage({
                             }}
                             className="px-2.5 py-1 text-[11px] rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
                           >
-                            {rec.has_report ? '查看/编辑报告' : '写报告'}
+                            {rec.has_report ? '查看/导出报告' : '写报告'}
                           </button>
                           <select
                             value={rec.stage}
@@ -2483,32 +3170,121 @@ export function CandidatesPage({
                 </div>
               )}
 
-              {/* Activity Timeline with Saved WeChat Screenshot Thumbnails */}
+              {/* Activity Timeline: Multi-Image Grid + Audio Player + Collapsible 6D Interview Summary */}
               <div className="space-y-2.5">
                 <h4 className="text-xs font-semibold text-slate-900">跟进时间轴</h4>
                 <div className="space-y-2.5">
-                  {(selected.activities || []).map((act) => (
-                    <div key={act.id} className="p-3 rounded-xl bg-slate-50/70 border border-slate-100 text-xs space-y-2">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span className="font-medium text-slate-600">
-                          {act.channel} · {act.activity_type}
-                          {act.new_status ? ` → ${act.new_status}` : ''}
-                        </span>
-                        <span className="tabular-nums">{act.created_at}</span>
-                      </div>
-                      <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">{act.content}</p>
-                      {act.screenshot_path && (
-                        <div>
-                          <img
-                            src={`/uploads/${act.screenshot_path}`}
-                            alt="沟通截图"
-                            onClick={() => setLightboxSrc(`/uploads/${act.screenshot_path}`)}
-                            className="max-h-36 rounded-lg border border-slate-200 cursor-zoom-in hover:opacity-90 transition-opacity object-contain bg-white"
-                          />
+                  {(selected.activities || []).map((act) => {
+                    const shotList =
+                      act.screenshots && act.screenshots.length > 0
+                        ? act.screenshots
+                        : act.screenshot_path
+                          ? [act.screenshot_path]
+                          : [];
+                    const shotUrls = shotList.map((p) => `/uploads/${p}`);
+                    const summary6d = act.structured_summary_obj;
+                    const isExpanded = Boolean(expandedActivityIds[act.id]);
+
+                    return (
+                      <div key={act.id} className="p-3 rounded-xl bg-slate-50/70 border border-slate-100 text-xs space-y-2">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span className="font-medium text-slate-600 flex items-center gap-1.5">
+                            {act.audio_path && <Volume2 className="w-3.5 h-3.5 text-violet-600" />}
+                            {act.channel} · {act.activity_type}
+                            {act.new_status ? ` → ${act.new_status}` : ''}
+                            {shotUrls.length > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px]">
+                                {shotUrls.length} 图
+                              </span>
+                            )}
+                          </span>
+                          <span className="tabular-nums">{act.created_at}</span>
                         </div>
-                      )}
-                    </div>
-                  ))}
+
+                        {act.audio_path && (
+                          <div className="pt-0.5">
+                            <audio controls src={`/uploads/${act.audio_path}`} className="w-full h-9" />
+                          </div>
+                        )}
+
+                        {summary6d ? (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
+                                <span className="font-semibold text-violet-700">核心动因：</span>
+                                <span className="text-slate-700">{summary6d.motivation || '—'}</span>
+                              </div>
+                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
+                                <span className="font-semibold text-violet-700">薪酬期望：</span>
+                                <span className="text-slate-700">{summary6d.compensation || '—'}</span>
+                              </div>
+                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
+                                <span className="font-semibold text-violet-700">城市/家庭：</span>
+                                <span className="text-slate-700">{summary6d.location_constraints || '—'}</span>
+                              </div>
+                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
+                                <span className="font-semibold text-violet-700">竞品流程：</span>
+                                <span className="text-slate-700">{summary6d.competing_processes || '—'}</span>
+                              </div>
+                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
+                                <span className="font-semibold text-violet-700">硬核业绩：</span>
+                                <span className="text-slate-700">{summary6d.key_achievements || '—'}</span>
+                              </div>
+                              <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-200/70">
+                                <span className="font-semibold text-amber-800">风险/下一步：</span>
+                                <span className="text-slate-700">{summary6d.risks_and_next_action || '—'}</span>
+                              </div>
+                            </div>
+                            {act.transcript && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedActivityIds((prev) => ({ ...prev, [act.id]: !prev[act.id] }))
+                                  }
+                                  className="text-[11px] text-violet-700 hover:underline flex items-center gap-1"
+                                >
+                                  {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                  {isExpanded ? '收起完整转写原文' : `展开完整转写原文（${act.transcript.length} 字）`}
+                                </button>
+                                {isExpanded && (
+                                  <div className="mt-1.5 p-2.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-600 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
+                                    {act.transcript}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">{act.content}</p>
+                        )}
+
+                        {shotUrls.length > 0 && (
+                          <div
+                            className={
+                              shotUrls.length === 1
+                                ? 'pt-0.5'
+                                : 'grid grid-cols-3 sm:grid-cols-4 gap-2 pt-0.5'
+                            }
+                          >
+                            {shotUrls.map((url, idx) => (
+                              <img
+                                key={idx}
+                                src={url}
+                                alt={`沟通截图 ${idx + 1}`}
+                                onClick={() => setLightboxGallery({ images: shotUrls, index: idx })}
+                                className={
+                                  shotUrls.length === 1
+                                    ? 'max-h-36 rounded-lg border border-slate-200 cursor-zoom-in hover:opacity-90 transition-opacity object-contain bg-white'
+                                    : 'h-24 w-full rounded-lg border border-slate-200 cursor-zoom-in hover:opacity-90 transition-opacity object-cover bg-white'
+                                }
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -2733,18 +3509,76 @@ export function CandidatesPage({
         )}
       </Modal>
 
-      {/* Fullscreen Screenshot Lightbox Modal */}
+      {/* Fullscreen Screenshot Lightbox Modal (supports multi-image switching) */}
       <Modal
-        open={Boolean(lightboxSrc)}
-        onClose={() => setLightboxSrc(null)}
-        title="沟通截图原图预览"
+        open={Boolean(lightboxGallery)}
+        onClose={() => setLightboxGallery(null)}
+        title={
+          lightboxGallery && lightboxGallery.images.length > 1
+            ? `沟通截图原图预览 (${lightboxGallery.index + 1} / ${lightboxGallery.images.length})`
+            : '沟通截图原图预览'
+        }
         maxWidth="max-w-4xl"
       >
-        {lightboxSrc && (
+        {lightboxGallery && lightboxGallery.images[lightboxGallery.index] && (
           <div className="flex flex-col items-center gap-3">
-            <img src={lightboxSrc} alt="截图大图" className="max-h-[72vh] rounded-xl object-contain" />
+            <div className="relative w-full flex items-center justify-center">
+              {lightboxGallery.images.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxGallery((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                          }
+                        : prev
+                    )
+                  }
+                  className="absolute left-2 p-2 rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
+                  title="上一张"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+              <img
+                src={lightboxGallery.images[lightboxGallery.index]}
+                alt="截图大图"
+                className="max-h-[70vh] rounded-xl object-contain"
+              />
+              {lightboxGallery.images.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxGallery((prev) =>
+                      prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : prev
+                    )
+                  }
+                  className="absolute right-2 p-2 rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
+                  title="下一张"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+            {lightboxGallery.images.length > 1 && (
+              <div className="flex items-center gap-2 overflow-x-auto max-w-full py-1">
+                {lightboxGallery.images.map((imgUrl, idx) => (
+                  <img
+                    key={idx}
+                    src={imgUrl}
+                    alt={`缩略图 ${idx + 1}`}
+                    onClick={() => setLightboxGallery((prev) => (prev ? { ...prev, index: idx } : prev))}
+                    className={`h-12 w-12 object-cover rounded-lg cursor-pointer border-2 ${
+                      idx === lightboxGallery.index ? 'border-blue-600' : 'border-transparent opacity-60 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
             <a
-              href={lightboxSrc}
+              href={lightboxGallery.images[lightboxGallery.index]}
               target="_blank"
               rel="noreferrer"
               className="text-xs text-blue-600 hover:underline"

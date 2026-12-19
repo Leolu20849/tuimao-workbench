@@ -18,9 +18,21 @@ import {
   Copy,
   Check,
   KeyRound,
+  Mic,
+  FileText,
+  Upload,
+  Terminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { BackupStatus, ExtensionTokenInfo, ModelProvider, RebuildSearchIndexResult } from '../types';
+import type {
+  AsrStatus,
+  BackupStatus,
+  ExtensionTokenInfo,
+  ModelProvider,
+  RebuildSearchIndexResult,
+  ReportPlaceholderDoc,
+  ReportTemplate,
+} from '../types';
 import { Modal } from '../components/ui';
 
 const VENDOR_MODEL_HINTS: Record<string, string[]> = {
@@ -57,6 +69,13 @@ export function SettingsPage({
     has_embedding_api_key: false,
     embedding_api_key_masked: '',
     embedding_vector_count: 0,
+    asr_provider: 'auto',
+    asr_local_bin: '',
+    asr_local_model: 'small',
+    asr_base_url: '',
+    asr_model: 'whisper-1',
+    has_asr_api_key: false,
+    asr_api_key_masked: '',
   });
   const [embeddingApiKeyInput, setEmbeddingApiKeyInput] = useState('');
   const [showEmbeddingKey, setShowEmbeddingKey] = useState(false);
@@ -64,6 +83,20 @@ export function SettingsPage({
   const [embeddingTestRes, setEmbeddingTestRes] = useState<{ ok: boolean; text: string } | null>(null);
   const [rebuildingIndex, setRebuildingIndex] = useState(false);
   const [rebuildRes, setRebuildRes] = useState<RebuildSearchIndexResult | null>(null);
+
+  // Whisper / ASR state
+  const [asrStatus, setAsrStatus] = useState<AsrStatus | null>(null);
+  const [asrApiKeyInput, setAsrApiKeyInput] = useState('');
+  const [showAsrKey, setShowAsrKey] = useState(false);
+  const [refreshingAsr, setRefreshingAsr] = useState(false);
+
+  // Report Templates state
+  const [reportTemplates, setReportTemplates] = useState<ReportTemplate[]>([]);
+  const [reportPlaceholders, setReportPlaceholders] = useState<ReportPlaceholderDoc[]>([]);
+  const [tplName, setTplName] = useState('');
+  const [tplDesc, setTplDesc] = useState('');
+  const [tplFile, setTplFile] = useState<File | null>(null);
+  const [uploadingTpl, setUploadingTpl] = useState(false);
 
   // Chrome Extension pairing state
   const [extTokenInfo, setExtTokenInfo] = useState<ExtensionTokenInfo | null>(null);
@@ -91,11 +124,19 @@ export function SettingsPage({
 
   const load = async () => {
     try {
-      const [res, tokenRes] = await Promise.all([api.getSettings(), api.getExtensionToken()]);
+      const [res, tokenRes, asrRes, tplRes] = await Promise.all([
+        api.getSettings(),
+        api.getExtensionToken(),
+        api.getAsrStatus(),
+        api.getReportTemplates(),
+      ]);
       setProviders(res.providers);
       setAppSettings(res.app);
       setBackupStatus(res.backup);
       setExtTokenInfo(tokenRes);
+      setAsrStatus(asrRes);
+      setReportTemplates(tplRes.templates || []);
+      setReportPlaceholders(tplRes.placeholders || []);
       const nextDrafts: Record<string, { api_key: string; base_url: string; model_name: string }> = {};
       for (const p of res.providers) {
         nextDrafts[p.id] = { api_key: '', base_url: p.base_url, model_name: p.model_name };
@@ -183,13 +224,71 @@ export function SettingsPage({
         embedding_base_url: appSettings.embedding_base_url,
         embedding_model: appSettings.embedding_model,
         embedding_api_key: embeddingApiKeyInput.trim() || undefined,
+        asr_provider: appSettings.asr_provider,
+        asr_local_bin: appSettings.asr_local_bin,
+        asr_local_model: appSettings.asr_local_model,
+        asr_base_url: appSettings.asr_base_url,
+        asr_model: appSettings.asr_model,
+        asr_api_key: asrApiKeyInput.trim() || undefined,
       });
       if (res.backup) setBackupStatus(res.backup);
+      if (res.asr) setAsrStatus(res.asr);
       setEmbeddingApiKeyInput('');
-      toast('success', '系统、提醒、检索与备份设置已保存');
+      setAsrApiKeyInput('');
+      toast('success', '系统、提醒、检索、语音转写与备份设置已保存');
       await load();
     } catch (e: any) {
       toast('error', e.message);
+    }
+  };
+
+  const handleRefreshAsr = async () => {
+    setRefreshingAsr(true);
+    try {
+      const res = await api.getAsrStatus();
+      setAsrStatus(res);
+      toast('info', `本机语音引擎探测完成：${res.activeBackendLabel}`);
+    } catch (e: any) {
+      toast('error', e.message);
+    } finally {
+      setRefreshingAsr(false);
+    }
+  };
+
+  const handleUploadTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tplFile) {
+      toast('info', '请先选择 .docx 模板文件');
+      return;
+    }
+    setUploadingTpl(true);
+    try {
+      await api.uploadReportTemplate({
+        file: tplFile,
+        name: tplName.trim() || undefined,
+        description: tplDesc.trim() || undefined,
+      });
+      setTplFile(null);
+      setTplName('');
+      setTplDesc('');
+      toast('success', '自定义 Word 推荐报告模板已上传');
+      const tplRes = await api.getReportTemplates();
+      setReportTemplates(tplRes.templates || []);
+    } catch (err: any) {
+      toast('error', err.message || '上传模板失败');
+    } finally {
+      setUploadingTpl(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (tpl: ReportTemplate) => {
+    if (!window.confirm(`确定删除自定义模板「${tpl.name}」吗？`)) return;
+    try {
+      await api.deleteReportTemplate(tpl.id);
+      toast('info', `已删除模板「${tpl.name}」`);
+      setReportTemplates((prev) => prev.filter((x) => x.id !== tpl.id));
+    } catch (err: any) {
+      toast('error', err.message);
     }
   };
 
@@ -830,6 +929,356 @@ export function SettingsPage({
             className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors"
           >
             保存 Embedding 配置
+          </button>
+        </div>
+      </div>
+
+      {/* Report Templates Management Card (Phase 2C) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+              <FileText className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">推荐报告模板管理（Word .docx 交付引擎）</h2>
+              <p className="text-[11px] text-slate-500">
+                内置 3 套央国企/盲推/通用专业 Word 模板，支持上传带占位符的自定义客户 `.docx` 模板
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] text-slate-500 tabular-nums">
+            共 {reportTemplates.length} 套模板
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {reportTemplates.map((tpl) => (
+            <div
+              key={tpl.id}
+              className={`p-3.5 rounded-xl border text-xs flex flex-col justify-between gap-2 ${
+                tpl.template_type === 'custom_docx'
+                  ? 'bg-indigo-50/30 border-indigo-200/80'
+                  : 'bg-slate-50/70 border-slate-200/80'
+              }`}
+            >
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-semibold text-slate-900 leading-snug">{tpl.name}</div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {tpl.is_default === 1 && (
+                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-blue-600 text-white font-medium">
+                        默认
+                      </span>
+                    )}
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] rounded font-medium ${
+                        tpl.template_type === 'custom_docx'
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : tpl.template_type === 'builtin_blind'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {tpl.template_type === 'custom_docx'
+                        ? '自定义'
+                        : tpl.template_type === 'builtin_blind'
+                          ? '盲推内置'
+                          : '标准内置'}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">{tpl.description || '—'}</p>
+              </div>
+
+              {tpl.template_type === 'custom_docx' && (
+                <div className="flex items-center justify-between pt-2 border-t border-indigo-100">
+                  <span className="text-[10px] text-slate-400 truncate max-w-[180px]">{tpl.file_path}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTemplate(tpl)}
+                    className="px-2 py-1 rounded-lg text-[11px] text-rose-600 hover:bg-rose-50 flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" /> 删除
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Upload custom .docx template form */}
+        <form
+          onSubmit={handleUploadTemplate}
+          className="p-4 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-3"
+        >
+          <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+            <Upload className="w-3.5 h-3.5 text-blue-600" />
+            上传自定义客户 `.docx` 模板
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs">
+            <input
+              type="text"
+              value={tplName}
+              onChange={(e) => setTplName(e.target.value)}
+              placeholder="模板名称（如：南网高层次专项定制表）"
+              className="md:col-span-4 px-3 py-2 rounded-xl border border-slate-200 bg-white"
+            />
+            <input
+              type="text"
+              value={tplDesc}
+              onChange={(e) => setTplDesc(e.target.value)}
+              placeholder="模板用途说明（选填）"
+              className="md:col-span-4 px-3 py-2 rounded-xl border border-slate-200 bg-white"
+            />
+            <input
+              type="file"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                setTplFile(f);
+                if (f && !tplName) setTplName(f.name.replace(/\.docx$/i, ''));
+              }}
+              className="md:col-span-4 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-500">
+              在 Word 中写入下方任意占位符（如 <code className="text-slate-700">{'{candidate_name}'}</code>），导出时自动填充并支持一键盲推脱敏
+            </span>
+            <button
+              type="submit"
+              disabled={uploadingTpl || !tplFile}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5"
+            >
+              {uploadingTpl ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              上传 .docx 模板
+            </button>
+          </div>
+        </form>
+
+        {/* Clickable Copyable Placeholders */}
+        {reportPlaceholders.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-600">
+              自定义 Word 模板可用占位符（点击即可复制粘贴到你的 `.docx` 中）：
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {reportPlaceholders.map((ph) => (
+                <button
+                  key={ph.key}
+                  type="button"
+                  onClick={() => handleCopy(ph.key, `ph-${ph.key}`, `占位符 ${ph.key}`)}
+                  title={`${ph.label} · 示例：${ph.example}`}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-blue-400 hover:bg-blue-50/60 text-[11px] text-slate-700 transition-colors"
+                >
+                  <code className="font-mono text-blue-700">{ph.key}</code>
+                  <span className="text-slate-400">{ph.label.split('（')[0]}</span>
+                  {copiedField === `ph-${ph.key}` && <Check className="w-3 h-3 text-emerald-600" />}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Whisper / ASR Audio Transcription Settings Card (Phase 2C) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center">
+              <Mic className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">语音转写（Mac 本地 Whisper / 云端 ASR）配置</h2>
+              <p className="text-[11px] text-slate-500">
+                支持 Mac Mini 本机离线 <code className="text-slate-700">mlx-whisper</code> / <code className="text-slate-700">whisper-cpp</code> / OpenAI Whisper CLI，或云端 Whisper 兼容接口；自动提炼 6 维猎头电话访谈纪要
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={refreshingAsr}
+            onClick={handleRefreshAsr}
+            className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {refreshingAsr ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            重新探测本机 Whisper
+          </button>
+        </div>
+
+        {/* Live Detection Strip */}
+        {asrStatus && (
+          <div className="space-y-3">
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                asrStatus.activeBackend === 'unavailable'
+                  ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                  : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              <span className="font-medium flex items-center gap-1.5">
+                {asrStatus.activeBackend === 'unavailable' ? (
+                  <XCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                当前生效转写引擎：{asrStatus.activeBackendLabel}
+              </span>
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                {[
+                  { label: 'mlx_whisper', info: asrStatus.detected.mlx_whisper },
+                  { label: 'whisper-cpp', info: asrStatus.detected.whisper_cpp },
+                  { label: 'whisper CLI', info: asrStatus.detected.whisper },
+                  { label: 'ffmpeg', info: asrStatus.detected.ffmpeg },
+                ].map((tool) => (
+                  <span
+                    key={tool.label}
+                    title={tool.info.path || '未检测到'}
+                    className={`px-2 py-0.5 rounded-md border font-mono ${
+                      tool.info.installed
+                        ? 'bg-emerald-100/80 border-emerald-300 text-emerald-800'
+                        : 'bg-white/80 border-slate-200 text-slate-400'
+                    }`}
+                  >
+                    {tool.info.installed ? '✓' : '✗'} {tool.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {asrStatus.activeBackend === 'unavailable' && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-2 text-[11px]">
+                <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                  <Terminal className="w-3.5 h-3.5 text-slate-600" />
+                  Mac Mini 一键开启本机离线 Whisper 指引（安装后点右上角「重新探测」即可生效）：
+                </div>
+                <div className="space-y-2">
+                  {asrStatus.installGuides.map((g, idx) => (
+                    <div key={idx} className="p-2.5 rounded-lg bg-white border border-slate-200/70 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-800">
+                          {g.title}
+                          {g.recommended && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[10px]">
+                              推荐
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(g.command, `asr-cmd-${idx}`, '安装命令')}
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] flex items-center gap-1 shrink-0"
+                        >
+                          {copiedField === `asr-cmd-${idx}` ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          复制命令
+                        </button>
+                      </div>
+                      <code className="block px-2.5 py-1.5 rounded bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto">
+                        {g.command}
+                      </code>
+                      <div className="text-slate-500">{g.note}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div>
+            <label className="block font-medium text-slate-700 mb-1.5">优先转写后端</label>
+            <select
+              value={appSettings.asr_provider}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, asr_provider: e.target.value }))}
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+            >
+              <option value="auto">自动探测（优先本机 Whisper，次选云端）</option>
+              <option value="local_mlx">本机 MLX-Whisper (Apple Silicon)</option>
+              <option value="local_whisper_cpp">本机 whisper-cpp</option>
+              <option value="local_whisper">本机 OpenAI Whisper CLI</option>
+              <option value="cloud_asr">云端 Whisper 兼容接口</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1.5">本机 Whisper 模型名 / ggml 路径</label>
+            <input
+              type="text"
+              value={appSettings.asr_local_model}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, asr_local_model: e.target.value }))}
+              placeholder="small / medium / large-v3 或 ggml-.bin 路径"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1.5">自定义本机可执行路径（选填）</label>
+            <input
+              type="text"
+              value={appSettings.asr_local_bin}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, asr_local_bin: e.target.value }))}
+              placeholder="留空自动从 /opt/homebrew/bin 探测"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block font-medium text-slate-700 mb-1.5">云端 ASR Base URL（选填）</label>
+            <input
+              type="text"
+              value={appSettings.asr_base_url}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, asr_base_url: e.target.value }))}
+              placeholder="如：https://api.openai.com/v1"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1.5">云端 ASR 模型名</label>
+            <input
+              type="text"
+              value={appSettings.asr_model}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, asr_model: e.target.value }))}
+              placeholder="whisper-1"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1.5">
+              云端 ASR API Key{' '}
+              {appSettings.has_asr_api_key && (
+                <span className="text-slate-400">（当前：{appSettings.asr_api_key_masked}）</span>
+              )}
+            </label>
+            <div className="relative">
+              <input
+                type={showAsrKey ? 'text' : 'password'}
+                value={asrApiKeyInput}
+                onChange={(e) => setAsrApiKeyInput(e.target.value)}
+                placeholder={appSettings.has_asr_api_key ? '输入新 Key 覆盖或留空' : 'sk-...'}
+                className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowAsrKey((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              >
+                {showAsrKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-100 flex justify-end">
+          <button
+            type="button"
+            onClick={handleSaveAppSettings}
+            className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-medium hover:bg-violet-700 transition-colors"
+          >
+            保存语音转写配置
           </button>
         </div>
       </div>
