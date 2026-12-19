@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
+import * as XLSX from 'xlsx';
 import { AUDIO_DIR, db, runInTransaction, SCREENSHOTS_DIR, syncCandidateIndex, UPLOADS_DIR } from '../db/database.js';
 import {
   recomputeCandidateStatusFromRecommendations,
@@ -282,8 +283,54 @@ export function insertNewCandidate(payload: Record<string, any>, activityNote: s
   return hydrateCandidateRow(created);
 }
 
-candidatesRouter.get('/', (req, res) => {
-  const { status, degree, school_tag, q } = req.query;
+const CANDIDATE_SORT_COLUMN: Record<string, string> = {
+  updated_at: 'c.updated_at',
+  created_at: 'c.created_at',
+  age: 'COALESCE(? - c.birth_year, c.age)',
+  work_years: 'c.work_years',
+  overseas_years: 'c.overseas_years',
+  expected_salary_min: 'c.expected_salary_min',
+  name: 'c.name',
+};
+
+const DEGREE_RANK_SQL = `CASE c.highest_degree
+  WHEN '本科' THEN 1
+  WHEN '硕士' THEN 2
+  WHEN '博士' THEN 3
+  WHEN '博士后' THEN 4
+  ELSE 0
+END`;
+
+const DEGREE_MIN_RANK_MAP: Record<string, number> = {
+  本科: 1,
+  硕士: 2,
+  博士: 3,
+  博士后: 4,
+};
+
+function queryFilteredCandidates(query: Record<string, any>, options?: { paginate?: boolean }) {
+  const {
+    status,
+    degree,
+    minDegree,
+    school_tag,
+    universityTag,
+    q,
+    search,
+    minAge,
+    maxAge,
+    minWorkYears,
+    minOverseasYears,
+    maxSalary,
+    location,
+    talentType,
+    sortBy,
+    sortOrder,
+    page,
+    pageSize,
+  } = query || {};
+
+  const currentYear = new Date().getFullYear();
   const conditions: string[] = ['c.deleted_at IS NULL'];
   const params: any[] = [];
 
@@ -295,33 +342,316 @@ candidatesRouter.get('/', (req, res) => {
     conditions.push('c.highest_degree = ?');
     params.push(String(degree));
   }
-  if (school_tag && school_tag !== 'all') {
-    conditions.push('c.school_tags LIKE ?');
-    params.push(`%"${String(school_tag)}"%`);
+  if (minDegree && minDegree !== 'all') {
+    const rank = DEGREE_MIN_RANK_MAP[String(minDegree).trim()];
+    if (rank) {
+      conditions.push(`(${DEGREE_RANK_SQL}) >= ?`);
+      params.push(rank);
+    }
   }
-  if (q && String(q).trim()) {
-    const like = `%${String(q).trim()}%`;
+
+  const uniTag = String(universityTag || school_tag || '').trim();
+  if (uniTag && uniTag !== 'all') {
+    const upper = uniTag.toUpperCase();
+    if (upper === 'QS50' || upper === 'QS前50') {
+      conditions.push('c.school_tags LIKE ?');
+      params.push('%"QS50"%');
+    } else if (upper === 'QS100' || upper === 'QS前100') {
+      conditions.push('(c.school_tags LIKE ? OR c.school_tags LIKE ?)');
+      params.push('%"QS50"%', '%"QS100"%');
+    } else if (upper === 'QS200' || upper === 'QS前200') {
+      conditions.push('(c.school_tags LIKE ? OR c.school_tags LIKE ? OR c.school_tags LIKE ?)');
+      params.push('%"QS50"%', '%"QS100"%', '%"QS200"%');
+    } else if (upper === '985') {
+      conditions.push('(c.school_tags LIKE ? OR c.school_tags LIKE ?)');
+      params.push('%"985"%', '%"C9"%');
+    } else if (upper === '211') {
+      conditions.push('(c.school_tags LIKE ? OR c.school_tags LIKE ? OR c.school_tags LIKE ?)');
+      params.push('%"211"%', '%"985"%', '%"C9"%');
+    } else {
+      conditions.push('c.school_tags LIKE ?');
+      params.push(`%"${uniTag}"%`);
+    }
+  }
+
+  const minAgeNum = minAge !== undefined && minAge !== '' ? Number(minAge) : null;
+  if (minAgeNum !== null && Number.isFinite(minAgeNum)) {
+    conditions.push('COALESCE(? - c.birth_year, c.age) >= ?');
+    params.push(currentYear, minAgeNum);
+  }
+  const maxAgeNum = maxAge !== undefined && maxAge !== '' ? Number(maxAge) : null;
+  if (maxAgeNum !== null && Number.isFinite(maxAgeNum)) {
+    conditions.push('COALESCE(? - c.birth_year, c.age) <= ?');
+    params.push(currentYear, maxAgeNum);
+  }
+
+  const minWorkNum = minWorkYears !== undefined && minWorkYears !== '' ? Number(minWorkYears) : null;
+  if (minWorkNum !== null && Number.isFinite(minWorkNum)) {
+    conditions.push('c.work_years IS NOT NULL AND c.work_years >= ?');
+    params.push(minWorkNum);
+  }
+
+  const minOverseasNum =
+    minOverseasYears !== undefined && minOverseasYears !== '' ? Number(minOverseasYears) : null;
+  if (minOverseasNum !== null && Number.isFinite(minOverseasNum)) {
+    conditions.push('c.overseas_years IS NOT NULL AND c.overseas_years >= ?');
+    params.push(minOverseasNum);
+  }
+
+  const maxSalaryNum = maxSalary !== undefined && maxSalary !== '' ? Number(maxSalary) : null;
+  if (maxSalaryNum !== null && Number.isFinite(maxSalaryNum)) {
+    conditions.push('COALESCE(c.expected_salary_min, c.expected_salary_max) IS NOT NULL AND COALESCE(c.expected_salary_min, c.expected_salary_max) <= ?');
+    params.push(maxSalaryNum);
+  }
+
+  if (location && String(location).trim()) {
+    conditions.push('c.location LIKE ?');
+    params.push(`%${String(location).trim()}%`);
+  }
+
+  if (talentType && talentType !== 'all' && String(talentType).trim()) {
+    conditions.push('c.talent_types LIKE ?');
+    params.push(`%"${String(talentType).trim()}"%`);
+  }
+
+  const searchTerm = String(search || q || '').trim();
+  if (searchTerm) {
+    const like = `%${searchTerm}%`;
     conditions.push(
-      '(c.name LIKE ? OR c.university LIKE ? OR c.current_company LIKE ? OR c.current_title LIKE ? OR c.skills LIKE ? OR c.summary LIKE ? OR c.school_tags LIKE ? OR c.location LIKE ? OR c.phone LIKE ? OR c.wechat LIKE ?)'
+      '(c.name LIKE ? OR c.university LIKE ? OR c.current_company LIKE ? OR c.current_title LIKE ? OR c.skills LIKE ? OR c.summary LIKE ? OR c.school_tags LIKE ? OR c.location LIKE ? OR c.phone LIKE ? OR c.wechat LIKE ? OR c.notes LIKE ?)'
     );
-    params.push(like, like, like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like, like);
   }
 
   const where = `WHERE ${conditions.join(' AND ')}`;
+  const sortKey = String(sortBy || 'updated_at').trim();
+  const sortCol = CANDIDATE_SORT_COLUMN[sortKey] || 'c.updated_at';
+  const dir = String(sortOrder || 'desc').trim().toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) as total FROM candidates c ${where}`)
+    .get(...params) as { total: number };
+  const total = Number(countRow?.total || 0);
+
+  const orderParams: any[] = sortKey === 'age' ? [currentYear] : [];
+  let limitClause = '';
+  const limitParams: any[] = [];
+  const wantsPagination = options?.paginate !== false && (page !== undefined || pageSize !== undefined);
+  const pageNum = Math.max(1, Math.trunc(Number(page) || 1));
+  const pageSizeNum = Math.min(200, Math.max(1, Math.trunc(Number(pageSize) || 50)));
+
+  if (wantsPagination) {
+    limitClause = 'LIMIT ? OFFSET ?';
+    limitParams.push(pageSizeNum, (pageNum - 1) * pageSizeNum);
+  }
+
   const rows = db
     .prepare(`
       SELECT
         c.*,
-        (SELECT COUNT(*) FROM recommendations r JOIN demands d ON d.id = r.demand_id WHERE r.candidate_id = c.id AND d.deleted_at IS NULL) as rec_count,
-        (SELECT COUNT(*) FROM candidate_activities a WHERE a.candidate_id = c.id) as activity_count
+        COALESCE(rec_agg.rec_count, 0) as rec_count,
+        COALESCE(act_agg.activity_count, 0) as activity_count
       FROM candidates c
+      LEFT JOIN (
+        SELECT r.candidate_id, SUM(CASE WHEN r.stage != '待推荐' THEN 1 ELSE 0 END) as rec_count
+        FROM recommendations r
+        JOIN demands d ON d.id = r.demand_id AND d.deleted_at IS NULL
+        GROUP BY r.candidate_id
+      ) rec_agg ON rec_agg.candidate_id = c.id
+      LEFT JOIN (
+        SELECT candidate_id, COUNT(*) as activity_count
+        FROM candidate_activities
+        GROUP BY candidate_id
+      ) act_agg ON act_agg.candidate_id = c.id
       ${where}
-      ORDER BY c.updated_at DESC
+      ORDER BY ${sortCol} ${dir}, c.id DESC
+      ${limitClause}
     `)
-    .all(...params)
+    .all(...params, ...orderParams, ...limitParams)
     .map(hydrateCandidateRow);
 
-  res.json(rows);
+  return {
+    rows,
+    total,
+    wantsPagination,
+    page: pageNum,
+    pageSize: pageSizeNum,
+    totalPages: Math.max(1, Math.ceil(total / pageSizeNum)),
+  };
+}
+
+candidatesRouter.get('/', (req, res) => {
+  const result = queryFilteredCandidates(req.query as Record<string, any>);
+  res.setHeader('X-Total-Count', String(result.total));
+  res.setHeader('Access-Control-Expose-Headers', 'X-Total-Count');
+
+  if (result.wantsPagination) {
+    return res.json({
+      items: result.rows,
+      total: result.total,
+      page: result.page,
+      pageSize: result.pageSize,
+      totalPages: result.totalPages,
+    });
+  }
+
+  res.json(result.rows);
+});
+
+// Export filtered candidates to standard .xlsx ledger (must be declared BEFORE /:id)
+candidatesRouter.get('/export', (req, res) => {
+  try {
+    const { rows } = queryFilteredCandidates(req.query as Record<string, any>, { paginate: false });
+
+    const sheetData = rows.map((c: any) => ({
+      姓名: c.name || '',
+      跟进状态: c.status || '',
+      最高学历: c.highest_degree || '',
+      毕业院校: c.university || '',
+      院校属性: Array.isArray(c.school_tags) ? c.school_tags.join(' / ') : '',
+      工作年限: c.work_years ?? '',
+      海外年限: c.overseas_years ?? '',
+      性别: c.gender || '',
+      年龄: c.age ?? '',
+      期望薪酬:
+        c.expected_salary_text ||
+        (c.expected_salary_min != null || c.expected_salary_max != null
+          ? `${c.expected_salary_min ?? ''}~${c.expected_salary_max ?? ''}万/年`
+          : ''),
+      专项类型: Array.isArray(c.talent_types) ? c.talent_types.join(' / ') : '',
+      当前公司: c.current_company || '',
+      当前职位: c.current_title || '',
+      所在城市: c.location || '',
+      手机号: c.phone || '',
+      邮箱: c.email || '',
+      微信号: c.wechat || '',
+      核心技能: Array.isArray(c.skills) ? c.skills.join('、') : '',
+      人才亮点: c.summary || '',
+      关联推荐数: c.rec_count ?? 0,
+      顾问备注: c.notes || '',
+      更新时间: c.updated_at || '',
+    }));
+
+    const headers = [
+      '姓名', '跟进状态', '最高学历', '毕业院校', '院校属性', '工作年限', '海外年限', '性别', '年龄',
+      '期望薪酬', '专项类型', '当前公司', '当前职位', '所在城市', '手机号', '邮箱', '微信号',
+      '核心技能', '人才亮点', '关联推荐数', '顾问备注', '更新时间',
+    ];
+
+    const ws =
+      sheetData.length > 0
+        ? XLSX.utils.json_to_sheet(sheetData, { header: headers })
+        : XLSX.utils.aoa_to_sheet([headers]);
+
+    // Compute adaptive column widths considering double-width CJK characters
+    const displayLen = (val: unknown): number => {
+      const s = String(val ?? '');
+      let w = 0;
+      for (const ch of s) {
+        w += ch.charCodeAt(0) > 255 ? 2 : 1;
+      }
+      return w;
+    };
+
+    ws['!cols'] = headers.map((h) => {
+      let maxW = displayLen(h);
+      for (const row of sheetData) {
+        maxW = Math.max(maxW, Math.min(48, displayLen((row as any)[h])));
+      }
+      return { wch: Math.min(50, Math.max(10, maxW + 3)) };
+    });
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '人才库台账');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const fileName = `腿毛工作台-人才台账-${dateTag}.xlsx`;
+    const encodedName = encodeURIComponent(fileName);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="candidates-export.xlsx"; filename*=UTF-8''${encodedName}`
+    );
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.send(buf);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '导出人才库 Excel 失败' });
+  }
+});
+
+// Batch update candidate status inside a single SQLite transaction
+candidatesRouter.post('/batch-status', (req, res) => {
+  const b = req.body || {};
+  const rawIds = b.ids;
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return res.status(400).json({ error: '请选择至少一位候选人' });
+  }
+  if (rawIds.length > 500) {
+    return res.status(400).json({ error: '单次批量修改最多支持 500 位候选人' });
+  }
+
+  const ids: number[] = [];
+  for (const raw of rawIds) {
+    const id = parsePositiveIntId(raw);
+    if (id === null) {
+      return res.status(400).json({ error: '无效的候选人 ID 列表' });
+    }
+    ids.push(id);
+  }
+  const uniqueIds = Array.from(new Set(ids));
+
+  const statusCheck = validateEnumValue(b.status, CANDIDATE_STATUS_SET, '候选人状态');
+  if (!statusCheck.valid) {
+    return res.status(400).json({ error: statusCheck.error });
+  }
+  const nextStatus = statusCheck.value;
+  const note = String(b.note || '').trim();
+
+  const { updatedIds, skippedCount } = runInTransaction(() => {
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const existingRows = db
+      .prepare(`SELECT id, status FROM candidates WHERE id IN (${placeholders}) AND deleted_at IS NULL`)
+      .all(...uniqueIds) as Array<{ id: number; status: string }>;
+
+    const updateStmt = db.prepare(
+      `UPDATE candidates SET status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+    );
+    const actStmt = db.prepare(`
+      INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, old_status, new_status)
+      VALUES (?, '系统', '状态变更', ?, ?, ?)
+    `);
+
+    const changedIds: number[] = [];
+    for (const row of existingRows) {
+      if (row.status === nextStatus) continue;
+      updateStmt.run(nextStatus, row.id);
+      actStmt.run(
+        row.id,
+        `批量状态变更：「${row.status}」→「${nextStatus}」${note ? `（${note}）` : ''}`,
+        row.status,
+        nextStatus
+      );
+      syncCandidateIndex(row.id);
+      changedIds.push(row.id);
+    }
+
+    return {
+      updatedIds: changedIds,
+      skippedCount: uniqueIds.length - changedIds.length,
+    };
+  });
+
+  res.json({
+    ok: true,
+    status: nextStatus,
+    updatedCount: updatedIds.length,
+    skippedCount,
+    ids: updatedIds,
+  });
 });
 
 // Recycle Bin list (must be declared BEFORE /:id)
@@ -411,7 +741,8 @@ candidatesRouter.post('/resolve-duplicate', (req, res) => {
 });
 
 candidatesRouter.get('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const row = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id);
   if (!row) return res.status(404).json({ error: '候选人不存在' });
 
@@ -444,10 +775,16 @@ candidatesRouter.get('/:id', (req, res) => {
 });
 
 candidatesRouter.post('/', (req, res) => {
-  const b = req.body;
+  const b = req.body || {};
   if (!b.name || !String(b.name).trim()) {
     return res.status(400).json({ error: '请填写候选人姓名' });
   }
+  if (b.status !== undefined && String(b.status).trim() !== '') {
+    const statusCheck = validateEnumValue(b.status, CANDIDATE_STATUS_SET, '候选人状态');
+    if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
+  }
+  const numErr = validateCandidateNumericFields(b);
+  if (numErr) return res.status(400).json({ error: numErr });
 
   const onDuplicate = String(b.onDuplicate || 'warn') as 'warn' | 'merge' | 'skip' | 'create';
 
@@ -484,11 +821,18 @@ candidatesRouter.post('/', (req, res) => {
 });
 
 candidatesRouter.put('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
   if (!existing) return res.status(404).json({ error: '候选人不存在' });
 
-  const b = req.body;
+  const b = req.body || {};
+  if (b.status !== undefined) {
+    const statusCheck = validateEnumValue(b.status, CANDIDATE_STATUS_SET, '候选人状态');
+    if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
+  }
+  const numErr = validateCandidateNumericFields(b);
+  if (numErr) return res.status(400).json({ error: numErr });
   const university = b.university !== undefined ? String(b.university).trim() : existing.university;
   const existingEdu = (() => {
     try {
@@ -576,7 +920,8 @@ candidatesRouter.put('/:id', (req, res) => {
 
 // Soft delete candidate
 candidatesRouter.delete('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT id FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id);
   if (!existing) return res.status(404).json({ error: '候选人不存在' });
 
@@ -589,7 +934,8 @@ candidatesRouter.delete('/:id', (req, res) => {
 
 // Restore soft-deleted candidate
 candidatesRouter.post('/:id/restore', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT id FROM candidates WHERE id = ? AND deleted_at IS NOT NULL').get(id);
   if (!existing) return res.status(404).json({ error: '回收站中未找到该候选人' });
 
@@ -601,7 +947,8 @@ candidatesRouter.post('/:id/restore', (req, res) => {
 
 // Permanently delete candidate and clean up resume file, activity screenshots & audio files from disk
 candidatesRouter.delete('/:id/permanent', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT resume_stored_path FROM candidates WHERE id = ?').get(id) as any;
   if (existing?.resume_stored_path) {
     safeUnlinkUploadRelative(existing.resume_stored_path);
@@ -632,12 +979,40 @@ candidatesRouter.delete('/:id/permanent', (req, res) => {
   res.json({ ok: true, permanent: true });
 });
 
-// Single or batch resume upload + AI parse + deduplication strategy
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>
+): Promise<void> {
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+  let cursor = 0;
+  const runners = Array.from({ length: limit }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+}
+
+// Single or batch resume upload + AI parse (concurrency 3) + optional SSE real-time progress + deduplication strategy
 candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, res) => {
+  const isStream =
+    req.query.stream === '1' ||
+    req.query.stream === 'true' ||
+    (typeof req.headers.accept === 'string' && req.headers.accept.includes('text/event-stream'));
+
+  const sendSse = (payload: Record<string, any>) => {
+    if (isStream && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
   try {
     const files = (req.files as Express.Multer.File[]) || [];
-    const rawText = String(req.body.text || '').trim();
-    const onDuplicate = String(req.body.onDuplicate || 'warn') as 'warn' | 'merge' | 'skip' | 'create';
+    const rawText = String(req.body?.text || '').trim();
+    const onDuplicate = String(req.body?.onDuplicate || 'warn') as 'warn' | 'merge' | 'skip' | 'create';
     const createdList: any[] = [];
     const mergedList: any[] = [];
     const skippedList: Array<{ file: string; reason: string }> = [];
@@ -647,16 +1022,26 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
       matches: any[];
     }> = [];
     const errors: Array<{ file: string; error: string }> = [];
+    const ocrFallbackFiles: string[] = [];
 
     if (files.length === 0 && !rawText) {
       return res.status(400).json({ error: '请上传简历文件（PDF/Word/图片）或粘贴简历文本' });
     }
 
-    const hasModel = Boolean(getActiveProvider('text'));
+    const hasTextModel = Boolean(getActiveProvider('text'));
+    const hasVisionModel = Boolean(getActiveProvider('vision'));
+    const hasModel = hasTextModel || hasVisionModel;
+
+    if (isStream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+    }
 
     // Handle pasted text resume
     if (files.length === 0 && rawText) {
-      const parsed = hasModel
+      const parsed = hasTextModel
         ? await parseCandidateWithAI({ text: rawText, fileName: '粘贴简历' })
         : {
             name: '新候选人(待补充)',
@@ -692,33 +1077,50 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
             sourceLabel: '粘贴简历文本',
           });
           mergedList.push(merged);
+          sendSse({ index: 0, total: 1, filename: '粘贴简历', status: 'parsed', action: 'merged', candidate: merged, ocrFallback: false });
         } else if (onDuplicate === 'skip') {
           skippedList.push({ file: '粘贴简历', reason: dedup.matches[0].reasons.join('；') });
+          sendSse({ index: 0, total: 1, filename: '粘贴简历', status: 'duplicate', action: 'skipped', dedup: { matches: dedup.matches }, ocrFallback: false });
         } else {
-          duplicates.push({ file: '粘贴简历', parsed: candidatePayload, matches: dedup.matches });
+          const dupEntry = { file: '粘贴简历', parsed: candidatePayload, matches: dedup.matches };
+          duplicates.push(dupEntry);
+          sendSse({ index: 0, total: 1, filename: '粘贴简历', status: 'duplicate', dedup: dupEntry, ocrFallback: false });
         }
       } else {
-        const created = insertNewCandidate(candidatePayload, `通过粘贴文本${hasModel ? ' AI 解析入库' : '本地建档入库'}`);
+        const created = insertNewCandidate(candidatePayload, `通过粘贴文本${hasTextModel ? ' AI 解析入库' : '本地建档入库'}`);
         createdList.push(created);
+        sendSse({ index: 0, total: 1, filename: '粘贴简历', status: 'parsed', action: 'created', candidate: created, ocrFallback: false });
       }
 
-      return res.status(201).json({
+      const summaryPayload = {
         created: createdList,
         merged: mergedList,
         skipped: skippedList,
         duplicates,
         errors,
-        usedAI: hasModel,
-      });
+        usedAI: hasTextModel,
+        ocrFallbackFiles,
+      };
+      if (isStream) {
+        sendSse({ type: 'done', ...summaryPayload });
+        return res.end();
+      }
+      return res.status(201).json(summaryPayload);
     }
 
-    // Handle uploaded files
-    for (const file of files) {
+    // Handle uploaded files with concurrency limit 3
+    const totalFiles = files.length;
+    await runWithConcurrency(files, 3, async (file, index) => {
       const originalName = decodeOriginalName(file.originalname);
       let keepFile = false;
+      let ocrFallback = false;
       try {
         const extracted = await extractTextFromFile(file.path, file.mimetype);
-        const parsed = hasModel
+        ocrFallback = Boolean(extracted.ocrFallback);
+        if (ocrFallback) ocrFallbackFiles.push(originalName);
+
+        const canUseAI = extracted.isImage ? hasVisionModel : hasTextModel;
+        const parsed = canUseAI
           ? await parseCandidateWithAI({
               text: extracted.isImage ? undefined : extracted.text,
               imageDataUrl: extracted.imageDataUrl,
@@ -746,7 +1148,11 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
               email: '',
               wechat: '',
               skills: [],
-              summary: extracted.text.slice(0, 140) || '已上传简历文件（配置模型 API Key 后可自动深度解析）',
+              summary:
+                extracted.text.slice(0, 140) ||
+                (ocrFallback
+                  ? '检测到扫描版 PDF 并已转为图像（配置多模态视觉模型 API Key 后可自动深度识别）'
+                  : '已上传简历文件（配置模型 API Key 后可自动深度解析）'),
             };
 
         const candidatePayload = {
@@ -766,44 +1172,103 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
               sourceLabel: originalName,
             });
             mergedList.push(merged);
+            sendSse({
+              index,
+              total: totalFiles,
+              filename: originalName,
+              status: 'parsed',
+              action: 'merged',
+              ocrFallback,
+              candidate: merged,
+            });
           } else if (onDuplicate === 'skip') {
             // Do not keep file — cleaned up in finally
-            skippedList.push({ file: originalName, reason: dedup.matches[0].reasons.join('；') });
+            const reason = dedup.matches[0].reasons.join('；');
+            skippedList.push({ file: originalName, reason });
+            sendSse({
+              index,
+              total: totalFiles,
+              filename: originalName,
+              status: 'duplicate',
+              action: 'skipped',
+              ocrFallback,
+              dedup: { reason, matches: dedup.matches },
+            });
           } else {
             // 'warn': keep temp file temporarily so user can choose merge/create; frontend calls resolve-duplicate(skip) to clean up
             keepFile = true;
-            duplicates.push({
+            const dupEntry = {
               file: originalName,
               parsed: candidatePayload,
               matches: dedup.matches,
+              ocrFallback,
+            };
+            duplicates.push(dupEntry);
+            sendSse({
+              index,
+              total: totalFiles,
+              filename: originalName,
+              status: 'duplicate',
+              ocrFallback,
+              dedup: dupEntry,
             });
           }
         } else {
           keepFile = true;
           const created = insertNewCandidate(
             candidatePayload,
-            `通过简历「${originalName}」${hasModel ? 'AI 多模态解析入库' : '本地建档入库'}`
+            `通过简历「${originalName}」${canUseAI ? (ocrFallback ? '扫描 PDF 视觉 OCR 解析入库' : 'AI 多模态解析入库') : '本地建档入库'}`
           );
           createdList.push(created);
+          sendSse({
+            index,
+            total: totalFiles,
+            filename: originalName,
+            status: 'parsed',
+            action: 'created',
+            ocrFallback,
+            candidate: created,
+          });
         }
       } catch (e: any) {
-        errors.push({ file: originalName, error: e.message || '解析失败' });
+        const errMsg = e?.message || '解析失败';
+        errors.push({ file: originalName, error: errMsg });
+        sendSse({
+          index,
+          total: totalFiles,
+          filename: originalName,
+          status: 'error',
+          ocrFallback,
+          error: errMsg,
+        });
       } finally {
         if (!keepFile) {
           safeUnlink(file.path);
         }
       }
-    }
+    });
 
-    res.status(201).json({
+    const finalPayload = {
       created: createdList,
       merged: mergedList,
       skipped: skippedList,
       duplicates,
       errors,
       usedAI: hasModel,
-    });
+      ocrFallbackFiles,
+    };
+
+    if (isStream) {
+      sendSse({ type: 'done', ...finalPayload });
+      return res.end();
+    }
+
+    res.status(201).json(finalPayload);
   } catch (err: any) {
+    if (isStream && res.headersSent) {
+      sendSse({ type: 'error', error: err.message || '简历解析失败' });
+      return res.end();
+    }
     res.status(500).json({ error: err.message || '简历解析失败' });
   }
 });
@@ -813,7 +1278,8 @@ candidatesRouter.post('/:id/wechat-update', wechatUpload, async (req, res) => {
   const savedScreenshotRelPaths: string[] = [];
   let persistedInDb = false;
   try {
-    const id = Number(req.params.id);
+    const id = parseIdOr400(res, req.params.id);
+    if (id === null) return;
     const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
     if (!candidate) return res.status(404).json({ error: '候选人不存在' });
 
@@ -991,7 +1457,8 @@ candidatesRouter.post('/:id/wechat-update', wechatUpload, async (req, res) => {
 // Commit a previously previewed WeChat parse result (multi-image screenshots + optional recommendation stage sync + follow-up task)
 candidatesRouter.post('/:id/wechat-commit', (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = parseIdOr400(res, req.params.id);
+    if (id === null) return;
     const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
     if (!candidate) return res.status(404).json({ error: '候选人不存在' });
 
@@ -1025,6 +1492,9 @@ candidatesRouter.post('/:id/wechat-commit', (req, res) => {
     const primaryScreenshot = savedScreenshots[0] || '';
 
     const nextStatus = String(suggested_status || candidate.status).trim() || candidate.status;
+    if (suggested_status && !CANDIDATE_STATUS_SET.has(nextStatus)) {
+      return res.status(400).json({ error: `无效的候选人状态：${nextStatus}` });
+    }
     db.prepare(`
       UPDATE candidates SET
         status = ?,
@@ -1105,7 +1575,11 @@ candidatesRouter.post('/:id/transcribe-audio', (req, res) => {
     if (err) {
       return res.status(400).json({ error: err.message || '上传录音文件失败' });
     }
-    const id = Number(req.params.id);
+    const id = parseIdOr400(res, req.params.id);
+    if (id === null) {
+      if (req.file) safeUnlink(req.file.path);
+      return;
+    }
     const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
     if (!candidate) {
       if (req.file) safeUnlink(req.file.path);
@@ -1155,7 +1629,8 @@ candidatesRouter.post('/:id/transcribe-audio', (req, res) => {
 // Phase 2C: Summarize pasted interview transcript directly into 6-dim structured headhunter summary (works without Whisper)
 candidatesRouter.post('/:id/summarize-interview', async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = parseIdOr400(res, req.params.id);
+    if (id === null) return;
     const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
     if (!candidate) return res.status(404).json({ error: '候选人不存在' });
 
@@ -1180,7 +1655,8 @@ candidatesRouter.post('/:id/summarize-interview', async (req, res) => {
 // Phase 2C: Persist 6-dim interview summary as activity + optionally backfill candidate profile + create follow-up task
 candidatesRouter.post('/:id/apply-interview-summary', (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = parseIdOr400(res, req.params.id);
+    if (id === null) return;
     const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
     if (!candidate) return res.status(404).json({ error: '候选人不存在' });
 
@@ -1219,6 +1695,9 @@ candidatesRouter.post('/:id/apply-interview-summary', (req, res) => {
 
     const content = formatInterviewSummaryForActivity(normalizedSummary);
     const targetStatus = String(new_status || '').trim() || candidate.status;
+    if (new_status && !CANDIDATE_STATUS_SET.has(targetStatus)) {
+      return res.status(400).json({ error: `无效的候选人状态：${targetStatus}` });
+    }
 
     const actInfo = db
       .prepare(`
@@ -1345,11 +1824,16 @@ candidatesRouter.post('/:id/apply-interview-summary', (req, res) => {
 });
 
 candidatesRouter.post('/:id/activities', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
   if (!candidate) return res.status(404).json({ error: '候选人不存在' });
 
-  const { channel = '微信', content, new_status, imageDataUrl, imageDataUrls } = req.body;
+  const { channel = '微信', content, new_status, imageDataUrl, imageDataUrls } = req.body || {};
+  if (new_status !== undefined && String(new_status).trim() !== '') {
+    const statusCheck = validateEnumValue(new_status, CANDIDATE_STATUS_SET, '候选人状态');
+    if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
+  }
   const trimmedContent = String(content || '').trim();
   const rawImages: string[] = Array.isArray(imageDataUrls) && imageDataUrls.length > 0
     ? imageDataUrls.map(String).filter((s: string) => s.trim()).slice(0, 6)
@@ -1407,8 +1891,10 @@ candidatesRouter.post('/:id/activities', (req, res) => {
 
 candidatesRouter.post('/:id/outreach', async (req, res) => {
   try {
-    const id = Number(req.params.id);
-    const demandId = req.body.demandId ? Number(req.body.demandId) : undefined;
+    const id = parseIdOr400(res, req.params.id);
+    if (id === null) return;
+    const demandId = req.body?.demandId ? parsePositiveIntId(req.body.demandId) ?? undefined : undefined;
+    if (req.body?.demandId && !demandId) return res.status(400).json({ error: '无效的 demandId' });
     const result = await generateOutreachMessage(id, demandId);
     res.json(result);
   } catch (err: any) {
@@ -1417,8 +1903,10 @@ candidatesRouter.post('/:id/outreach', async (req, res) => {
 });
 
 candidatesRouter.post('/:id/outreach/stream', async (req, res) => {
-  const id = Number(req.params.id);
-  const demandId = req.body.demandId ? Number(req.body.demandId) : undefined;
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
+  const demandId = req.body?.demandId ? parsePositiveIntId(req.body.demandId) ?? undefined : undefined;
+  if (req.body?.demandId && !demandId) return res.status(400).json({ error: '无效的 demandId' });
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
@@ -1451,9 +1939,10 @@ candidatesRouter.post('/:id/outreach/stream', async (req, res) => {
 
 candidatesRouter.post('/:id/report', async (req, res) => {
   try {
-    const id = Number(req.params.id);
-    const demandId = Number(req.body.demandId);
-    if (!demandId) return res.status(400).json({ error: '请选择目标客户需求' });
+    const id = parseIdOr400(res, req.params.id);
+    if (id === null) return;
+    const demandId = parsePositiveIntId(req.body?.demandId);
+    if (!demandId) return res.status(400).json({ error: '请选择有效的目标客户需求' });
     const result = await generateRecommendationReport(id, demandId);
     res.json(result);
   } catch (err: any) {
@@ -1462,9 +1951,10 @@ candidatesRouter.post('/:id/report', async (req, res) => {
 });
 
 candidatesRouter.post('/:id/report/stream', async (req, res) => {
-  const id = Number(req.params.id);
-  const demandId = Number(req.body.demandId);
-  if (!demandId) return res.status(400).json({ error: '请选择目标客户需求' });
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
+  const demandId = parsePositiveIntId(req.body?.demandId);
+  if (!demandId) return res.status(400).json({ error: '请选择有效的目标客户需求' });
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');

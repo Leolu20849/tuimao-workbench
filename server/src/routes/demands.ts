@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -6,7 +6,8 @@ import { db, runInTransaction, syncDemandIndex, UPLOADS_DIR } from '../db/databa
 import {
   extractHardRulesFromText,
   extractTextFromFile,
-  parseDemandsExcel,
+  ParsedDemandRow,
+  parseDemandsExcelWithMeta,
   parseDemandWithAI,
 } from '../services/parser.js';
 import { callLLM, getActiveProvider } from '../services/llm.js';
@@ -393,17 +394,173 @@ demandsRouter.delete('/:id/permanent', (req, res) => {
   res.json({ ok: true, permanent: true });
 });
 
-demandsRouter.post('/import-excel', upload.single('file'), (req, res) => {
+function findMatchingActiveDemand(row: ParsedDemandRow): any | undefined {
+  const exact = db
+    .prepare(
+      'SELECT * FROM demands WHERE deleted_at IS NULL AND category = ? AND company_name = ? AND directions = ? LIMIT 1'
+    )
+    .get(row.category, row.company_name, row.directions);
+  if (exact) return exact;
+
+  return db
+    .prepare('SELECT * FROM demands WHERE deleted_at IS NULL AND company_name = ? AND directions = ? LIMIT 1')
+    .get(row.company_name, row.directions);
+}
+
+function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
+  changedFields: string[];
+  merged: Record<string, any>;
+} {
+  const merged: Record<string, any> = {};
+  const changedFields: string[] = [];
+
+  const textFields: Array<keyof ParsedDemandRow> = [
+    'start_time',
+    'group_name',
+    'priority',
+    'requirements',
+    'location',
+    'contact_person',
+    'notes',
+  ];
+  for (const field of textFields) {
+    const incVal = String(incoming[field] ?? '').trim();
+    const curVal = String(existing[field] ?? '').trim();
+    if (incVal && incVal !== curVal) {
+      merged[field] = incVal;
+      changedFields.push(field);
+    } else {
+      merged[field] = existing[field] ?? '';
+    }
+  }
+
+  for (const flag of ['talent_cc', 'talent_bsh', 'talent_phd'] as const) {
+    const nextVal = incoming[flag] ? 1 : existing[flag] ? 1 : 0;
+    merged[flag] = nextVal;
+    if (nextVal !== (existing[flag] ? 1 : 0)) {
+      changedFields.push(flag);
+    }
+  }
+
+  const reqOrNotesChanged = changedFields.includes('requirements') || changedFields.includes('notes');
+  const nextRules = reqOrNotesChanged
+    ? extractHardRulesFromText(merged.requirements, merged.notes)
+    : null;
+
+  merged.max_age = nextRules?.max_age ?? incoming.max_age ?? existing.max_age ?? null;
+  merged.min_degree = nextRules?.min_degree || incoming.min_degree || existing.min_degree || '';
+  merged.min_work_years = nextRules?.min_work_years ?? incoming.min_work_years ?? existing.min_work_years ?? null;
+  merged.min_overseas_years =
+    nextRules?.min_overseas_years ?? incoming.min_overseas_years ?? existing.min_overseas_years ?? null;
+  merged.salary_min = nextRules?.salary_min ?? incoming.salary_min ?? existing.salary_min ?? null;
+  merged.salary_max = nextRules?.salary_max ?? incoming.salary_max ?? existing.salary_max ?? null;
+  merged.school_requirement =
+    nextRules?.school_requirement || incoming.school_requirement || existing.school_requirement || '';
+  merged.is_confidential =
+    nextRules?.is_confidential ?? (incoming.is_confidential || existing.is_confidential ? 1 : 0);
+  merged.confidential_note =
+    nextRules?.confidential_note || incoming.confidential_note || existing.confidential_note || '';
+  merged.no_ai_comment = nextRules?.no_ai_comment ?? (incoming.no_ai_comment || existing.no_ai_comment ? 1 : 0);
+
+  return { changedFields, merged };
+}
+
+demandsRouter.post('/import/preview', upload.single('file'), (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: '请上传 Excel (.xlsx/.xls) 台账文件' });
-    const parsedRows = parseDemandsExcel(req.file.path);
+    const parsed = parseDemandsExcelWithMeta(req.file.path);
+
+    const toCreate: ParsedDemandRow[] = [];
+    const toUpdate: Array<{
+      existingId: number;
+      company_name: string;
+      directions: string;
+      changedFields: string[];
+      existing: Record<string, any>;
+      incoming: ParsedDemandRow;
+    }> = [];
+    const unchanged: Array<{
+      existingId: number;
+      company_name: string;
+      directions: string;
+    }> = [];
+
+    const seenKeys = new Set<string>();
+    const warnings = [...parsed.warnings];
+
+    for (const row of parsed.rows) {
+      const key = `${row.company_name}:::${row.directions}`;
+      if (seenKeys.has(key)) {
+        warnings.push(`表格内存在重复行「${row.company_name} - ${row.directions || '未填方向'}」，已按首条记录去重`);
+        continue;
+      }
+      seenKeys.add(key);
+
+      const existing = findMatchingActiveDemand(row);
+      if (!existing) {
+        toCreate.push(row);
+      } else {
+        const { changedFields } = diffDemandForUpsert(existing, row);
+        if (changedFields.length > 0) {
+          toUpdate.push({
+            existingId: existing.id,
+            company_name: row.company_name,
+            directions: row.directions,
+            changedFields,
+            existing: {
+              id: existing.id,
+              group_name: existing.group_name,
+              company_name: existing.company_name,
+              priority: existing.priority,
+              directions: existing.directions,
+              requirements: existing.requirements,
+              location: existing.location,
+              contact_person: existing.contact_person,
+              notes: existing.notes,
+            },
+            incoming: row,
+          });
+        } else {
+          unchanged.push({
+            existingId: existing.id,
+            company_name: row.company_name,
+            directions: row.directions,
+          });
+        }
+      }
+    }
+
+    res.json({
+      totalParsed: parsed.rows.length,
+      toCreate,
+      toUpdate,
+      unchanged,
+      warnings,
+      sheets: parsed.sheets,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Excel 预览解析失败' });
+  } finally {
+    safeUnlink(req.file?.path);
+  }
+});
+
+function handleImportDemandsExcel(req: Request, res: Response) {
+  try {
+    if (!req.file) return res.status(400).json({ error: '请上传 Excel (.xlsx/.xls) 台账文件' });
+    const modeRaw = String(req.body?.mode || req.query?.mode || 'skip').trim().toLowerCase();
+    if (modeRaw !== 'skip' && modeRaw !== 'upsert') {
+      return res.status(400).json({ error: '无效的导入模式，仅支持 skip 或 upsert' });
+    }
+    const mode = modeRaw as 'skip' | 'upsert';
+    const parsed = parseDemandsExcelWithMeta(req.file.path);
 
     let inserted = 0;
+    let updated = 0;
     let skipped = 0;
+    let unchanged = 0;
+    const syncedIds: number[] = [];
 
-    const findDup = db.prepare(
-      'SELECT id FROM demands WHERE deleted_at IS NULL AND category = ? AND company_name = ? AND directions = ? LIMIT 1'
-    );
     const insertStmt = db.prepare(`
       INSERT INTO demands (
         category, start_time, group_name, company_name, priority, directions, requirements,
@@ -413,49 +570,111 @@ demandsRouter.post('/import-excel', upload.single('file'), (req, res) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    for (const row of parsedRows) {
-      const exists = findDup.get(row.category, row.company_name, row.directions);
-      if (exists) {
-        skipped++;
-        continue;
-      }
-      const info = insertStmt.run(
-        row.category,
-        row.start_time,
-        row.group_name,
-        row.company_name,
-        row.priority,
-        row.directions,
-        row.requirements,
-        row.location,
-        row.contact_person,
-        row.notes,
-        row.talent_cc,
-        row.talent_bsh,
-        row.talent_phd,
-        row.max_age,
-        row.min_degree,
-        row.min_work_years,
-        row.min_overseas_years,
-        row.salary_min,
-        row.salary_max,
-        row.school_requirement,
-        row.is_confidential,
-        row.confidential_note,
-        row.no_ai_comment
-      );
-      const insertedId = Number(info.lastInsertRowid);
-      syncDemandIndex(insertedId);
-      inserted++;
-    }
+    const updateStmt = db.prepare(`
+      UPDATE demands SET
+        start_time = ?, group_name = ?, priority = ?, requirements = ?, location = ?,
+        contact_person = ?, notes = ?, talent_cc = ?, talent_bsh = ?, talent_phd = ?,
+        max_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
+        salary_min = ?, salary_max = ?, school_requirement = ?,
+        is_confidential = ?, confidential_note = ?, no_ai_comment = ?,
+        updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `);
 
-    res.json({ totalParsed: parsedRows.length, inserted, skipped });
+    runInTransaction(() => {
+      for (const row of parsed.rows) {
+        const existing = findMatchingActiveDemand(row);
+        if (existing) {
+          if (mode === 'skip') {
+            skipped++;
+            continue;
+          }
+          const { changedFields, merged } = diffDemandForUpsert(existing, row);
+          if (changedFields.length === 0) {
+            unchanged++;
+            continue;
+          }
+          updateStmt.run(
+            merged.start_time,
+            merged.group_name,
+            merged.priority,
+            merged.requirements,
+            merged.location,
+            merged.contact_person,
+            merged.notes,
+            merged.talent_cc,
+            merged.talent_bsh,
+            merged.talent_phd,
+            merged.max_age,
+            merged.min_degree,
+            merged.min_work_years,
+            merged.min_overseas_years,
+            merged.salary_min,
+            merged.salary_max,
+            merged.school_requirement,
+            merged.is_confidential,
+            merged.confidential_note,
+            merged.no_ai_comment,
+            existing.id
+          );
+          syncedIds.push(existing.id);
+          updated++;
+          continue;
+        }
+
+        const info = insertStmt.run(
+          row.category,
+          row.start_time,
+          row.group_name,
+          row.company_name,
+          row.priority,
+          row.directions,
+          row.requirements,
+          row.location,
+          row.contact_person,
+          row.notes,
+          row.talent_cc,
+          row.talent_bsh,
+          row.talent_phd,
+          row.max_age,
+          row.min_degree,
+          row.min_work_years,
+          row.min_overseas_years,
+          row.salary_min,
+          row.salary_max,
+          row.school_requirement,
+          row.is_confidential,
+          row.confidential_note,
+          row.no_ai_comment
+        );
+        syncedIds.push(Number(info.lastInsertRowid));
+        inserted++;
+      }
+
+      for (const id of syncedIds) {
+        syncDemandIndex(id);
+      }
+    });
+
+    res.json({
+      totalParsed: parsed.rows.length,
+      inserted,
+      updated,
+      skipped,
+      unchanged,
+      mode,
+      warnings: parsed.warnings,
+      sheets: parsed.sheets,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Excel 解析失败' });
   } finally {
     safeUnlink(req.file?.path);
   }
-});
+}
+
+demandsRouter.post('/import', upload.single('file'), handleImportDemandsExcel);
+demandsRouter.post('/import-excel', upload.single('file'), handleImportDemandsExcel);
 
 demandsRouter.post('/parse-ai', upload.single('file'), async (req, res) => {
   try {

@@ -1,9 +1,14 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import { callLLMJson, ChatMessage, ChatMessagePart, getActiveProvider } from './llm.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
+
+const execFileAsync = promisify(execFile);
 
 export function getCurrentYear(now: Date = new Date()): number {
   return now.getFullYear();
@@ -170,9 +175,132 @@ function isCheckedCell(val: unknown): number {
   return ['☑', '✓', '√', '是', 'true', 'TRUE', 'x', 'X'].includes(s) ? 1 : 0;
 }
 
-export function parseDemandsExcel(filePath: string): ParsedDemandRow[] {
+export interface ExcelSheetParseMeta {
+  sheetName: string;
+  mode: 'dynamic' | 'fixed_fallback';
+  category: 'non_special' | 'special';
+  headerRowIndex: number | null;
+  mappedColumns: Record<string, number>;
+  parsedCount: number;
+}
+
+export interface ParsedDemandsExcelResult {
+  rows: ParsedDemandRow[];
+  warnings: string[];
+  sheets: ExcelSheetParseMeta[];
+}
+
+type DemandHeaderField =
+  | 'group_name'
+  | 'company_name'
+  | 'start_time'
+  | 'priority'
+  | 'directions'
+  | 'requirements'
+  | 'location'
+  | 'contact_person'
+  | 'notes'
+  | 'doc_ref'
+  | 'talent_cc'
+  | 'talent_bsh'
+  | 'talent_phd';
+
+function classifyHeaderCell(rawCell: unknown): DemandHeaderField | null {
+  const s = String(rawCell ?? '').replace(/\s+/g, '').trim();
+  if (!s || s.length > 24) return null;
+
+  if (/^cc$/i.test(s) || /^cc[人才专项]*$/i.test(s)) return 'talent_cc';
+  if (/^bsh$/i.test(s) || /博士后|博后/.test(s)) return 'talent_bsh';
+  if (/^应届博士$|^博士$|^phd$/i.test(s)) return 'talent_phd';
+
+  if (/对接人|联系人|负责人|客户对接|^hr$/i.test(s)) return 'contact_person';
+  if (/所属集团|客户集团|集团名称|^集团$/.test(s)) return 'group_name';
+  if (/公司|客户名称|用人单位|招聘单位|需求单位|单位名称|企业名称|^研究院$|^客户$/.test(s)) {
+    return 'company_name';
+  }
+  if (/启动时间|立项时间|提出时间|创建时间|^时间$|^日期$/.test(s)) return 'start_time';
+  if (/优先级|关注度|推进状态|紧迫度|跟进级别|^状态$/.test(s)) return 'priority';
+  if (/方向|岗位|职位|需求方向|招聘岗位|专业方向|技术方向|^领域$/.test(s)) return 'directions';
+  if (/要求|门槛|任职|条件|画像|资质|^jd$/i.test(s)) return 'requirements';
+  if (/地点|城市|地区|工作地|^base$/i.test(s)) return 'location';
+  if (/附件|原台账|文档参考/.test(s)) return 'doc_ref';
+  if (/备注|说明|注意|红线|保密/.test(s)) return 'notes';
+
+  return null;
+}
+
+function detectDynamicHeaders(rows: any[][]): {
+  headerRowIndex: number;
+  dataStartRow: number;
+  colMap: Partial<Record<DemandHeaderField, number>>;
+  extraNoteCols: number[];
+} | null {
+  const maxScan = Math.min(5, rows.length);
+  let best: {
+    headerRowIndex: number;
+    dataStartRow: number;
+    colMap: Partial<Record<DemandHeaderField, number>>;
+    extraNoteCols: number[];
+    score: number;
+  } | null = null;
+
+  for (let r = 0; r < maxScan; r++) {
+    const row = rows[r] || [];
+    const colMap: Partial<Record<DemandHeaderField, number>> = {};
+    const extraNoteCols: number[] = [];
+
+    for (let c = 0; c < row.length; c++) {
+      const field = classifyHeaderCell(row[c]);
+      if (!field) continue;
+      if (field === 'notes') {
+        if (colMap.notes === undefined) colMap.notes = c;
+        else extraNoteCols.push(c);
+      } else if (colMap[field] === undefined) {
+        colMap[field] = c;
+      }
+    }
+
+    let dataStartRow = r + 1;
+    // Check if next row is a sub-header row (e.g., CC / BSH / 应届博士 under merged 需求人才类型)
+    if (r + 1 < rows.length) {
+      const nextRow = rows[r + 1] || [];
+      let subMatches = 0;
+      const subMap: Partial<Record<DemandHeaderField, number>> = {};
+      for (let c = 0; c < nextRow.length; c++) {
+        const subField = classifyHeaderCell(nextRow[c]);
+        if (subField && ['talent_cc', 'talent_bsh', 'talent_phd'].includes(subField)) {
+          subMap[subField] = c;
+          subMatches++;
+        }
+      }
+      if (subMatches >= 2) {
+        Object.assign(colMap, subMap);
+        dataStartRow = r + 2;
+      }
+    }
+
+    const mappedCount = Object.keys(colMap).length;
+    if (colMap.company_name !== undefined && mappedCount >= 3) {
+      if (!best || mappedCount > best.score) {
+        best = { headerRowIndex: r, dataStartRow, colMap, extraNoteCols, score: mappedCount };
+      }
+    }
+  }
+
+  if (!best) return null;
+  return {
+    headerRowIndex: best.headerRowIndex,
+    dataStartRow: best.dataStartRow,
+    colMap: best.colMap,
+    extraNoteCols: best.extraNoteCols,
+  };
+}
+
+export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelResult {
   const workbook = XLSX.readFile(filePath, { cellDates: false });
   const results: ParsedDemandRow[] = [];
+  const warnings: string[] = [];
+  const sheets: ExcelSheetParseMeta[] = [];
 
   for (const sheetName of workbook.SheetNames) {
     if (sheetName.startsWith('WpsReserved')) continue;
@@ -197,14 +325,97 @@ export function parseDemandsExcel(filePath: string): ParsedDemandRow[] {
     }
 
     const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
-    if (rows.length < 2) continue;
+    if (rows.length < 2) {
+      warnings.push(`工作表「${sheetName}」有效行数不足，已跳过`);
+      continue;
+    }
 
-    const isSpecial =
+    const dynamic = detectDynamicHeaders(rows);
+    const isSpecialByNameOrCells =
       sheetName.includes('专项') && !sheetName.includes('非专项')
         ? true
         : String(rows[1]?.join('') || '').includes('BSH') || String(rows[0]?.join('') || '').includes('需求人才类型');
 
-    if (isSpecial) {
+    if (dynamic) {
+      const { colMap, dataStartRow, headerRowIndex, extraNoteCols } = dynamic;
+      const isSpecial =
+        isSpecialByNameOrCells ||
+        colMap.talent_cc !== undefined ||
+        colMap.talent_bsh !== undefined ||
+        colMap.talent_phd !== undefined;
+      const category: 'special' | 'non_special' = isSpecial ? 'special' : 'non_special';
+      let sheetParsed = 0;
+
+      const cellStr = (r: any[], col?: number): string =>
+        col !== undefined ? String(r[col] ?? '').trim() : '';
+
+      for (let i = dataStartRow; i < rows.length; i++) {
+        const r = rows[i] || [];
+        const company = cellStr(r, colMap.company_name);
+        if (!company) continue;
+        // Skip accidental repeated header row inside sheet
+        if (classifyHeaderCell(company) === 'company_name' && classifyHeaderCell(cellStr(r, colMap.directions)) === 'directions') {
+          continue;
+        }
+
+        const groupName = cellStr(r, colMap.group_name);
+        const startTime = cellStr(r, colMap.start_time);
+        const priority = normalizePriority(cellStr(r, colMap.priority));
+        const directions = cellStr(r, colMap.directions);
+        const requirements = cellStr(r, colMap.requirements);
+        const location = cellStr(r, colMap.location);
+        const contact = cellStr(r, colMap.contact_person);
+        const docRef = cellStr(r, colMap.doc_ref);
+        const primaryNote = cellStr(r, colMap.notes);
+        const extraNotes = extraNoteCols.map((c) => cellStr(r, c));
+
+        const noteParts = [
+          primaryNote && !primaryNote.startsWith('#NAME') ? primaryNote : '',
+          ...extraNotes.filter((v) => v && !v.startsWith('#NAME')),
+          docRef ? `原台账附件参考：${docRef}` : '',
+        ].filter(Boolean);
+        const notes = noteParts.join('\n');
+
+        const rules = extractHardRulesFromText(requirements, notes);
+        results.push({
+          category,
+          start_time: startTime,
+          group_name: groupName === '/' ? '' : groupName,
+          company_name: company,
+          priority,
+          directions,
+          requirements,
+          location,
+          contact_person: contact,
+          notes,
+          talent_cc: colMap.talent_cc !== undefined ? isCheckedCell(r[colMap.talent_cc]) : 0,
+          talent_bsh: colMap.talent_bsh !== undefined ? isCheckedCell(r[colMap.talent_bsh]) : 0,
+          talent_phd: colMap.talent_phd !== undefined ? isCheckedCell(r[colMap.talent_phd]) : 0,
+          ...rules,
+        });
+        sheetParsed++;
+      }
+
+      const mappedColumns: Record<string, number> = {};
+      for (const [k, v] of Object.entries(colMap)) {
+        if (v !== undefined) mappedColumns[k] = v;
+      }
+      sheets.push({
+        sheetName,
+        mode: 'dynamic',
+        category,
+        headerRowIndex,
+        mappedColumns,
+        parsedCount: sheetParsed,
+      });
+      continue;
+    }
+
+    // Legacy fixed-column fallback when header keywords are not recognized
+    warnings.push(`工作表「${sheetName}」未识别到标准表头列名，已回退使用默认固定列顺序解析`);
+    let sheetParsed = 0;
+
+    if (isSpecialByNameOrCells) {
       // Special sheet: row 0 & 1 are headers, data starts at row 2
       for (let i = 2; i < rows.length; i++) {
         const r = rows[i];
@@ -241,6 +452,7 @@ export function parseDemandsExcel(filePath: string): ParsedDemandRow[] {
           talent_phd: phd,
           ...rules,
         });
+        sheetParsed++;
       }
     } else {
       // Non-special sheet: row 0 is header, data starts at row 1
@@ -280,17 +492,98 @@ export function parseDemandsExcel(filePath: string): ParsedDemandRow[] {
           talent_phd: 0,
           ...rules,
         });
+        sheetParsed++;
       }
     }
+
+    sheets.push({
+      sheetName,
+      mode: 'fixed_fallback',
+      category: isSpecialByNameOrCells ? 'special' : 'non_special',
+      headerRowIndex: null,
+      mappedColumns: {},
+      parsedCount: sheetParsed,
+    });
   }
 
-  return results;
+  return { rows: results, warnings, sheets };
+}
+
+export function parseDemandsExcel(filePath: string): ParsedDemandRow[] {
+  return parseDemandsExcelWithMeta(filePath).rows;
+}
+
+export async function renderPdfFirstPageToPngDataUrl(filePath: string): Promise<string | null> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuimao-pdf-ocr-'));
+  try {
+    const readGeneratedPng = (): string | null => {
+      const files = fs.readdirSync(tmpDir).filter((f) => f.toLowerCase().endsWith('.png'));
+      for (const f of files) {
+        const full = path.join(tmpDir, f);
+        try {
+          const stat = fs.statSync(full);
+          if (stat.isFile() && stat.size > 0) {
+            const buf = fs.readFileSync(full);
+            return `data:image/png;base64,${buf.toString('base64')}`;
+          }
+        } catch {}
+      }
+      return null;
+    };
+
+    // Strategy 1: macOS native QuickLook thumbnail renderer (zero third-party dependency)
+    if (process.platform === 'darwin') {
+      try {
+        await execFileAsync('qlmanage', ['-t', '-s', '1600', '-o', tmpDir, filePath], {
+          timeout: 15_000,
+          maxBuffer: 5 * 1024 * 1024,
+        });
+        const png = readGeneratedPng();
+        if (png) return png;
+      } catch {
+        // try next renderer
+      }
+    }
+
+    // Strategy 2: poppler pdftoppm if installed
+    try {
+      const outPrefix = path.join(tmpDir, 'page');
+      await execFileAsync('pdftoppm', ['-png', '-f', '1', '-l', '1', '-r', '150', filePath, outPrefix], {
+        timeout: 15_000,
+        maxBuffer: 5 * 1024 * 1024,
+      });
+      const png = readGeneratedPng();
+      if (png) return png;
+    } catch {
+      // try next renderer
+    }
+
+    // Strategy 3: macOS sips PDF -> PNG fallback
+    if (process.platform === 'darwin') {
+      try {
+        const outPng = path.join(tmpDir, 'sips-page.png');
+        await execFileAsync('sips', ['-s', 'format', 'png', filePath, '--out', outPng], {
+          timeout: 15_000,
+          maxBuffer: 5 * 1024 * 1024,
+        });
+        const png = readGeneratedPng();
+        if (png) return png;
+      } catch {
+        // ignore
+      }
+    }
+
+    return null;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 export async function extractTextFromFile(filePath: string, mimeType = ''): Promise<{
   text: string;
   isImage: boolean;
   imageDataUrl?: string;
+  ocrFallback?: boolean;
 }> {
   const ext = path.extname(filePath).toLowerCase();
   const isImage =
@@ -310,6 +603,7 @@ export async function extractTextFromFile(filePath: string, mimeType = ''): Prom
       text: '',
       isImage: true,
       imageDataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+      ocrFallback: false,
     };
   }
 
@@ -319,12 +613,45 @@ export async function extractTextFromFile(filePath: string, mimeType = ''): Prom
     const pdfParse = pdfParseModule.default || pdfParseModule;
     const dataBuffer = fs.readFileSync(filePath);
     const pdfData = await pdfParse(dataBuffer);
-    return { text: (pdfData.text || '').trim(), isImage: false };
+    const extractedText = (pdfData.text || '').trim();
+    const nonWhitespaceLen = extractedText.replace(/\s+/g, '').length;
+
+    // Scanned/image-only PDF fallback: render first page to PNG for multimodal vision model
+    if (nonWhitespaceLen < 80) {
+      const pngDataUrl = await renderPdfFirstPageToPngDataUrl(filePath);
+      if (pngDataUrl) {
+        return {
+          text: extractedText,
+          isImage: true,
+          imageDataUrl: pngDataUrl,
+          ocrFallback: true,
+        };
+      }
+    }
+
+    return { text: extractedText, isImage: false, ocrFallback: false };
+  }
+
+  if (ext === '.doc' || mimeType === 'application/msword') {
+    if (process.platform !== 'darwin') {
+      throw new Error('当前系统不支持直接解析旧版 .doc 二进制 Word 文件，请先另存为 .docx 或 PDF 后重新上传');
+    }
+    try {
+      const { stdout } = await execFileAsync('/usr/bin/textutil', ['-convert', 'txt', '-stdout', filePath], {
+        timeout: 30_000,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+      return { text: String(stdout || '').trim(), isImage: false, ocrFallback: false };
+    } catch (err: any) {
+      throw new Error(
+        `旧版 .doc 文件转换失败，请检查文件是否损坏或在 Word/WPS 中另存为 .docx 后重试（${err?.message || 'textutil 执行失败'}）`
+      );
+    }
   }
 
   if (ext === '.docx') {
     const res = await mammoth.extractRawText({ path: filePath });
-    return { text: (res.value || '').trim(), isImage: false };
+    return { text: (res.value || '').trim(), isImage: false, ocrFallback: false };
   }
 
   if (ext === '.xlsx' || ext === '.xls' || ext === '.csv') {
@@ -335,12 +662,12 @@ export async function extractTextFromFile(filePath: string, mimeType = ''): Prom
       const csv = XLSX.utils.sheet_to_csv(wb.Sheets[name]);
       if (csv.trim()) chunks.push(`【Sheet: ${name}】\n${csv}`);
     }
-    return { text: chunks.join('\n\n').trim(), isImage: false };
+    return { text: chunks.join('\n\n').trim(), isImage: false, ocrFallback: false };
   }
 
-  // Plain text / markdown / doc fallback
+  // Plain text / markdown fallback
   const text = fs.readFileSync(filePath, 'utf-8');
-  return { text: text.trim(), isImage: false };
+  return { text: text.trim(), isImage: false, ocrFallback: false };
 }
 
 export interface ParsedCandidateResult {
