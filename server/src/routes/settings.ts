@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db, getSetting, setSetting } from '../db/database.js';
 import { callSpecificProvider, ModelProvider } from '../services/llm.js';
 import { sendMacNotification } from '../services/notifier.js';
+import { createDatabaseBackup, getBackupStatus } from '../services/backup.js';
 
 export const settingsRouter = Router();
 
@@ -32,7 +33,10 @@ settingsRouter.get('/', (_req, res) => {
       reminder_enabled: getSetting('reminder_enabled', 'true') === 'true',
       reminder_times: reminderTimes,
       stale_demand_days: Number(getSetting('stale_demand_days', '5')) || 5,
+      backup_dir: getSetting('backup_dir', ''),
+      backup_keep_days: Number(getSetting('backup_keep_days', '14')) || 14,
     },
+    backup: getBackupStatus(),
   });
 });
 
@@ -125,12 +129,35 @@ settingsRouter.post('/providers/:id/test', async (req, res) => {
 });
 
 settingsRouter.put('/app', (req, res) => {
-  const { daily_outreach_target, reminder_enabled, reminder_times, stale_demand_days } = req.body;
+  const {
+    daily_outreach_target,
+    reminder_enabled,
+    reminder_times,
+    stale_demand_days,
+    backup_dir,
+    backup_keep_days,
+  } = req.body;
   if (daily_outreach_target !== undefined) setSetting('daily_outreach_target', String(daily_outreach_target));
   if (reminder_enabled !== undefined) setSetting('reminder_enabled', String(Boolean(reminder_enabled)));
   if (Array.isArray(reminder_times)) setSetting('reminder_times', JSON.stringify(reminder_times));
   if (stale_demand_days !== undefined) setSetting('stale_demand_days', String(stale_demand_days));
-  res.json({ ok: true });
+  if (backup_dir !== undefined) setSetting('backup_dir', String(backup_dir).trim());
+  if (backup_keep_days !== undefined) setSetting('backup_keep_days', String(Math.max(1, Number(backup_keep_days) || 14)));
+  res.json({ ok: true, backup: getBackupStatus() });
+});
+
+settingsRouter.post('/backup', (req, res) => {
+  try {
+    const customDir = typeof req.body?.backup_dir === 'string' ? req.body.backup_dir : undefined;
+    const result = createDatabaseBackup({ backupDir: customDir, force: true });
+    res.json({
+      ok: true,
+      ...result,
+      status: getBackupStatus(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message || '数据库备份失败' });
+  }
 });
 
 settingsRouter.post('/test-notification', async (_req, res) => {

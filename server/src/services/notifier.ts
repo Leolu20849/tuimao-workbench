@@ -57,7 +57,7 @@ export function startReminderScheduler(): void {
     const gapCountRow = db
       .prepare(`
         SELECT COUNT(*) as c FROM demands d
-        WHERE d.priority = '重点关注'
+        WHERE d.deleted_at IS NULL AND d.priority = '重点关注'
         AND NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.demand_id = d.id)
       `)
       .get() as { c: number };

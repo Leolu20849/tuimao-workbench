@@ -35,11 +35,11 @@ dashboardRouter.get('/', (_req, res) => {
     .prepare(`
       SELECT
         d.*,
-        (SELECT COUNT(*) FROM recommendations r WHERE r.demand_id = d.id) as rec_count,
-        (SELECT COUNT(*) FROM recommendations r WHERE r.demand_id = d.id AND r.stage = '面试中') as interview_count,
-        (SELECT COUNT(*) FROM recommendations r WHERE r.demand_id = d.id AND r.stage = '已入职') as onboard_count
+        (SELECT COUNT(*) FROM recommendations r JOIN candidates c ON c.id = r.candidate_id WHERE r.demand_id = d.id AND c.deleted_at IS NULL) as rec_count,
+        (SELECT COUNT(*) FROM recommendations r JOIN candidates c ON c.id = r.candidate_id WHERE r.demand_id = d.id AND c.deleted_at IS NULL AND r.stage = '面试中') as interview_count,
+        (SELECT COUNT(*) FROM recommendations r JOIN candidates c ON c.id = r.candidate_id WHERE r.demand_id = d.id AND c.deleted_at IS NULL AND r.stage = '已入职') as onboard_count
       FROM demands d
-      WHERE d.priority = '重点关注'
+      WHERE d.deleted_at IS NULL AND d.priority = '重点关注'
       ORDER BY rec_count ASC, d.updated_at ASC
       LIMIT 12
     `)
@@ -49,18 +49,22 @@ dashboardRouter.get('/', (_req, res) => {
   const totalOutreachRow = db
     .prepare('SELECT COALESCE(SUM(boss_count + liepin_count + linkedin_count), 0) as total FROM daily_checkins')
     .get() as { total: number };
-  const totalCandidatesRow = db.prepare('SELECT COUNT(*) as c FROM candidates').get() as { c: number };
+  const totalCandidatesRow = db
+    .prepare('SELECT COUNT(*) as c FROM candidates WHERE deleted_at IS NULL')
+    .get() as { c: number };
   const totalDemandsRow = db
-    .prepare(`SELECT COUNT(*) as c FROM demands WHERE priority != '已停止'`)
+    .prepare(`SELECT COUNT(*) as c FROM demands WHERE deleted_at IS NULL AND priority != '已停止'`)
     .get() as { c: number };
   const recStats = db
     .prepare(`
       SELECT
         COUNT(*) as total_rec,
-        SUM(CASE WHEN stage IN ('面试中','谈薪中','Offer','已入职') THEN 1 ELSE 0 END) as total_interview,
-        SUM(CASE WHEN stage IN ('谈薪中','Offer','已入职') THEN 1 ELSE 0 END) as total_offer_talk,
-        SUM(CASE WHEN stage = '已入职' THEN 1 ELSE 0 END) as total_onboard
-      FROM recommendations
+        SUM(CASE WHEN r.stage IN ('面试中','谈薪中','Offer','已入职') THEN 1 ELSE 0 END) as total_interview,
+        SUM(CASE WHEN r.stage IN ('谈薪中','Offer','已入职') THEN 1 ELSE 0 END) as total_offer_talk,
+        SUM(CASE WHEN r.stage = '已入职' THEN 1 ELSE 0 END) as total_onboard
+      FROM recommendations r
+      JOIN candidates c ON c.id = r.candidate_id AND c.deleted_at IS NULL
+      JOIN demands d ON d.id = r.demand_id AND d.deleted_at IS NULL
     `)
     .get() as any;
 
@@ -73,6 +77,7 @@ dashboardRouter.get('/', (_req, res) => {
         SUM(CASE WHEN status IN ('谈薪中','Offer') THEN 1 ELSE 0 END) as s_talk,
         SUM(CASE WHEN status = '已入职' THEN 1 ELSE 0 END) as s_onboard
       FROM candidates
+      WHERE deleted_at IS NULL
     `)
     .get() as any;
 
@@ -94,6 +99,7 @@ dashboardRouter.get('/', (_req, res) => {
       SELECT a.*, c.name as candidate_name
       FROM candidate_activities a
       JOIN candidates c ON c.id = a.candidate_id
+      WHERE c.deleted_at IS NULL
       ORDER BY a.created_at DESC
       LIMIT 10
     `)
