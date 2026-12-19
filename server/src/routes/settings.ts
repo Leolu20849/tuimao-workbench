@@ -158,6 +158,7 @@ settingsRouter.post('/providers/:id/test', async (req, res) => {
       messages: [{ role: 'user', content: '请只回复两个字：连通' }],
       maxTokens: 32,
       temperature: 0,
+      scene: 'provider_test',
     });
 
     res.json({
@@ -283,6 +284,98 @@ settingsRouter.post('/backup', (req, res) => {
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message || '数据库备份失败' });
   }
+});
+
+settingsRouter.get('/llm-usage', (req, res) => {
+  const rawDays = Number(req.query.days ?? 30);
+  const days = Number.isFinite(rawDays) ? Math.min(365, Math.max(1, Math.trunc(rawDays))) : 30;
+  const modifier = `-${days} days`;
+
+  const summaryRow = db
+    .prepare(`
+      SELECT
+        COUNT(*) as total_calls,
+        SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_calls,
+        SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END) as error_calls,
+        COALESCE(SUM(prompt_tokens), 0) as total_prompt_tokens,
+        COALESCE(SUM(completion_tokens), 0) as total_completion_tokens,
+        COALESCE(SUM(total_tokens), 0) as total_tokens,
+        COALESCE(AVG(duration_ms), 0) as avg_duration_ms
+      FROM llm_usage_logs
+      WHERE created_at >= datetime('now', 'localtime', ?)
+    `)
+    .get(modifier) as any;
+
+  const totalCalls = Number(summaryRow?.total_calls || 0);
+  const successCalls = Number(summaryRow?.success_calls || 0);
+  const errorCalls = Number(summaryRow?.error_calls || 0);
+  const successRate = totalCalls > 0 ? Math.round((successCalls / totalCalls) * 1000) / 10 : 100;
+
+  const byModel = db
+    .prepare(`
+      SELECT
+        provider_name,
+        model,
+        COUNT(*) as calls,
+        SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_calls,
+        COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
+        COALESCE(SUM(completion_tokens), 0) as completion_tokens,
+        COALESCE(SUM(total_tokens), 0) as total_tokens,
+        ROUND(COALESCE(AVG(duration_ms), 0)) as avg_duration_ms
+      FROM llm_usage_logs
+      WHERE created_at >= datetime('now', 'localtime', ?)
+      GROUP BY provider_name, model
+      ORDER BY total_tokens DESC, calls DESC
+    `)
+    .all(modifier);
+
+  const byScene = db
+    .prepare(`
+      SELECT
+        scene,
+        COUNT(*) as calls,
+        SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_calls,
+        COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
+        COALESCE(SUM(completion_tokens), 0) as completion_tokens,
+        COALESCE(SUM(total_tokens), 0) as total_tokens,
+        ROUND(COALESCE(AVG(duration_ms), 0)) as avg_duration_ms
+      FROM llm_usage_logs
+      WHERE created_at >= datetime('now', 'localtime', ?)
+      GROUP BY scene
+      ORDER BY calls DESC, total_tokens DESC
+    `)
+    .all(modifier);
+
+  const daily = db
+    .prepare(`
+      SELECT
+        substr(created_at, 1, 10) as date,
+        COUNT(*) as calls,
+        SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_calls,
+        COALESCE(SUM(total_tokens), 0) as total_tokens
+      FROM llm_usage_logs
+      WHERE created_at >= datetime('now', 'localtime', ?)
+      GROUP BY substr(created_at, 1, 10)
+      ORDER BY date ASC
+    `)
+    .all(modifier);
+
+  res.json({
+    days,
+    summary: {
+      totalCalls,
+      successCalls,
+      errorCalls,
+      successRate,
+      totalPromptTokens: Number(summaryRow?.total_prompt_tokens || 0),
+      totalCompletionTokens: Number(summaryRow?.total_completion_tokens || 0),
+      totalTokens: Number(summaryRow?.total_tokens || 0),
+      avgDurationMs: Math.round(Number(summaryRow?.avg_duration_ms || 0)),
+    },
+    byModel,
+    byScene,
+    daily,
+  });
 });
 
 settingsRouter.post('/test-notification', async (_req, res) => {

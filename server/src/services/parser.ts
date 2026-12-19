@@ -774,6 +774,7 @@ JSON Schema：
     messages,
     mode: input.imageDataUrl ? 'vision' : 'text',
     temperature: 0.1,
+    scene: 'resume_parse',
   });
 
   const university = String(data.university || '').trim();
@@ -855,6 +856,7 @@ export async function parseDemandWithAI(input: {
     messages,
     mode: input.imageDataUrl ? 'vision' : 'text',
     temperature: 0.1,
+    scene: 'demand_parse',
   });
 
   const requirements = String(data.requirements || '').trim();
@@ -1267,6 +1269,7 @@ export async function parseWechatUpdateWithAI(input: {
     messages,
     mode: images.length > 0 ? 'vision' : 'text',
     temperature: 0.1,
+    scene: 'wechat',
   });
 
   const nextAction = String(data.next_action || '').trim();

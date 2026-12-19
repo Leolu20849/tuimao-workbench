@@ -534,6 +534,7 @@ export async function summarizeInterviewTranscript(
       ],
       mode: 'text',
       temperature: 0.15,
+      scene: 'interview_summary',
     });
 
     const fallback = extractInterviewSummaryLocally(clean, candidate?.name || '');

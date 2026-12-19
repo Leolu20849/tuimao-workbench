@@ -764,6 +764,7 @@ export async function parseNLQuery(rawQuery: string): Promise<ParsedNLQuery> {
       mode: 'text',
       temperature: 0.1,
       maxTokens: 512,
+      scene: 'nl_search',
     });
 
     const hf = data?.hardFilters || {};

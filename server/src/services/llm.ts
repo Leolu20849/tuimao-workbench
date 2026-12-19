@@ -25,6 +25,99 @@ export interface ChatMessage {
   content: string | ChatMessagePart[];
 }
 
+export interface LlmTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface LlmCallResult {
+  content: string;
+  providerName: string;
+  modelName: string;
+  latencyMs: number;
+  usage: LlmTokenUsage;
+}
+
+const DEFAULT_TIMEOUT_MS = 90_000;
+const DEFAULT_RETRY_DELAYS_MS = [500, 1500];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status < 600);
+}
+
+class NonRetryableLlmError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'NonRetryableLlmError';
+    this.status = status;
+  }
+}
+
+class RetryableLlmError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'RetryableLlmError';
+    this.status = status;
+  }
+}
+
+export function recordLlmUsageLog(entry: {
+  providerName: string;
+  model: string;
+  scene?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  durationMs?: number;
+  status: 'success' | 'error';
+  errorMessage?: string;
+}): void {
+  try {
+    const prompt = Math.max(0, Math.trunc(Number(entry.promptTokens) || 0));
+    const completion = Math.max(0, Math.trunc(Number(entry.completionTokens) || 0));
+    const total = Math.max(prompt + completion, Math.trunc(Number(entry.totalTokens) || 0));
+    const duration = Math.max(0, Math.trunc(Number(entry.durationMs) || 0));
+    db.prepare(`
+      INSERT INTO llm_usage_logs (
+        provider_name, model, scene, prompt_tokens, completion_tokens, total_tokens,
+        duration_ms, status, error_message
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(entry.providerName || ''),
+      String(entry.model || ''),
+      String(entry.scene || 'general'),
+      prompt,
+      completion,
+      total,
+      duration,
+      entry.status,
+      String(entry.errorMessage || '').slice(0, 500)
+    );
+  } catch {
+    // Never let usage logging break LLM responses
+  }
+}
+
+function normalizeUsage(raw: any): LlmTokenUsage {
+  if (!raw || typeof raw !== 'object') {
+    return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  }
+  const promptTokens = Math.max(0, Math.trunc(Number(raw.prompt_tokens ?? raw.input_tokens ?? 0) || 0));
+  const completionTokens = Math.max(0, Math.trunc(Number(raw.completion_tokens ?? raw.output_tokens ?? 0) || 0));
+  const totalTokens = Math.max(
+    promptTokens + completionTokens,
+    Math.trunc(Number(raw.total_tokens ?? 0) || 0)
+  );
+  return { promptTokens, completionTokens, totalTokens };
+}
+
 export function getActiveProvider(mode: 'text' | 'vision' = 'text', providerId?: string): ModelProvider | null {
   if (providerId) {
     const p = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(providerId) as ModelProvider | undefined;
@@ -89,7 +182,10 @@ export async function callLLM(options: {
   providerId?: string;
   temperature?: number;
   maxTokens?: number;
-}): Promise<{ content: string; providerName: string; modelName: string; latencyMs: number }> {
+  scene?: string;
+  timeoutMs?: number;
+  retryDelaysMs?: number[];
+}): Promise<LlmCallResult> {
   const provider = getActiveProvider(options.mode || 'text', options.providerId);
   if (!provider) {
     throw new Error('尚未配置可用的模型 API Key，请先前往「模型配置」填写 MiniMax 或其他厂商的 API Key。');
@@ -98,19 +194,15 @@ export async function callLLM(options: {
   return callSpecificProvider(provider, options);
 }
 
-export async function callSpecificProvider(
+async function executeNonStreamAttempt(
   provider: ModelProvider,
   options: {
     messages: ChatMessage[];
     temperature?: number;
     maxTokens?: number;
+    timeoutMs: number;
   }
-): Promise<{ content: string; providerName: string; modelName: string; latencyMs: number }> {
-  if (!provider.api_key || !provider.api_key.trim()) {
-    throw new Error(`模型「${provider.name}」尚未填写 API Key`);
-  }
-
-  const start = Date.now();
+): Promise<{ content: string; usage: LlmTokenUsage }> {
   const baseUrl = provider.base_url.replace(/\/+$/, '');
   let extraHeaders: Record<string, string> = {};
   try {
@@ -149,26 +241,41 @@ export async function callSpecificProvider(
         };
       });
 
-    const resp = await fetch(`${baseUrl}/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': provider.api_key.trim(),
-        'anthropic-version': '2023-06-01',
-        ...extraHeaders,
-      },
-      body: JSON.stringify({
-        model: provider.model_name,
-        max_tokens: options.maxTokens ?? 4096,
-        temperature: options.temperature ?? 0.2,
-        system: systemParts || undefined,
-        messages: userMessages,
-      }),
-    });
+    let resp: Response;
+    try {
+      resp = await fetch(`${baseUrl}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': provider.api_key.trim(),
+          'anthropic-version': '2023-06-01',
+          ...extraHeaders,
+        },
+        body: JSON.stringify({
+          model: provider.model_name,
+          max_tokens: options.maxTokens ?? 4096,
+          temperature: options.temperature ?? 0.2,
+          system: systemParts || undefined,
+          messages: userMessages,
+        }),
+        signal: AbortSignal.timeout(options.timeoutMs),
+      });
+    } catch (err: any) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new NonRetryableLlmError(
+          `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或切换更快的模型`
+        );
+      }
+      throw new RetryableLlmError(`${provider.name} 网络请求失败：${err?.message || String(err)}`);
+    }
 
     const data = (await resp.json().catch(() => ({}))) as any;
     if (!resp.ok) {
-      throw new Error(`${provider.name} 调用失败 (${resp.status}): ${data?.error?.message || JSON.stringify(data)}`);
+      const msg = `${provider.name} 调用失败 (${resp.status}): ${data?.error?.message || JSON.stringify(data).slice(0, 300)}`;
+      if (isRetryableStatus(resp.status)) {
+        throw new RetryableLlmError(msg, resp.status);
+      }
+      throw new NonRetryableLlmError(msg, resp.status);
     }
 
     const content = (data.content || [])
@@ -178,9 +285,7 @@ export async function callSpecificProvider(
 
     return {
       content: stripThinkTags(content),
-      providerName: provider.name,
-      modelName: provider.model_name,
-      latencyMs: Date.now() - start,
+      usage: normalizeUsage(data.usage),
     };
   }
 
@@ -207,39 +312,123 @@ export async function callSpecificProvider(
         temperature,
         max_tokens: options.maxTokens ?? 8192,
       }),
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(options.timeoutMs),
     });
   } catch (err: any) {
     if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-      throw new Error(`${provider.name} (${provider.model_name}) 响应超时（超过 90 秒），请检查网络或尝试切换更快的模型`);
+      throw new NonRetryableLlmError(
+        `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或尝试切换更快的模型`
+      );
     }
-    throw new Error(`${provider.name} 网络请求失败：${err?.message || String(err)}`);
+    throw new RetryableLlmError(`${provider.name} 网络请求失败：${err?.message || String(err)}`);
   }
 
   const data = (await resp.json().catch(() => ({}))) as any;
   if (!resp.ok) {
     const errMsg = data?.error?.message || data?.base_resp?.status_msg || JSON.stringify(data).slice(0, 300);
     console.error(`[LLM] ERROR (${resp.status}):`, errMsg);
-    throw new Error(`${provider.name} 调用失败 (${resp.status}): ${errMsg}`);
+    const fullMsg = `${provider.name} 调用失败 (${resp.status}): ${errMsg}`;
+    if (isRetryableStatus(resp.status)) {
+      throw new RetryableLlmError(fullMsg, resp.status);
+    }
+    throw new NonRetryableLlmError(fullMsg, resp.status);
   }
 
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== 'string') {
-    throw new Error(`${provider.name} 返回格式异常：未包含有效的回复内容`);
+    throw new NonRetryableLlmError(`${provider.name} 返回格式异常：未包含有效的回复内容`);
   }
 
   const cleaned = stripThinkTags(content);
-  console.log(`[LLM] <- ${provider.name} (${provider.model_name}) ${Date.now() - start}ms, len=${cleaned.length}`);
   if (!cleaned) {
-    throw new Error(`${provider.name} 思考过程耗尽了输出上限，未生成正文内容，请重试或调大 max_tokens`);
+    throw new NonRetryableLlmError(`${provider.name} 思考过程耗尽了输出上限，未生成正文内容，请重试或调大 max_tokens`);
   }
 
   return {
     content: cleaned,
-    providerName: provider.name,
-    modelName: provider.model_name,
-    latencyMs: Date.now() - start,
+    usage: normalizeUsage(data.usage),
   };
+}
+
+export async function callSpecificProvider(
+  provider: ModelProvider,
+  options: {
+    messages: ChatMessage[];
+    temperature?: number;
+    maxTokens?: number;
+    scene?: string;
+    timeoutMs?: number;
+    retryDelaysMs?: number[];
+  }
+): Promise<LlmCallResult> {
+  if (!provider.api_key || !provider.api_key.trim()) {
+    throw new Error(`模型「${provider.name}」尚未填写 API Key`);
+  }
+
+  const start = Date.now();
+  const timeoutMs = Math.max(1000, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const scene = options.scene || 'general';
+
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      const result = await executeNonStreamAttempt(provider, {
+        messages: options.messages,
+        temperature: options.temperature,
+        maxTokens: options.maxTokens,
+        timeoutMs,
+      });
+
+      const latencyMs = Date.now() - start;
+      console.log(
+        `[LLM] <- ${provider.name} (${provider.model_name}) ${latencyMs}ms, len=${result.content.length}, tokens=${result.usage.totalTokens}`
+      );
+
+      recordLlmUsageLog({
+        providerName: provider.name,
+        model: provider.model_name,
+        scene,
+        promptTokens: result.usage.promptTokens,
+        completionTokens: result.usage.completionTokens,
+        totalTokens: result.usage.totalTokens,
+        durationMs: latencyMs,
+        status: 'success',
+      });
+
+      return {
+        content: result.content,
+        providerName: provider.name,
+        modelName: provider.model_name,
+        latencyMs,
+        usage: result.usage,
+      };
+    } catch (err: any) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      const canRetry = err instanceof RetryableLlmError && attempt < retryDelays.length;
+      if (canRetry) {
+        const delayMs = retryDelays[attempt];
+        console.warn(
+          `[LLM] 瞬时错误，${delayMs}ms 后进行第 ${attempt + 1}/${retryDelays.length} 次重试：${lastError.message}`
+        );
+        await sleep(delayMs);
+        continue;
+      }
+      break;
+    }
+  }
+
+  const latencyMs = Date.now() - start;
+  recordLlmUsageLog({
+    providerName: provider.name,
+    model: provider.model_name,
+    scene,
+    durationMs: latencyMs,
+    status: 'error',
+    errorMessage: lastError?.message || 'Unknown LLM error',
+  });
+
+  throw lastError || new Error(`${provider.name} 调用失败`);
 }
 
 export async function callLLMStream(options: {
@@ -248,24 +437,34 @@ export async function callLLMStream(options: {
   providerId?: string;
   temperature?: number;
   maxTokens?: number;
+  scene?: string;
+  timeoutMs?: number;
   signal?: AbortSignal;
   onThinking?: () => void;
   onChunk: (chunk: string) => void;
-}): Promise<{ content: string; providerName: string; modelName: string; latencyMs: number }> {
+}): Promise<LlmCallResult> {
   const provider = getActiveProvider(options.mode || 'text', options.providerId);
   if (!provider) {
     throw new Error('尚未配置可用的模型 API Key，请先前往「模型配置」填写 MiniMax 或其他厂商的 API Key。');
   }
 
   const baseUrl = provider.base_url.replace(/\/+$/, '');
+  const scene = options.scene || 'general';
   // Fallback to non-streaming for Anthropic native protocol
   if (provider.vendor === 'claude' || baseUrl.includes('api.anthropic.com')) {
-    const res = await callSpecificProvider(provider, options);
+    const res = await callSpecificProvider(provider, {
+      messages: options.messages,
+      temperature: options.temperature,
+      maxTokens: options.maxTokens,
+      scene,
+      timeoutMs: options.timeoutMs,
+    });
     options.onChunk(res.content);
     return res;
   }
 
   const start = Date.now();
+  const timeoutMs = Math.max(1000, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
   const rawTemp = options.temperature ?? 0.2;
   const temperature = provider.vendor === 'minimax' && rawTemp <= 0 ? 0.01 : rawTemp;
@@ -277,7 +476,7 @@ export async function callLLMStream(options: {
 
   console.log(`[LLM Stream] -> ${provider.name} (${provider.model_name})`);
 
-  const timeoutSignal = AbortSignal.timeout(120_000);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const combinedSignal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 
   let resp: Response;
@@ -299,16 +498,37 @@ export async function callLLMStream(options: {
       signal: combinedSignal,
     });
   } catch (err: any) {
-    if (err?.name === 'TimeoutError') {
-      throw new Error(`${provider.name} (${provider.model_name}) 流式连接超时（120秒）`);
-    }
-    throw err;
+    const durationMs = Date.now() - start;
+    const finalErr =
+      err?.name === 'TimeoutError'
+        ? new Error(`${provider.name} (${provider.model_name}) 流式连接超时（${Math.round(timeoutMs / 1000)}秒）`)
+        : err instanceof Error
+          ? err
+          : new Error(String(err));
+    recordLlmUsageLog({
+      providerName: provider.name,
+      model: provider.model_name,
+      scene,
+      durationMs,
+      status: 'error',
+      errorMessage: finalErr.message,
+    });
+    throw finalErr;
   }
 
   if (!resp.ok || !resp.body) {
     const data = (await resp.json().catch(() => ({}))) as any;
     const errMsg = data?.error?.message || data?.base_resp?.status_msg || `HTTP ${resp.status}`;
-    throw new Error(`${provider.name} 调用失败 (${resp.status}): ${errMsg}`);
+    const finalErr = new Error(`${provider.name} 调用失败 (${resp.status}): ${errMsg}`);
+    recordLlmUsageLog({
+      providerName: provider.name,
+      model: provider.model_name,
+      scene,
+      durationMs: Date.now() - start,
+      status: 'error',
+      errorMessage: finalErr.message,
+    });
+    throw finalErr;
   }
 
   const reader = resp.body.getReader();
@@ -317,6 +537,7 @@ export async function callLLMStream(options: {
   let fullContent = '';
   let inThinkBlock = false;
   let pendingTagBuf = '';
+  let usage: LlmTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
   const emitFiltered = (text: string) => {
     let s = pendingTagBuf + text;
@@ -329,7 +550,6 @@ export async function callLLMStream(options: {
           inThinkBlock = false;
           s = s.slice(endIdx + 8);
         } else {
-          // Keep tail in case </think> splits across chunks
           if (s.length > 10) s = s.slice(-10);
           pendingTagBuf = s;
           options.onThinking?.();
@@ -347,7 +567,6 @@ export async function callLLMStream(options: {
           options.onThinking?.();
           s = s.slice(startIdx + 7);
         } else {
-          // Hold back trailing partial '<think' prefix if present
           const lastLt = s.lastIndexOf('<');
           if (lastLt !== -1 && '<think>'.startsWith(s.slice(lastLt))) {
             const safe = s.slice(0, lastLt);
@@ -366,47 +585,75 @@ export async function callLLMStream(options: {
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      const payload = trimmed.slice(5).trim();
-      if (payload === '[DONE]') continue;
-      try {
-        const json = JSON.parse(payload);
-        const delta = json?.choices?.[0]?.delta;
-        if (!delta) continue;
-        if (delta.reasoning_content) {
-          options.onThinking?.();
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === '[DONE]') continue;
+        try {
+          const json = JSON.parse(payload);
+          if (json?.usage) {
+            usage = normalizeUsage(json.usage);
+          }
+          const delta = json?.choices?.[0]?.delta;
+          if (!delta) continue;
+          if (delta.reasoning_content) {
+            options.onThinking?.();
+          }
+          if (typeof delta.content === 'string' && delta.content.length > 0) {
+            emitFiltered(delta.content);
+          }
+        } catch {
+          // Ignore partial SSE JSON lines
         }
-        if (typeof delta.content === 'string' && delta.content.length > 0) {
-          emitFiltered(delta.content);
-        }
-      } catch {
-        // Ignore partial SSE JSON lines
       }
     }
-  }
 
-  if (!inThinkBlock && pendingTagBuf) {
-    fullContent += pendingTagBuf;
-    options.onChunk(pendingTagBuf);
-  }
+    if (!inThinkBlock && pendingTagBuf) {
+      fullContent += pendingTagBuf;
+      options.onChunk(pendingTagBuf);
+    }
 
-  console.log(`[LLM Stream] <- ${provider.name} (${provider.model_name}) ${Date.now() - start}ms, len=${fullContent.length}`);
-  return {
-    content: fullContent.trim(),
-    providerName: provider.name,
-    modelName: provider.model_name,
-    latencyMs: Date.now() - start,
-  };
+    const latencyMs = Date.now() - start;
+    console.log(`[LLM Stream] <- ${provider.name} (${provider.model_name}) ${latencyMs}ms, len=${fullContent.length}`);
+    recordLlmUsageLog({
+      providerName: provider.name,
+      model: provider.model_name,
+      scene,
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      totalTokens: usage.totalTokens,
+      durationMs: latencyMs,
+      status: 'success',
+    });
+
+    return {
+      content: fullContent.trim(),
+      providerName: provider.name,
+      modelName: provider.model_name,
+      latencyMs,
+      usage,
+    };
+  } catch (err: any) {
+    recordLlmUsageLog({
+      providerName: provider.name,
+      model: provider.model_name,
+      scene,
+      durationMs: Date.now() - start,
+      status: 'error',
+      errorMessage: err?.message || String(err),
+    });
+    throw err;
+  }
 }
 
 export async function callLLMJson<T>(options: {
@@ -415,7 +662,10 @@ export async function callLLMJson<T>(options: {
   providerId?: string;
   temperature?: number;
   maxTokens?: number;
-}): Promise<{ data: T; providerName: string; modelName: string; latencyMs: number }> {
+  scene?: string;
+  timeoutMs?: number;
+  retryDelaysMs?: number[];
+}): Promise<{ data: T; providerName: string; modelName: string; latencyMs: number; usage: LlmTokenUsage }> {
   const res = await callLLM(options);
   const parsed = extractJsonFromText<T>(res.content);
   return {
@@ -423,5 +673,6 @@ export async function callLLMJson<T>(options: {
     providerName: res.providerName,
     modelName: res.modelName,
     latencyMs: res.latencyMs,
+    usage: res.usage,
   };
 }

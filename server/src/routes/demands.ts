@@ -734,7 +734,12 @@ demandsRouter.post('/:id/attachments', upload.single('file'), async (req, res) =
               }
             : { role: 'user', content: `${prompt}\n\n${extracted.text.slice(0, 18000)}` },
         ];
-        const llmRes = await callLLM({ messages, mode: extracted.isImage ? 'vision' : 'text', temperature: 0.1 });
+        const llmRes = await callLLM({
+          messages,
+          mode: extracted.isImage ? 'vision' : 'text',
+          temperature: 0.1,
+          scene: 'demand_attachment',
+        });
         aiSummary = llmRes.content;
       } catch {
         aiSummary = extracted.text.slice(0, 500);

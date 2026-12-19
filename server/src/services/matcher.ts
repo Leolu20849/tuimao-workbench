@@ -550,6 +550,7 @@ ${demandLines}`;
     ],
     mode: 'text',
     temperature: 0.2,
+    scene: 'matching',
   });
 
   const poolMap = new Map(scanPool.map((s) => [s.demand.id, s]));
@@ -705,6 +706,7 @@ ${candLines}`;
     ],
     mode: 'text',
     temperature: 0.2,
+    scene: 'matching',
   });
 
   const poolMap = new Map(scanPool.map((s) => [s.candidate.id, s]));
@@ -813,6 +815,7 @@ export async function generateOutreachMessage(candidateId: number, demandId?: nu
       { role: 'user', content: prompt },
     ],
     temperature: 0.5,
+    scene: 'outreach',
   });
 
   return { content: res.content, confidentialMasked };
@@ -836,6 +839,7 @@ export async function streamOutreachMessage(
       { role: 'user', content: prompt },
     ],
     temperature: 0.5,
+    scene: 'outreach',
     signal: callbacks.signal,
     onThinking: callbacks.onThinking,
     onChunk: callbacks.onChunk,
@@ -904,6 +908,7 @@ export async function generateRecommendationReport(candidateId: number, demandId
       { role: 'user', content: prompt },
     ],
     temperature: 0.2,
+    scene: 'report',
   });
 
   return { content: res.content, noAiCommentWarning };
@@ -927,6 +932,7 @@ export async function streamRecommendationReport(
       { role: 'user', content: prompt },
     ],
     temperature: 0.2,
+    scene: 'report',
     signal: callbacks.signal,
     onThinking: callbacks.onThinking,
     onChunk: callbacks.onChunk,
