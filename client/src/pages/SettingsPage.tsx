@@ -13,9 +13,14 @@ import {
   Cpu,
   HardDrive,
   RefreshCw,
+  Database,
+  Puzzle,
+  Copy,
+  Check,
+  KeyRound,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { BackupStatus, ModelProvider } from '../types';
+import type { BackupStatus, ExtensionTokenInfo, ModelProvider, RebuildSearchIndexResult } from '../types';
 import { Modal } from '../components/ui';
 
 const VENDOR_MODEL_HINTS: Record<string, string[]> = {
@@ -44,9 +49,28 @@ export function SettingsPage({
     reminder_enabled: true,
     reminder_times: ['09:30', '14:30', '17:30'],
     stale_demand_days: 5,
+    client_nudge_days: 3,
     backup_dir: '',
     backup_keep_days: 14,
+    embedding_base_url: '',
+    embedding_model: 'bge-m3',
+    has_embedding_api_key: false,
+    embedding_api_key_masked: '',
+    embedding_vector_count: 0,
   });
+  const [embeddingApiKeyInput, setEmbeddingApiKeyInput] = useState('');
+  const [showEmbeddingKey, setShowEmbeddingKey] = useState(false);
+  const [testingEmbedding, setTestingEmbedding] = useState(false);
+  const [embeddingTestRes, setEmbeddingTestRes] = useState<{ ok: boolean; text: string } | null>(null);
+  const [rebuildingIndex, setRebuildingIndex] = useState(false);
+  const [rebuildRes, setRebuildRes] = useState<RebuildSearchIndexResult | null>(null);
+
+  // Chrome Extension pairing state
+  const [extTokenInfo, setExtTokenInfo] = useState<ExtensionTokenInfo | null>(null);
+  const [showExtToken, setShowExtToken] = useState(false);
+  const [regeneratingToken, setRegeneratingToken] = useState(false);
+  const [copiedField, setCopiedField] = useState('');
+
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [backingUp, setBackingUp] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -67,10 +91,11 @@ export function SettingsPage({
 
   const load = async () => {
     try {
-      const res = await api.getSettings();
+      const [res, tokenRes] = await Promise.all([api.getSettings(), api.getExtensionToken()]);
       setProviders(res.providers);
       setAppSettings(res.app);
       setBackupStatus(res.backup);
+      setExtTokenInfo(tokenRes);
       const nextDrafts: Record<string, { api_key: string; base_url: string; model_name: string }> = {};
       for (const p of res.providers) {
         nextDrafts[p.id] = { api_key: '', base_url: p.base_url, model_name: p.model_name };
@@ -147,11 +172,90 @@ export function SettingsPage({
 
   const handleSaveAppSettings = async () => {
     try {
-      const res = await api.updateAppSettings(appSettings);
+      const res = await api.updateAppSettings({
+        daily_outreach_target: appSettings.daily_outreach_target,
+        reminder_enabled: appSettings.reminder_enabled,
+        reminder_times: appSettings.reminder_times,
+        stale_demand_days: appSettings.stale_demand_days,
+        client_nudge_days: appSettings.client_nudge_days,
+        backup_dir: appSettings.backup_dir,
+        backup_keep_days: appSettings.backup_keep_days,
+        embedding_base_url: appSettings.embedding_base_url,
+        embedding_model: appSettings.embedding_model,
+        embedding_api_key: embeddingApiKeyInput.trim() || undefined,
+      });
       if (res.backup) setBackupStatus(res.backup);
-      toast('success', '提醒、打卡与备份设置已保存');
+      setEmbeddingApiKeyInput('');
+      toast('success', '系统、提醒、检索与备份设置已保存');
+      await load();
     } catch (e: any) {
       toast('error', e.message);
+    }
+  };
+
+  const handleTestEmbedding = async () => {
+    setTestingEmbedding(true);
+    setEmbeddingTestRes({ ok: true, text: '正在测试 Embedding 向量接口连通性...' });
+    try {
+      const res = await api.testEmbedding({
+        embedding_base_url: appSettings.embedding_base_url,
+        embedding_model: appSettings.embedding_model,
+        embedding_api_key: embeddingApiKeyInput.trim() || undefined,
+      });
+      setEmbeddingTestRes({
+        ok: true,
+        text: `连通成功 · 模型 ${res.model} · 维度 ${res.dims}d · 耗时 ${res.latencyMs}ms`,
+      });
+      toast('success', `Embedding 测试通过 (${res.dims}维 · ${res.latencyMs}ms)`);
+    } catch (e: any) {
+      setEmbeddingTestRes({ ok: false, text: e.message || 'Embedding 测试失败' });
+      toast('error', 'Embedding 连通性测试失败');
+    } finally {
+      setTestingEmbedding(false);
+    }
+  };
+
+  const handleRebuildIndex = async () => {
+    setRebuildingIndex(true);
+    try {
+      await api.updateAppSettings({
+        embedding_base_url: appSettings.embedding_base_url,
+        embedding_model: appSettings.embedding_model,
+        embedding_api_key: embeddingApiKeyInput.trim() || undefined,
+      });
+      const res = await api.rebuildSearchIndex();
+      setRebuildRes(res);
+      toast(
+        'success',
+        `索引重建完成：FTS5 候选人 ${res.ftsCandidates} / 需求 ${res.ftsDemands}（${res.durationMs}ms）`
+      );
+      await load();
+    } catch (e: any) {
+      toast('error', e.message || '索引重建失败');
+    } finally {
+      setRebuildingIndex(false);
+    }
+  };
+
+  const handleCopy = (val: string, field: string, label: string) => {
+    if (!val) return;
+    navigator.clipboard.writeText(val);
+    setCopiedField(field);
+    setTimeout(() => setCopiedField((prev) => (prev === field ? '' : prev)), 1600);
+    toast('success', `已复制${label}`);
+  };
+
+  const handleRegenerateToken = async () => {
+    if (!window.confirm('重新生成后，旧的 Chrome 插件配对 Token 将立即失效，确定重新生成吗？')) return;
+    setRegeneratingToken(true);
+    try {
+      const next = await api.regenerateExtensionToken();
+      setExtTokenInfo(next);
+      toast('success', '已重新生成 Chrome 插件配对 Token');
+    } catch (e: any) {
+      toast('error', e.message);
+    } finally {
+      setRegeneratingToken(false);
     }
   };
 
@@ -504,6 +608,43 @@ export function SettingsPage({
               </button>
             </div>
           </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">重点需求停滞告警阈值（天）</label>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              value={appSettings.stale_demand_days}
+              onChange={(e) =>
+                setAppSettings((prev) => ({
+                  ...prev,
+                  stale_demand_days: Math.max(1, Number(e.target.value) || 5),
+                }))
+              }
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 tabular-nums"
+            />
+            <p className="text-[10px] text-slate-400 mt-1">重点关注岗位超期无新推荐时自动生成停滞告警待办</p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">已推荐催客户反馈阈值（天）</label>
+            <input
+              type="number"
+              min={1}
+              max={30}
+              value={appSettings.client_nudge_days}
+              onChange={(e) =>
+                setAppSettings((prev) => ({
+                  ...prev,
+                  client_nudge_days: Math.max(1, Number(e.target.value) || 3),
+                }))
+              }
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 tabular-nums"
+            />
+            <p className="text-[10px] text-slate-400 mt-1">推荐记录停留在「已推荐」超期自动生成催反馈待办</p>
+          </div>
+
+          <div className="hidden md:block" />
         </div>
 
         <div className="mt-4 pt-4 border-t border-slate-100 flex justify-end">
@@ -513,6 +654,273 @@ export function SettingsPage({
           >
             保存系统设置
           </button>
+        </div>
+      </div>
+
+      {/* Semantic Embedding & Hybrid Search Engine Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+              <Database className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">语义向量 Embedding 与混合检索引擎</h2>
+              <p className="text-[11px] text-slate-500">
+                支持本地 Mac Mini Ollama（如 <code className="text-slate-700">bge-m3</code>）或 OpenAI 兼容接口；未配置时自动降级为 SQLite FTS5 中文 2-gram 混合检索
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={testingEmbedding}
+              onClick={handleTestEmbedding}
+              className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5"
+            >
+              {testingEmbedding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              测试连通
+            </button>
+            <button
+              type="button"
+              disabled={rebuildingIndex}
+              onClick={handleRebuildIndex}
+              className="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-1.5"
+            >
+              {rebuildingIndex ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              {rebuildingIndex ? '正在重建...' : '重建全文与向量索引'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Embedding Base URL
+            </label>
+            <input
+              type="text"
+              value={appSettings.embedding_base_url}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, embedding_base_url: e.target.value }))}
+              placeholder="如：http://127.0.0.1:11434/v1 或 https://api.openai.com/v1"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
+            />
+            <div className="flex flex-wrap gap-1 mt-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setAppSettings((prev) => ({
+                    ...prev,
+                    embedding_base_url: 'http://127.0.0.1:11434/v1',
+                    embedding_model: 'bge-m3',
+                  }))
+                }
+                className="px-2 py-0.5 text-[10px] rounded-md bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100"
+              >
+                填入本机 Ollama
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setAppSettings((prev) => ({
+                    ...prev,
+                    embedding_base_url: 'https://api.openai.com/v1',
+                    embedding_model: 'text-embedding-3-small',
+                  }))
+                }
+                className="px-2 py-0.5 text-[10px] rounded-md bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100"
+              >
+                OpenAI Embedding
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Embedding 模型名</label>
+            <input
+              type="text"
+              value={appSettings.embedding_model}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, embedding_model: e.target.value }))}
+              placeholder="bge-m3"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
+            />
+            <div className="flex flex-wrap gap-1 mt-1.5">
+              {['bge-m3', 'text-embedding-3-small', 'nomic-embed-text'].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setAppSettings((prev) => ({ ...prev, embedding_model: m }))}
+                  className={`px-2 py-0.5 text-[10px] rounded-md border ${
+                    appSettings.embedding_model === m
+                      ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-medium'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              API Key{' '}
+              {appSettings.has_embedding_api_key ? (
+                <span className="text-slate-400">（当前：{appSettings.embedding_api_key_masked}）</span>
+              ) : (
+                <span className="text-slate-400">（本地 Ollama 可留空）</span>
+              )}
+            </label>
+            <div className="relative">
+              <input
+                type={showEmbeddingKey ? 'text' : 'password'}
+                value={embeddingApiKeyInput}
+                onChange={(e) => setEmbeddingApiKeyInput(e.target.value)}
+                placeholder={appSettings.has_embedding_api_key ? '输入新 Key 覆盖或留空' : 'sk-...（本地 Ollama 可不填）'}
+                className="w-full px-3 py-2 pr-9 text-xs rounded-xl border border-slate-200 font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowEmbeddingKey((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              >
+                {showEmbeddingKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+            <div className="text-[10px] text-slate-400 mt-1.5 tabular-nums">
+              当前已缓存语义向量：{appSettings.embedding_vector_count} 条
+            </div>
+          </div>
+        </div>
+
+        {embeddingTestRes && (
+          <div
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-[11px] ${
+              embeddingTestRes.ok
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-rose-50 text-rose-800 border border-rose-200'
+            }`}
+          >
+            {embeddingTestRes.ok ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            ) : (
+              <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            )}
+            <span>{embeddingTestRes.text}</span>
+          </div>
+        )}
+
+        {rebuildRes && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              最近重建完成：FTS5 全文索引 <strong>{rebuildRes.ftsCandidates}</strong> 候选人 /{' '}
+              <strong>{rebuildRes.ftsDemands}</strong> 需求；语义向量{' '}
+              <strong>{rebuildRes.embeddedCandidates}</strong> 候选人 /{' '}
+              <strong>{rebuildRes.embeddedDemands}</strong> 需求
+              {rebuildRes.embeddingError ? `（向量降级原因：${rebuildRes.embeddingError}）` : ''}
+            </span>
+            <span className="tabular-nums text-slate-500">耗时 {rebuildRes.durationMs}ms</span>
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-slate-100 flex justify-end">
+          <button
+            type="button"
+            onClick={handleSaveAppSettings}
+            className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors"
+          >
+            保存 Embedding 配置
+          </button>
+        </div>
+      </div>
+
+      {/* Chrome Companion Extension Pairing Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center">
+              <Puzzle className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Chrome 伴侣插件配对</h2>
+              <p className="text-[11px] text-slate-500">
+                在 BOSS 直聘 / 猎聘 / 脉脉 / LinkedIn 浏览候选人时毫秒级查重、防撞单红绿灯、Top 3 岗位雷达与一键入库
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={regeneratingToken}
+            onClick={handleRegenerateToken}
+            className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {regeneratingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+            重新生成 Token
+          </button>
+        </div>
+
+        {extTokenInfo && (
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
+            <div className="md:col-span-4">
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">本地服务地址 (API Base)</label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  readOnly
+                  value={extTokenInfo.apiBase}
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-800"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCopy(extTokenInfo.apiBase, 'apiBase', '本地服务地址')}
+                  className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 flex items-center gap-1 shrink-0"
+                >
+                  {copiedField === 'apiBase' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  复制
+                </button>
+              </div>
+            </div>
+
+            <div className="md:col-span-8">
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                本地配对 Token（请求头 <code className="text-slate-700">X-Workbench-Token</code>）
+              </label>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <input
+                    readOnly
+                    type={showExtToken ? 'text' : 'password'}
+                    value={extTokenInfo.token}
+                    className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-800"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowExtToken((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    title={showExtToken ? '隐藏 Token' : '显示 Token'}
+                  >
+                    {showExtToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(extTokenInfo.token, 'extToken', '配对 Token')}
+                  className="px-3 py-2 rounded-xl bg-slate-900 text-white font-medium hover:bg-slate-800 flex items-center gap-1 shrink-0"
+                >
+                  {copiedField === 'extToken' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  一键复制 Token
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-3.5 text-[11px] text-slate-600 space-y-1">
+          <div className="font-semibold text-slate-800">快速加载与配对步骤：</div>
+          <ol className="list-decimal list-inside space-y-0.5 text-slate-500">
+            <li>在 Chrome 地址栏打开 <code className="text-slate-700">chrome://extensions</code>，开启右上角「开发者模式」。</li>
+            <li>点击「加载已解压的扩展程序」，选择项目根目录下的 <code className="text-slate-700">extension/</code> 文件夹。</li>
+            <li>点击插件图标进入设置页，粘贴上方服务地址与配对 Token，点击「测试连通」显示已连接即可使用。</li>
+          </ol>
         </div>
       </div>
 

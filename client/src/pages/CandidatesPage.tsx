@@ -25,6 +25,8 @@ import {
   StickyNote,
   UserPlus,
   AlertTriangle,
+  X,
+  CalendarClock,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import {
@@ -38,7 +40,10 @@ import {
   type Demand,
   type DuplicateMatch,
   type EducationEntry,
+  type NLHardFilters,
+  type NLSearchResponse,
   type PendingDuplicateResume,
+  type SuggestedFollowUpTask,
 } from '../types';
 import { Modal, SchoolTag, SlideOver, StatusBadge } from '../components/ui';
 
@@ -56,6 +61,11 @@ export function CandidatesPage({
   const [degreeFilter, setDegreeFilter] = useState('all');
   const [schoolTagFilter, setSchoolTagFilter] = useState('all');
   const [query, setQuery] = useState('');
+
+  // AI Natural Language Search state
+  const [nlQuery, setNlQuery] = useState('');
+  const [nlLoading, setNlLoading] = useState(false);
+  const [nlResult, setNlResult] = useState<NLSearchResponse | null>(null);
 
   // Modals & SlideOver
   const [selected, setSelected] = useState<Candidate | null>(null);
@@ -98,11 +108,20 @@ export function CandidatesPage({
   // Screenshot Lightbox Modal
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
-  // WeChat quick update inside drawer
+  // WeChat quick update inside drawer (with parsed confirmation + follow-up task linkage)
   const [wxText, setWxText] = useState('');
   const [wxImage, setWxImage] = useState('');
   const [wxChannel, setWxChannel] = useState('微信');
   const [wxLoading, setWxLoading] = useState(false);
+  const [wxPending, setWxPending] = useState<{
+    parsed: any;
+    createTask: boolean;
+    taskTitle: string;
+    taskDueAt: string;
+    taskType: SuggestedFollowUpTask['task_type'];
+    taskPriority: 'high' | 'normal' | 'low';
+  } | null>(null);
+  const [wxCommitting, setWxCommitting] = useState(false);
 
   // Outreach & Report tools inside drawer
   const [toolDemandId, setToolDemandId] = useState<number | ''>('');
@@ -458,6 +477,58 @@ export function CandidatesPage({
     }
   };
 
+  const runNLSearch = async (
+    overrideQuery?: string,
+    overrideFilters?: NLHardFilters,
+    overrideSemantic?: string
+  ) => {
+    const q = (overrideQuery !== undefined ? overrideQuery : nlQuery).trim();
+    if (!q && !overrideFilters) {
+      setNlResult(null);
+      await load();
+      return;
+    }
+    setNlLoading(true);
+    try {
+      const res = await api.nlSearchCandidates({
+        query: q,
+        hardFilters: overrideFilters,
+        semanticQuery: overrideSemantic,
+      });
+      setNlResult(res);
+      setCandidates(res.candidates);
+    } catch (e: any) {
+      toast('error', e.message || '自然语言搜人失败');
+    } finally {
+      setNlLoading(false);
+    }
+  };
+
+  const removeNLFilterKey = async (key: keyof NLHardFilters | 'semanticQuery') => {
+    if (!nlResult) return;
+    const nextFilters: NLHardFilters = { ...nlResult.hardFilters };
+    let nextSemantic = nlResult.semanticQuery;
+    if (key === 'semanticQuery') {
+      nextSemantic = '';
+    } else {
+      delete nextFilters[key];
+    }
+    const hasAnyFilter = Object.values(nextFilters).some((v) => v !== null && v !== undefined && v !== '');
+    if (!hasAnyFilter && !nextSemantic.trim()) {
+      setNlResult(null);
+      setNlQuery('');
+      await load();
+      return;
+    }
+    await runNLSearch(nlResult.query, nextFilters, nextSemantic);
+  };
+
+  const clearNLSearch = async () => {
+    setNlQuery('');
+    setNlResult(null);
+    await load();
+  };
+
   const handleWechatAIUpdate = async () => {
     if (!selected || (!wxText.trim() && !wxImage)) return;
     setWxLoading(true);
@@ -466,9 +537,59 @@ export function CandidatesPage({
         text: wxText.trim() || undefined,
         imageDataUrl: wxImage || undefined,
         channel: wxChannel,
-        autoApply: true,
+        autoApply: false,
       });
-      toast('success', `AI 已更新跟进进度：${res.parsed.suggested_status}${res.screenshot_path ? '（截图已存档）' : ''}`);
+      const st = res.suggested_task || res.parsed?.suggested_task;
+      const defaultTomorrow = (() => {
+        const d = new Date(Date.now() + 86400_000);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T10:00`;
+      })();
+      const dueLocal = st?.due_at ? String(st.due_at).replace(' ', 'T').slice(0, 16) : defaultTomorrow;
+      setWxPending({
+        parsed: res.parsed,
+        createTask: Boolean(st?.title || res.parsed?.next_action),
+        taskTitle: st?.title || (res.parsed?.next_action ? `${selected.name}：${res.parsed.next_action}` : ''),
+        taskDueAt: dueLocal,
+        taskType: st?.task_type || 'follow_up',
+        taskPriority: st?.priority || 'normal',
+      });
+    } catch (e: any) {
+      toast('error', e.message);
+    } finally {
+      setWxLoading(false);
+    }
+  };
+
+  const handleCommitWechatUpdate = async () => {
+    if (!selected || !wxPending) return;
+    setWxCommitting(true);
+    try {
+      const res = await api.commitWechatUpdate(selected.id, {
+        channel: wxChannel,
+        summary: wxPending.parsed.summary,
+        suggested_status: wxPending.parsed.suggested_status,
+        expected_salary_min: wxPending.parsed.expected_salary_min,
+        expected_salary_max: wxPending.parsed.expected_salary_max,
+        expected_salary_text: wxPending.parsed.expected_salary_text,
+        next_action: wxPending.parsed.next_action,
+        imageDataUrl: wxImage || undefined,
+        createTask: wxPending.createTask && Boolean(wxPending.taskTitle.trim()),
+        task:
+          wxPending.createTask && wxPending.taskTitle.trim()
+            ? {
+                title: wxPending.taskTitle.trim(),
+                task_type: wxPending.taskType,
+                due_at: wxPending.taskDueAt.replace('T', ' '),
+                priority: wxPending.taskPriority,
+                note: wxPending.parsed.next_action || wxPending.parsed.summary || '',
+              }
+            : null,
+      });
+      toast(
+        'success',
+        `已更新跟进进度：${wxPending.parsed.suggested_status}${res.created_task ? ' + 已创建待办提醒' : ''}${res.screenshot_path ? '（截图已存档）' : ''}`
+      );
+      setWxPending(null);
       setWxText('');
       setWxImage('');
       await openDetail(selected.id);
@@ -476,7 +597,7 @@ export function CandidatesPage({
     } catch (e: any) {
       toast('error', e.message);
     } finally {
-      setWxLoading(false);
+      setWxCommitting(false);
     }
   };
 
@@ -684,6 +805,175 @@ export function CandidatesPage({
         </div>
       </div>
 
+      {/* AI Natural Language Candidate Search Bar */}
+      <div className="bg-white rounded-2xl border border-blue-200/80 p-4 space-y-3 shadow-xs">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runNLSearch();
+          }}
+          className="flex flex-wrap items-center gap-2.5"
+        >
+          <div className="relative flex-1 min-w-[260px]">
+            <Sparkles className="w-4 h-4 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={nlQuery}
+              onChange={(e) => setNlQuery(e.target.value)}
+              placeholder="AI 自然语言搜人：如 38岁以下、QS100博士、海外2年以上、做液冷或算电协同"
+              className="w-full pl-10 pr-9 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:border-blue-500"
+            />
+            {nlQuery && (
+              <button
+                type="button"
+                onClick={clearNLSearch}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                title="清空自然语言搜索"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <button
+            type="submit"
+            disabled={nlLoading}
+            className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
+          >
+            {nlLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            AI 自然语言搜人
+          </button>
+          {nlResult && (
+            <button
+              type="button"
+              onClick={clearNLSearch}
+              className="px-3 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-medium hover:bg-slate-200 transition-colors"
+            >
+              返回全库
+            </button>
+          )}
+        </form>
+
+        {/* Example Prompts */}
+        {!nlResult && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-400">试试这样搜：</span>
+            {[
+              '38岁以下、QS100博士、海外2年以上、做液冷或算电协同',
+              '985硕士以上、大模型或推理优化、北京',
+              '博士后、海外3年以上、新型电力系统或储能',
+            ].map((sample) => (
+              <button
+                key={sample}
+                type="button"
+                onClick={() => {
+                  setNlQuery(sample);
+                  void runNLSearch(sample);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200/80 text-slate-600 hover:border-blue-300 hover:text-blue-700 hover:bg-blue-50/50 transition-colors"
+              >
+                {sample}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Active Parsed Condition Chips (interactive tweakable) */}
+        {nlResult && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-[11px]">
+            <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-semibold border border-blue-200/80">
+              {nlResult.mode === 'ai' ? 'AI 条件解析' : '本地规则解析'} ·{' '}
+              {nlResult.usedVector ? 'FTS5 + 向量混合排序' : 'FTS5 混合检索'}
+            </span>
+            <span className="text-slate-500 mr-1">
+              命中 <strong className="text-slate-900 tabular-nums">{nlResult.total}</strong> 人
+            </span>
+            {nlResult.hardFilters.maxAge != null && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                年龄 ≤{nlResult.hardFilters.maxAge}岁
+                <button onClick={() => removeNLFilterKey('maxAge')} className="text-slate-400 hover:text-rose-600">
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.hardFilters.minDegree && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                学历 ≥{nlResult.hardFilters.minDegree}
+                <button onClick={() => removeNLFilterKey('minDegree')} className="text-slate-400 hover:text-rose-600">
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.hardFilters.universityTag && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                院校 {nlResult.hardFilters.universityTag}
+                <button
+                  onClick={() => removeNLFilterKey('universityTag')}
+                  className="text-indigo-400 hover:text-rose-600"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.hardFilters.minOverseasYears != null && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                海外 ≥{nlResult.hardFilters.minOverseasYears}年
+                <button
+                  onClick={() => removeNLFilterKey('minOverseasYears')}
+                  className="text-slate-400 hover:text-rose-600"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.hardFilters.minWorkYears != null && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                工作 ≥{nlResult.hardFilters.minWorkYears}年
+                <button
+                  onClick={() => removeNLFilterKey('minWorkYears')}
+                  className="text-slate-400 hover:text-rose-600"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.hardFilters.maxSalary != null && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                薪酬 ≤{nlResult.hardFilters.maxSalary}W
+                <button onClick={() => removeNLFilterKey('maxSalary')} className="text-slate-400 hover:text-rose-600">
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.hardFilters.location && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                城市 {nlResult.hardFilters.location}
+                <button onClick={() => removeNLFilterKey('location')} className="text-slate-400 hover:text-rose-600">
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.hardFilters.talentType && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                专项 {nlResult.hardFilters.talentType}
+                <button onClick={() => removeNLFilterKey('talentType')} className="text-slate-400 hover:text-rose-600">
+                  ×
+                </button>
+              </span>
+            )}
+            {nlResult.semanticQuery && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                语义词：{nlResult.semanticQuery}
+                <button
+                  onClick={() => removeNLFilterKey('semanticQuery')}
+                  className="text-emerald-500 hover:text-rose-600"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Filters */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -782,6 +1072,11 @@ export function CandidatesPage({
                     <td className="py-3 px-4">
                       <div className="font-semibold text-slate-900 flex items-center gap-1.5">
                         {c.name}
+                        {nlResult && typeof c.search_score === 'number' && c.search_score > 0 && (
+                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold tabular-nums">
+                            相关 {c.search_score}
+                          </span>
+                        )}
                         {(c.rec_count || 0) > 0 && (
                           <span className="px-1.5 py-0.5 text-[10px] rounded bg-violet-50 text-violet-700 font-medium tabular-nums">
                             推{c.rec_count}
@@ -1890,10 +2185,87 @@ export function CandidatesPage({
                       className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-40 flex items-center gap-1.5"
                     >
                       {wxLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                      AI 识别并更新进度
+                      AI 识别并预览更新
                     </button>
                   </div>
                 </div>
+
+                {/* Parsed WeChat Confirmation Box + Optional Follow-up Task Creation */}
+                {wxPending && (
+                  <div className="mt-2 p-3.5 rounded-xl bg-white border border-blue-300/90 space-y-2.5 text-xs shadow-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-blue-900 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                        AI 解析结果确认
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[11px] font-medium">
+                        建议状态：{wxPending.parsed.suggested_status}
+                      </span>
+                    </div>
+                    <div className="text-slate-700 leading-relaxed bg-slate-50 rounded-lg p-2.5">
+                      <div>{wxPending.parsed.summary}</div>
+                      {wxPending.parsed.expected_salary_text && (
+                        <div className="text-[11px] text-slate-500 mt-1">
+                          期望薪酬：{wxPending.parsed.expected_salary_text}
+                        </div>
+                      )}
+                      {wxPending.parsed.next_action && (
+                        <div className="text-[11px] text-blue-700 mt-1">
+                          下一步建议：{wxPending.parsed.next_action}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Linked Follow-up Task Checkbox */}
+                    <div className="p-2.5 rounded-lg bg-amber-50/50 border border-amber-200/70 space-y-2">
+                      <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wxPending.createTask}
+                          onChange={(e) => setWxPending({ ...wxPending, createTask: e.target.checked })}
+                          className="rounded border-slate-300"
+                        />
+                        <CalendarClock className="w-3.5 h-3.5 text-amber-600" />
+                        同时创建待办提醒（可改日期）
+                      </label>
+                      {wxPending.createTask && (
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <input
+                            value={wxPending.taskTitle}
+                            onChange={(e) => setWxPending({ ...wxPending, taskTitle: e.target.value })}
+                            placeholder="待办标题..."
+                            className="sm:col-span-7 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                          />
+                          <input
+                            type="datetime-local"
+                            value={wxPending.taskDueAt}
+                            onChange={(e) => setWxPending({ ...wxPending, taskDueAt: e.target.value })}
+                            className="sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setWxPending(null)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 font-medium hover:bg-slate-50"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={wxCommitting}
+                        onClick={handleCommitWechatUpdate}
+                        className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
+                      >
+                        {wxCommitting && <Loader2 className="w-3 h-3 animate-spin" />}
+                        确认落库{wxPending.createTask ? '并创建待办' : ''}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* AI Assistant Tools: Outreach + Editable/Persistent Recommendation Report + Quick Recommend */}

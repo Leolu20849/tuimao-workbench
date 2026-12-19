@@ -10,20 +10,24 @@ import {
   Loader2,
   Send,
   FileWarning,
+  BellRing,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { Candidate, ConflictItem, Demand, MatchResultItem } from '../types';
+import type { Candidate, ConflictItem, Demand, MatchAlert, MatchResultItem } from '../types';
 import { Modal, PriorityBadge, SchoolTag, StatusBadge } from '../components/ui';
 
 export function MatchingPage({
   initialMode = 'candidate',
   initialCandidateId,
   initialDemandId,
+  onAlertsChanged,
   toast,
 }: {
   initialMode?: 'candidate' | 'demand';
   initialCandidateId?: number | null;
   initialDemandId?: number | null;
+  onAlertsChanged?: () => void;
   toast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [mode, setMode] = useState<'candidate' | 'demand'>(initialMode);
@@ -45,6 +49,7 @@ export function MatchingPage({
   } | null>(null);
   const [results, setResults] = useState<MatchResultItem[]>([]);
   const [recommendedKeys, setRecommendedKeys] = useState<Record<string, boolean>>({});
+  const [alerts, setAlerts] = useState<MatchAlert[]>([]);
 
   // Anti-collision warning modal state
   const [conflictModal, setConflictModal] = useState<{
@@ -53,6 +58,16 @@ export function MatchingPage({
   } | null>(null);
   const [forcingRecommend, setForcingRecommend] = useState(false);
 
+  const loadAlerts = async () => {
+    try {
+      const res = await api.getMatchAlerts(true);
+      setAlerts(res.alerts || []);
+      onAlertsChanged?.();
+    } catch {
+      // non-fatal
+    }
+  };
+
   useEffect(() => {
     Promise.all([api.getCandidates(), api.getDemands()])
       .then(([cands, dems]) => {
@@ -60,6 +75,7 @@ export function MatchingPage({
         setDemands(dems.filter((d) => d.priority !== '已停止'));
       })
       .catch((e) => toast('error', e.message));
+    void loadAlerts();
   }, []);
 
   useEffect(() => {
@@ -145,6 +161,7 @@ export function MatchingPage({
       });
       setRecommendedKeys((prev) => ({ ...prev, [key]: true }));
       setConflictModal(null);
+      void loadAlerts();
       toast('success', `已将「${item.candidate_name}」标记推荐至「${item.company_name}」`);
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 409 && e.data?.conflictWarning) {
@@ -207,6 +224,110 @@ export function MatchingPage({
           </button>
         </div>
       </div>
+
+      {/* Unread Pre-Match Alerts Strip */}
+      {alerts.length > 0 && (
+        <div className="bg-white rounded-2xl border border-rose-200/90 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+                <BellRing className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-slate-900">
+                  自动预匹配高分机会（{alerts.length} 条未读 · ≥80 分）
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  候选人建档或新增重点需求时后台自动预筛命中，可直接发起深度匹配或一键标记推荐
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={async () => {
+                await api.markAllAlertsRead();
+                setAlerts([]);
+                onAlertsChanged?.();
+                toast('info', '已全部标为已读');
+              }}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-medium text-slate-600"
+            >
+              全部已读
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {alerts.slice(0, 6).map((al) => (
+              <div
+                key={al.id}
+                className="p-3 rounded-xl bg-rose-50/30 border border-rose-200/60 flex flex-col justify-between gap-2"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-900 truncate">
+                      {al.candidate_name} → {al.demand_company_name}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold tabular-nums shrink-0">
+                      {al.score}分
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                    {al.candidate_degree} · {al.candidate_university}
+                  </div>
+                  {al.reasons.length > 0 && (
+                    <div className="text-[10px] text-slate-600 mt-1 line-clamp-1">{al.reasons.join(' · ')}</div>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-rose-100">
+                  <button
+                    onClick={() => {
+                      setMode('candidate');
+                      setSelectedCandidateId(al.candidate_id);
+                      void runMatch('candidate', al.candidate_id);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    深度匹配
+                  </button>
+                  <div className="flex items-center gap-1">
+                    {!al.existing_stage && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            await api.createRecommendation({
+                              candidate_id: al.candidate_id,
+                              demand_id: al.demand_id,
+                              stage: '已推荐',
+                              match_score: al.score,
+                              match_reason: al.reasons.join('；'),
+                            });
+                            toast('success', `已标记推荐：${al.candidate_name} → ${al.demand_company_name}`);
+                            await loadAlerts();
+                          } catch (e: any) {
+                            toast('error', e.message);
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium hover:bg-slate-800"
+                      >
+                        标记已推
+                      </button>
+                    )}
+                    <button
+                      onClick={async () => {
+                        await api.markAlertRead(al.id);
+                        setAlerts((prev) => prev.filter((x) => x.id !== al.id));
+                        onAlertsChanged?.();
+                      }}
+                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white"
+                      title="已读"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Selector Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-wrap items-center gap-3">

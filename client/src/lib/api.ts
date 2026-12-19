@@ -5,9 +5,16 @@ import type {
   DashboardData,
   DedupCheckResult,
   Demand,
+  ExtensionTokenInfo,
+  FollowUpTask,
+  MatchAlert,
   MatchResultItem,
   ModelProvider,
+  NLHardFilters,
+  NLSearchResponse,
   PendingDuplicateResume,
+  RebuildSearchIndexResult,
+  SuggestedFollowUpTask,
 } from '../types';
 
 export class ApiError extends Error {
@@ -37,11 +44,13 @@ export const api = {
   // Dashboard
   getDashboard: () => request<DashboardData>('/api/dashboard'),
   updateCheckin: (payload: {
-    channel?: 'boss' | 'liepin' | 'linkedin';
+    channel?: 'boss' | 'liepin' | 'linkedin' | 'maimai' | 'wechat';
     delta?: number;
     boss_count?: number;
     liepin_count?: number;
     linkedin_count?: number;
+    maimai_count?: number;
+    wechat_count?: number;
     note?: string;
   }) =>
     request<DashboardData['today']>('/api/dashboard/checkin', {
@@ -119,6 +128,12 @@ export const api = {
   },
   getCandidatesTrash: () => request<Candidate[]>('/api/candidates/trash'),
   getCandidateDetail: (id: number) => request<Candidate>(`/api/candidates/${id}`),
+  nlSearchCandidates: (payload: { query: string; hardFilters?: NLHardFilters; semanticQuery?: string }) =>
+    request<NLSearchResponse>('/api/candidates/nl-search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   dedupCheckCandidate: (payload: {
     name?: string;
     phone?: string;
@@ -200,10 +215,44 @@ export const api = {
   },
   parseWechatUpdate: (
     candidateId: number,
-    payload: { text?: string; imageDataUrl?: string; channel?: string; autoApply?: boolean }
+    payload: {
+      text?: string;
+      imageDataUrl?: string;
+      channel?: string;
+      autoApply?: boolean;
+      createTask?: boolean;
+      taskTitle?: string;
+      taskDueAt?: string;
+    }
   ) =>
-    request<{ parsed: any; screenshot_path?: string; candidate: Candidate }>(
-      `/api/candidates/${candidateId}/wechat-update`,
+    request<{
+      parsed: any;
+      suggested_task?: SuggestedFollowUpTask | null;
+      created_task?: FollowUpTask | null;
+      screenshot_path?: string;
+      candidate: Candidate;
+    }>(`/api/candidates/${candidateId}/wechat-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  commitWechatUpdate: (
+    candidateId: number,
+    payload: {
+      channel?: string;
+      summary: string;
+      suggested_status?: string;
+      expected_salary_min?: number | null;
+      expected_salary_max?: number | null;
+      expected_salary_text?: string;
+      next_action?: string;
+      imageDataUrl?: string;
+      createTask?: boolean;
+      task?: SuggestedFollowUpTask | null;
+    }
+  ) =>
+    request<{ ok: boolean; screenshot_path?: string; created_task?: FollowUpTask | null; candidate: Candidate }>(
+      `/api/candidates/${candidateId}/wechat-commit`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -299,7 +348,50 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Settings & Backup
+  // Pre-match Alerts
+  getMatchAlerts: (unreadOnly = false) =>
+    request<{ unreadCount: number; alerts: MatchAlert[] }>(
+      `/api/matching/alerts${unreadOnly ? '?unreadOnly=true' : ''}`
+    ),
+  markAlertRead: (id: number) => request<{ ok: boolean }>(`/api/matching/alerts/${id}/read`, { method: 'POST' }),
+  markAllAlertsRead: () => request<{ ok: boolean; updated: number }>('/api/matching/alerts/read-all', { method: 'POST' }),
+
+  // Daily Action Engine / Follow-up Tasks
+  getTasks: (params?: { status?: string; scope?: string; refresh?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.scope) sp.set('scope', params.scope);
+    if (params?.refresh) sp.set('refresh', 'true');
+    const qs = sp.toString();
+    return request<FollowUpTask[]>(`/api/tasks${qs ? `?${qs}` : ''}`);
+  },
+  createTask: (payload: Partial<FollowUpTask>) =>
+    request<FollowUpTask>('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateTask: (id: number, payload: Partial<FollowUpTask>) =>
+    request<FollowUpTask>(`/api/tasks/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  completeTask: (id: number, payload?: { logActivity?: boolean; activityNote?: string; channel?: string }) =>
+    request<{ ok: boolean; task: FollowUpTask; activity?: any }>(`/api/tasks/${id}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    }),
+  snoozeTask: (id: number, payload?: { days?: number; due_at?: string }) =>
+    request<{ ok: boolean; task: FollowUpTask }>(`/api/tasks/${id}/snooze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || { days: 1 }),
+    }),
+  deleteTask: (id: number) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
+
+  // Settings & Backup & Embedding & Extension Token
   getSettings: () =>
     request<{
       providers: ModelProvider[];
@@ -308,8 +400,14 @@ export const api = {
         reminder_enabled: boolean;
         reminder_times: string[];
         stale_demand_days: number;
+        client_nudge_days: number;
         backup_dir: string;
         backup_keep_days: number;
+        embedding_base_url: string;
+        embedding_model: string;
+        has_embedding_api_key: boolean;
+        embedding_api_key_masked: string;
+        embedding_vector_count: number;
       };
       backup: BackupStatus;
     }>('/api/settings'),
@@ -348,14 +446,36 @@ export const api = {
     reminder_enabled?: boolean;
     reminder_times?: string[];
     stale_demand_days?: number;
+    client_nudge_days?: number;
     backup_dir?: string;
     backup_keep_days?: number;
+    embedding_base_url?: string;
+    embedding_api_key?: string | null;
+    embedding_model?: string;
   }) =>
     request<{ ok: boolean; backup?: BackupStatus }>('/api/settings/app', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  testEmbedding: (overrides?: {
+    embedding_base_url?: string;
+    embedding_api_key?: string;
+    embedding_model?: string;
+  }) =>
+    request<{ ok: boolean; dims?: number; latencyMs?: number; model?: string; error?: string }>(
+      '/api/settings/embedding/test',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(overrides || {}),
+      }
+    ),
+  rebuildSearchIndex: () =>
+    request<RebuildSearchIndexResult>('/api/settings/search/rebuild', { method: 'POST' }),
+  getExtensionToken: () => request<ExtensionTokenInfo>('/api/settings/extension-token'),
+  regenerateExtensionToken: () =>
+    request<ExtensionTokenInfo>('/api/settings/extension-token/regenerate', { method: 'POST' }),
   triggerBackup: (backup_dir?: string) =>
     request<{ ok: boolean; created: boolean; backup: any; status: BackupStatus }>('/api/settings/backup', {
       method: 'POST',

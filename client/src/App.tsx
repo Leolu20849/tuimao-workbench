@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Briefcase,
@@ -8,6 +8,7 @@ import {
   Compass,
 } from 'lucide-react';
 import type { PageKey } from './types';
+import { api } from './lib/api';
 import { DashboardPage } from './pages/DashboardPage';
 import { DemandsPage } from './pages/DemandsPage';
 import { CandidatesPage } from './pages/CandidatesPage';
@@ -21,6 +22,24 @@ export function App() {
   const [matchCandidateId, setMatchCandidateId] = useState<number | null>(null);
   const [matchDemandId, setMatchDemandId] = useState<number | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [unreadAlertsCount, setUnreadAlertsCount] = useState(0);
+
+  const refreshAlertsCount = useCallback(async () => {
+    try {
+      const res = await api.getMatchAlerts(true);
+      setUnreadAlertsCount(res.unreadCount || 0);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAlertsCount();
+    const timer = window.setInterval(() => {
+      void refreshAlertsCount();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [refreshAlertsCount]);
 
   const toast = useCallback((type: 'success' | 'error' | 'info', message: string) => {
     const id = Date.now() + Math.random();
@@ -86,8 +105,18 @@ export function App() {
                   }`}
                 >
                   <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-600' : 'text-slate-400'}`} />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold leading-tight">{item.label}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold leading-tight">{item.label}</span>
+                      {(item.key === 'matching' || item.key === 'dashboard') && unreadAlertsCount > 0 && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-semibold tabular-nums leading-none"
+                          title={`有 ${unreadAlertsCount} 条高匹配机会预警`}
+                        >
+                          {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[10px] text-slate-400 mt-0.5 truncate">{item.desc}</div>
                   </div>
                 </button>
@@ -116,6 +145,8 @@ export function App() {
           <DashboardPage
             onNavigate={setPage}
             onOpenMatchDemand={openMatchDemand}
+            onOpenMatchCandidate={openMatchCandidate}
+            onAlertsChanged={refreshAlertsCount}
             toast={toast}
           />
         )}
@@ -130,6 +161,7 @@ export function App() {
             initialMode={matchMode}
             initialCandidateId={matchCandidateId}
             initialDemandId={matchDemandId}
+            onAlertsChanged={refreshAlertsCount}
             toast={toast}
           />
         )}

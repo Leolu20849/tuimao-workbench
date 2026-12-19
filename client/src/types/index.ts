@@ -41,6 +41,9 @@ export interface Demand {
   recommendations?: any[];
   created_at: string;
   updated_at: string;
+  search_score?: number;
+  fts_score?: number;
+  vector_score?: number | null;
 }
 
 export interface DemandAttachment {
@@ -91,6 +94,9 @@ export interface Candidate {
   recommendations?: CandidateRecommendation[];
   created_at: string;
   updated_at: string;
+  search_score?: number;
+  fts_score?: number;
+  vector_score?: number | null;
 }
 
 export interface CandidateActivity {
@@ -222,6 +228,8 @@ export interface DashboardData {
     boss_count: number;
     liepin_count: number;
     linkedin_count: number;
+    maimai_count: number;
+    wechat_count: number;
     target_count: number;
     total: number;
     note: string;
@@ -241,11 +249,123 @@ export interface DashboardData {
     boss_count: number;
     liepin_count: number;
     linkedin_count: number;
+    maimai_count: number;
+    wechat_count: number;
     target_count: number;
     total: number;
   }>;
   recentActivities: CandidateActivity[];
   hasConfiguredModel: boolean;
+  unreadAlertsCount: number;
+  tasksSummary?: {
+    overdue: number;
+    today: number;
+    upcoming: number;
+    total: number;
+  };
+}
+
+export interface MatchAlert {
+  id: number;
+  candidate_id: number;
+  demand_id: number;
+  score: number;
+  reasons: string[];
+  trigger_source: 'candidate_created' | 'demand_created' | string;
+  is_read: boolean;
+  created_at: string;
+  candidate_name: string;
+  candidate_degree: string;
+  candidate_university: string;
+  candidate_school_tags: string[];
+  candidate_company: string;
+  candidate_title: string;
+  demand_company_name: string;
+  demand_group_name: string;
+  demand_directions: string;
+  demand_priority: string;
+  demand_location: string;
+  demand_is_confidential: boolean;
+  existing_stage?: string | null;
+}
+
+export type TaskType =
+  | 'follow_up'
+  | 'client_nudge'
+  | 'interview_prep'
+  | 'stale_demand'
+  | 'guarantee_check'
+  | 'custom';
+
+export interface FollowUpTask {
+  id: number;
+  title: string;
+  task_type: TaskType;
+  candidate_id: number | null;
+  demand_id: number | null;
+  recommendation_id: number | null;
+  due_at: string;
+  priority: 'high' | 'normal' | 'low';
+  status: 'pending' | 'done' | 'snoozed' | 'dismissed';
+  note: string;
+  source_key: string | null;
+  notified_at: string | null;
+  created_at: string;
+  updated_at: string;
+  bucket?: 'overdue' | 'today' | 'upcoming';
+  candidate_name?: string | null;
+  candidate_company?: string | null;
+  candidate_title?: string | null;
+  candidate_status?: string | null;
+  demand_company_name?: string | null;
+  demand_group_name?: string | null;
+  demand_directions?: string | null;
+  demand_priority?: string | null;
+}
+
+export interface SuggestedFollowUpTask {
+  title: string;
+  task_type: TaskType;
+  due_at: string;
+  priority: 'high' | 'normal' | 'low';
+  note: string;
+}
+
+export interface NLHardFilters {
+  maxAge?: number | null;
+  minDegree?: string | null;
+  universityTag?: string | null;
+  minOverseasYears?: number | null;
+  minWorkYears?: number | null;
+  maxSalary?: number | null;
+  location?: string | null;
+  talentType?: string | null;
+}
+
+export interface NLSearchResponse {
+  query: string;
+  mode: 'ai' | 'local_rules';
+  hardFilters: NLHardFilters;
+  semanticQuery: string;
+  usedVector: boolean;
+  total: number;
+  candidates: Candidate[];
+}
+
+export interface ExtensionTokenInfo {
+  token: string;
+  apiBase: string;
+}
+
+export interface RebuildSearchIndexResult {
+  ok: boolean;
+  ftsCandidates: number;
+  ftsDemands: number;
+  embeddedCandidates: number;
+  embeddedDemands: number;
+  embeddingEnabled: boolean;
+  embeddingError?: string;
+  durationMs: number;
 }
 
 export type PageKey = 'dashboard' | 'demands' | 'candidates' | 'matching' | 'settings';
