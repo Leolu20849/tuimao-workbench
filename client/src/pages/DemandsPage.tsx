@@ -250,7 +250,7 @@ export function DemandsPage({
       });
       setSelectedDemand({ ...selectedDemand, ...updated });
       setIsEditing(false);
-      toast('success', '需求详情与硬门槛已保存');
+      toast('success', '职位详情与硬门槛已保存');
       await load();
     } catch (err: any) {
       toast('error', err.message);
@@ -289,7 +289,7 @@ export function DemandsPage({
         res.skipped > 0 ? `跳过重复 ${res.skipped} 条` : '',
         res.unchanged > 0 ? `无变更 ${res.unchanged} 条` : '',
       ].filter(Boolean);
-      toast('success', `台账导入完成：${parts.join('，')}`);
+      toast('success', `职位列表导入完成：${parts.join('，')}`);
       setImportModalOpen(false);
       setImportFile(null);
       setImportPreview(null);
@@ -350,7 +350,7 @@ export function DemandsPage({
       await api.createDemand(form);
       setCreateModalOpen(false);
       setForm(makeEmptyForm());
-      toast('success', '客户需求已归档入库');
+      toast('success', '职位已归档入库');
       await load();
     } catch (err: any) {
       toast('error', err.message);
@@ -396,9 +396,9 @@ export function DemandsPage({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">客户需求台账</h1>
+          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">职位管理</h1>
           <p className="text-xs text-slate-500 mt-1">
-            统一管理非专项与新专项（CC / BSH / 应届博士）需求，支持全字段编辑、硬门槛精调、保密红线与软删除找回
+            统一管理非专项与新专项（CC / BSH / 应届博士）职位，支持全字段编辑、硬门槛精调、保密红线与软删除找回
           </p>
         </div>
 
@@ -419,14 +419,14 @@ export function DemandsPage({
             className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 transition-colors"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-            导入 Excel 台账
+            导入 Excel 职位列表
           </button>
           <button
             onClick={() => setAiModalOpen(true)}
             className="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 flex items-center gap-1.5 transition-colors"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            AI 贴图/文字建需求
+            AI 贴图/文字建职位
           </button>
           <button
             onClick={() => {
@@ -446,8 +446,8 @@ export function DemandsPage({
         <div className="flex items-center gap-1 bg-slate-100/80 p-1 rounded-xl">
           {(
             [
-              { key: 'all', label: '全部需求' },
-              { key: 'non_special', label: '非专项台账' },
+              { key: 'all', label: '全部职位' },
+              { key: 'non_special', label: '非专项职位' },
               { key: 'special', label: '新专项 (CC/BSH/博士)' },
               { key: 'gap', label: '0 推荐缺口' },
             ] as const
@@ -507,8 +507,8 @@ export function DemandsPage({
         ) : demands.length === 0 ? (
           <EmptyState
             icon={<FileText className="w-5 h-5" />}
-            title="当前筛选条件下暂无需求"
-            description="点击「导入 Excel 台账」可直接导入《非专项》《新专项》表格并自动识别表头与硬门槛。"
+            title="当前筛选条件下暂无职位"
+            description="点击「导入 Excel 职位列表」可直接导入《非专项》《新专项》表格并自动识别表头与硬门槛。"
             action={
               <button
                 type="button"
@@ -520,7 +520,7 @@ export function DemandsPage({
                 className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 inline-flex items-center gap-1.5"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                导入 Excel 台账
+                导入 Excel 职位列表
               </button>
             }
           />
@@ -644,7 +644,7 @@ export function DemandsPage({
       <Modal
         open={aiModalOpen}
         onClose={() => setAiModalOpen(false)}
-        title="AI 极速解析客户需求"
+        title="AI 极速解析职位需求"
         subtitle="把微信需求文字贴进来，或直接按 Cmd+V 粘贴客户聊天截图，自动提取全部字段与保密红线"
       >
         <div className="space-y-4" onPaste={handlePasteInAI}>
@@ -699,20 +699,20 @@ export function DemandsPage({
       <Modal
         open={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
-        title="新建客户需求"
+        title="新建职位"
         subtitle="保存时系统将自动识别年龄、学历、海外年限、QS/985/211 与保密脱敏红线"
       >
         <form onSubmit={handleCreateSubmit} className="space-y-3.5">
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">台账分类</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">职位分类</label>
               <select
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value as any })}
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white"
               >
-                <option value="non_special">非专项需求</option>
-                <option value="special">新专项需求</option>
+                <option value="non_special">非专项职位</option>
+                <option value="special">新专项职位</option>
               </select>
             </div>
             <div>
@@ -870,7 +870,7 @@ export function DemandsPage({
       <Modal
         open={importModalOpen}
         onClose={() => !importingExcel && !previewLoading && setImportModalOpen(false)}
-        title="导入 Excel 客户需求台账（预览与增量确认）"
+        title="导入 Excel 职位列表（预览与增量确认）"
         subtitle="支持动态表头识别与合并单元格展开，先预览新增/更新明细再确认落库"
         maxWidth="max-w-3xl"
       >
@@ -900,7 +900,7 @@ export function DemandsPage({
                 <div className="flex flex-col items-center gap-2.5">
                   <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
                   <p className="text-xs font-semibold text-slate-800">
-                    正在解析工作表结构并比对现有台账差异...
+                    正在解析工作表结构并比对现有职位列表差异...
                   </p>
                   <p className="text-[11px] text-slate-400">{importFile?.name}</p>
                 </div>
@@ -908,7 +908,7 @@ export function DemandsPage({
                 <div className="flex flex-col items-center gap-2">
                   <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
                   <p className="text-xs font-semibold text-slate-800">
-                    点击选择或拖拽 Excel 台账文件（.xlsx / .xls）
+                    点击选择或拖拽 Excel 职位列表文件（.xlsx / .xls）
                   </p>
                   <p className="text-[11px] text-slate-400">
                     自动识别《非专项》《新专项》表头与 CC/BSH/应届博士复选框，导入前可完整核对差异
@@ -967,7 +967,7 @@ export function DemandsPage({
               {/* Diff Summary Cards */}
               <div className="grid grid-cols-3 gap-3">
                 <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
-                  <div className="text-[11px] text-emerald-700 font-medium">将新增需求</div>
+                  <div className="text-[11px] text-emerald-700 font-medium">将新增职位</div>
                   <div className="text-2xl font-bold text-emerald-800 tabular-nums mt-1">
                     {importPreview.toCreate.length}
                   </div>
@@ -1050,7 +1050,7 @@ export function DemandsPage({
                     {importMode === 'upsert' && <CheckCircle2 className="w-4 h-4 text-blue-600" />}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    新增 {importPreview.toCreate.length} 条，并同步更新 {importPreview.toUpdate.length} 条已有需求的最新优先级、要求与对接人
+                    新增 {importPreview.toCreate.length} 条，并同步更新 {importPreview.toUpdate.length} 条已有职位的最新优先级、要求与对接人
                   </p>
                 </button>
                 <button
@@ -1067,7 +1067,7 @@ export function DemandsPage({
                     {importMode === 'skip' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
                   </div>
                   <p className={`text-[11px] mt-1 ${importMode === 'skip' ? 'text-slate-300' : 'text-slate-500'}`}>
-                    仅导入 {importPreview.toCreate.length} 条全新需求，已存在记录全部保持库内现状不变
+                    仅导入 {importPreview.toCreate.length} 条全新职位，已存在记录全部保持库内现状不变
                   </p>
                 </button>
               </div>
@@ -1108,7 +1108,7 @@ export function DemandsPage({
         }
         subtitle={
           selectedDemand
-            ? `${selectedDemand.category === 'special' ? '新专项需求' : '非专项需求'} · ${selectedDemand.location || '地点待定'} · 对接人：${selectedDemand.contact_person || '未填'}`
+            ? `${selectedDemand.category === 'special' ? '新专项职位' : '非专项职位'} · ${selectedDemand.location || '地点待定'} · 对接人：${selectedDemand.contact_person || '未填'}`
             : ''
         }
         headerRight={
@@ -1137,14 +1137,14 @@ export function DemandsPage({
                     onClick={async () => {
                       const ok = await confirm({
                         title: `将「${selectedDemand.company_name}」移入回收站？`,
-                        description: '移入回收站后该需求将暂不参与匹配，可在右上角「回收站」随时恢复。',
+                        description: '移入回收站后该职位将暂不参与匹配，可在右上角「回收站」随时恢复。',
                         confirmLabel: '移入回收站',
                         danger: true,
                       });
                       if (!ok) return;
                       await api.deleteDemand(selectedDemand.id);
                       closeDetail();
-                      toast('info', '需求已移入回收站');
+                      toast('info', '职位已移入回收站');
                       await load();
                     }}
                     title="移入回收站"
@@ -1162,14 +1162,14 @@ export function DemandsPage({
           <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">台账分类</label>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">职位分类</label>
                 <select
                   value={editForm.category || 'non_special'}
                   onChange={(e) => setEditForm({ ...editForm, category: e.target.value as any })}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white"
                 >
-                  <option value="non_special">非专项需求</option>
-                  <option value="special">新专项需求</option>
+                  <option value="non_special">非专项职位</option>
+                  <option value="special">新专项职位</option>
                 </select>
               </div>
               <div>
@@ -1388,7 +1388,7 @@ export function DemandsPage({
                   checked={Boolean(editForm.is_confidential)}
                   onChange={(e) => setEditForm({ ...editForm, is_confidential: e.target.checked ? 1 : 0 })}
                 />
-                开启保密 / 脱敏红线（破冰话术自动隐藏公司名，台账高亮提示）
+                开启保密 / 脱敏红线（破冰话术自动隐藏公司名，职位列表高亮提示）
               </label>
               {Boolean(editForm.is_confidential) && (
                 <input
@@ -1552,7 +1552,7 @@ export function DemandsPage({
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                     <Paperclip className="w-3.5 h-3.5 text-slate-500" />
-                    客户需求文档附件（上传后自动 AI 提炼并参与匹配）
+                    职位需求文档附件（上传后自动 AI 提炼并参与匹配）
                   </h4>
                   <input
                     ref={attInputRef}
@@ -1573,7 +1573,7 @@ export function DemandsPage({
 
                 {(selectedDemand.attachments || []).length === 0 ? (
                   <div className="p-4 rounded-xl border border-dashed border-slate-200 text-center text-xs text-slate-400">
-                    可将台账中的 Word / PDF / Excel 需求表拖入此处，AI 自动提取细分岗位纳入人岗匹配
+                    可将职位表中的 Word / PDF / Excel 需求文档拖入此处，AI 自动提取细分岗位纳入人岗匹配
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -1732,8 +1732,8 @@ export function DemandsPage({
       <Modal
         open={trashOpen}
         onClose={() => setTrashOpen(false)}
-        title="需求回收站"
-        subtitle="软删除的需求保留在此，可一键恢复；彻底删除将同时清除磁盘上的关联附件"
+        title="职位回收站"
+        subtitle="软删除的职位保留在此，可一键恢复；彻底删除将同时清除磁盘上的关联附件"
         maxWidth="max-w-2xl"
       >
         {loadingTrash ? (
@@ -1760,7 +1760,7 @@ export function DemandsPage({
                   <button
                     onClick={async () => {
                       await api.restoreDemand(d.id);
-                      toast('success', `已恢复需求「${d.company_name}」`);
+                      toast('success', `已恢复职位「${d.company_name}」`);
                       setTrashList((prev) => prev.filter((x) => x.id !== d.id));
                       await load();
                     }}
@@ -1779,7 +1779,7 @@ export function DemandsPage({
                       });
                       if (!ok) return;
                       await api.permanentDeleteDemand(d.id);
-                      toast('info', '已彻底清理该需求');
+                      toast('info', '已彻底清理该职位');
                       setTrashList((prev) => prev.filter((x) => x.id !== d.id));
                     }}
                     className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-medium hover:bg-rose-100"

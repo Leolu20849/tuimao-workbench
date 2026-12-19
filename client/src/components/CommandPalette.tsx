@@ -118,7 +118,7 @@ export function CommandPalette({
       {
         id: 'page-demands',
         group: 'pages',
-        title: '客户需求台账',
+        title: '职位管理',
         subtitle: '非专项与新专项 · Excel 预览增量导入',
         icon: <Briefcase className="w-4 h-4 text-slate-500" />,
         onSelect: () => {
@@ -187,7 +187,7 @@ export function CommandPalette({
       {
         id: 'act-import-demands',
         group: 'actions',
-        title: '导入 Excel 客户需求台账',
+        title: '导入 Excel 职位列表',
         subtitle: '两步预览确认流（支持跳过重复或增量 Upsert）',
         icon: <Upload className="w-4 h-4 text-indigo-600" />,
         onSelect: () => {
@@ -272,7 +272,7 @@ export function CommandPalette({
 
   const groupLabels: Record<CommandItem['group'], string> = {
     candidates: '候选人档案（回车直达详情抽屉）',
-    demands: '客户需求台账（回车直达详情抽屉）',
+    demands: '职位列表（回车直达详情抽屉）',
     actions: '快捷操作',
     pages: '切换工作区页面',
   };
@@ -305,7 +305,7 @@ export function CommandPalette({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索候选人姓名/院校/公司、客户需求方向，或输入指令直达页面..."
+            placeholder="搜索候选人姓名/院校/公司、职位方向，或输入指令直达页面..."
             className="flex-1 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none bg-transparent"
           />
           {query && (
@@ -326,7 +326,7 @@ export function CommandPalette({
         <div ref={listRef} className="max-h-[58vh] overflow-y-auto py-2">
           {items.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">
-              未找到与「{query}」匹配的候选人、需求或命令
+              未找到与「{query}」匹配的候选人、职位或命令
             </div>
           ) : (
             groupsOrder.map((grp) => {

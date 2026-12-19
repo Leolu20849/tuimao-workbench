@@ -139,7 +139,7 @@ export function MatchingPage({
   const runMatch = async (targetMode = mode, overrideId?: number) => {
     const id = overrideId ?? (targetMode === 'candidate' ? Number(selectedCandidateId) : Number(selectedDemandId));
     if (!id) {
-      toast('info', targetMode === 'candidate' ? '请先选择一位候选人' : '请先选择一个客户需求');
+      toast('info', targetMode === 'candidate' ? '请先选择一位候选人' : '请先选择一个目标职位');
       return;
     }
 
@@ -516,8 +516,8 @@ export function MatchingPage({
             options={demandOptions}
             value={selectedDemandId}
             onChange={(val) => setSelectedDemandId(val ? Number(val) : '')}
-            placeholder="搜索并选择一个在招客户需求（支持集团 / 公司 / 方向 / 地点）..."
-            emptyText="未找到匹配的客户需求"
+            placeholder="搜索并选择一个在招职位（支持集团 / 公司 / 方向 / 地点）..."
+            emptyText="未找到匹配的职位"
           />
         )}
 
@@ -747,7 +747,7 @@ export function MatchingPage({
                           : onOpenCandidate?.(item.candidate_id)
                       }
                       className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-blue-700 hover:border-blue-300 text-xs font-medium inline-flex items-center gap-1 transition-colors"
-                      title={mode === 'candidate' ? '打开该客户需求详情抽屉' : '打开该候选人详情抽屉'}
+                      title={mode === 'candidate' ? '打开该职位详情抽屉' : '打开该候选人详情抽屉'}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       详情
@@ -876,7 +876,7 @@ export function MatchingPage({
             {reportModal.item.confidential_alert && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                该客户需求标记为保密/脱敏（{reportModal.item.confidential_alert}），已自动默认开启盲推脱敏保护。
+                该职位标记为保密/脱敏（{reportModal.item.confidential_alert}），已自动默认开启盲推脱敏保护。
               </div>
             )}
 

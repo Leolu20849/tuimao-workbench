@@ -416,7 +416,7 @@ export function PipelinePage({
             onChange={(e) => setPriorityFilter(e.target.value)}
             className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white text-slate-700"
           >
-            <option value="all">全部需求优先级</option>
+            <option value="all">全部职位优先级</option>
             {PRIORITIES.map((p) => (
               <option key={p} value={p}>
                 {p}
@@ -429,7 +429,7 @@ export function PipelinePage({
               [
                 { key: 'all', label: '全部卡片' },
                 { key: 'stagnant', label: `停滞预警 (${stagnantCount})` },
-                { key: 'confidential', label: '仅保密需求' },
+                { key: 'confidential', label: '仅保密职位' },
                 { key: 'no_ai', label: '仅评述禁AI' },
               ] as const
             ).map((f) => (
@@ -614,7 +614,7 @@ export function PipelinePage({
                               {item.demand_priority === '重点关注' && <PriorityBadge priority={item.demand_priority} />}
                               {item.demand_is_confidential && (
                                 <span
-                                  title={item.demand_confidential_note || '保密需求'}
+                                  title={item.demand_confidential_note || '保密职位'}
                                   className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium"
                                 >
                                   <ShieldAlert className="w-2.5 h-2.5" /> 保密
@@ -800,14 +800,14 @@ export function PipelinePage({
                   className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-blue-400 hover:text-blue-700 font-medium inline-flex items-center gap-1.5 transition-colors"
                 >
                   <Briefcase className="w-3.5 h-3.5" />
-                  打开需求抽屉
+                  打开职位抽屉
                   <ExternalLink className="w-3 h-3 opacity-60" />
                 </button>
               </div>
               <div className="flex items-center gap-1.5">
                 {editingItem.demand_is_confidential && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold">
-                    <ShieldAlert className="w-3 h-3" /> 保密需求
+                    <ShieldAlert className="w-3 h-3" /> 保密职位
                   </span>
                 )}
                 {editingItem.demand_no_ai_comment && (

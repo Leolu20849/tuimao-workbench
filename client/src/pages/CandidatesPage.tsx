@@ -749,7 +749,7 @@ export function CandidatesPage({
   const handleRecommendFromDrawer = async (force = false) => {
     if (!selected) return;
     if (!toolDemandId) {
-      setToolHintError('请先在上方下拉框选择一个目标客户需求');
+      setToolHintError('请先在上方下拉框选择一个目标职位');
       return;
     }
     const demId = Number(toolDemandId);
@@ -1173,8 +1173,8 @@ export function CandidatesPage({
   const handleGenerateReport = () => {
     if (!selected) return;
     if (!toolDemandId) {
-      setToolHintError('请先在上方下拉框选择一个目标客户需求，再生成推荐报告');
-      toast('info', '请先选择目标客户需求');
+      setToolHintError('请先在上方下拉框选择一个目标职位，再生成推荐报告');
+      toast('info', '请先选择目标职位');
       return;
     }
     void runStreamTool(
@@ -1190,7 +1190,7 @@ export function CandidatesPage({
     if (!selected || !generatedOutput || generatedOutput.kind !== 'report') return;
     const demId = generatedOutput.demandId || (toolDemandId ? Number(toolDemandId) : 0);
     if (!demId) {
-      toast('info', '请先选择目标客户需求');
+      toast('info', '请先选择目标职位');
       return;
     }
     setSavingReport(true);
@@ -1215,8 +1215,8 @@ export function CandidatesPage({
     if (!selected) return;
     const demId = generatedOutput?.demandId || (toolDemandId ? Number(toolDemandId) : 0);
     if (!demId) {
-      setToolHintError('请先选择目标客户需求，再导出 Word 推荐报告');
-      toast('info', '请先选择目标客户需求');
+      setToolHintError('请先选择目标职位，再导出 Word 推荐报告');
+      toast('info', '请先选择目标职位');
       return;
     }
     setExportingDocx(true);
@@ -3583,7 +3583,7 @@ export function CandidatesPage({
                       }
                       className="text-[11px] text-emerald-700 hover:underline font-medium"
                     >
-                      加载该需求已存报告
+                      加载该职位已存报告
                     </button>
                   )}
                 </div>
@@ -3604,7 +3604,7 @@ export function CandidatesPage({
                       toolHintError ? 'border-rose-400 ring-1 ring-rose-200' : 'border-slate-200'
                     }`}
                   >
-                    <option value="">选择目标客户需求（生成话术 / 导出 Word 报告 / 发起推荐）...</option>
+                    <option value="">选择目标职位（生成话术 / 导出 Word 报告 / 发起推荐）...</option>
                     {demands.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.group_name ? `${d.group_name}-` : ''}
@@ -3634,7 +3634,7 @@ export function CandidatesPage({
                     className="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-40 flex items-center gap-1.5"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    推荐至该需求
+                    推荐至该职位
                   </button>
                 </div>
 
@@ -3700,7 +3700,7 @@ export function CandidatesPage({
                   {activeToolDemand?.is_confidential === 1 && (
                     <div className="flex items-center gap-1.5 text-[11px] text-rose-700">
                       <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                      当前目标需求标记为保密需求，已自动默认开启「盲推脱敏」（自动隐藏真名、联系方式与现公司名）。
+                      当前目标职位标记为保密职位，已自动默认开启「盲推脱敏」（自动隐藏真名、联系方式与现公司名）。
                     </div>
                   )}
 
@@ -3708,7 +3708,7 @@ export function CandidatesPage({
                     <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 space-y-1.5">
                       <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900">
                         <FileWarning className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        候选人原始自评（该需求红线：禁止 AI 改写，导出 Word 将原样置入评述专区）
+                        候选人原始自评（该职位红线：禁止 AI 改写，导出 Word 将原样置入评述专区）
                       </div>
                       <textarea
                         rows={2}

@@ -385,7 +385,7 @@ export function DashboardPage({
   const funnelCards = [
     { label: '累计触达消息', value: funnel.outreach_total, icon: Send, color: 'text-blue-600 bg-blue-50' },
     { label: '人才库简历', value: funnel.candidates_total, icon: Users, color: 'text-indigo-600 bg-indigo-50' },
-    { label: '在招客户需求', value: funnel.active_demands, icon: Briefcase, color: 'text-slate-700 bg-slate-100' },
+    { label: '在招职位', value: funnel.active_demands, icon: Briefcase, color: 'text-slate-700 bg-slate-100' },
     { label: '累计推荐', value: funnel.recommended, icon: Sparkles, color: 'text-violet-600 bg-violet-50' },
     { label: '进入面试', value: funnel.interviewing, icon: CalendarCheck, color: 'text-amber-600 bg-amber-50' },
     { label: '谈薪 / Offer', value: funnel.salary_talk, icon: BadgeDollarSign, color: 'text-orange-600 bg-orange-50' },
@@ -936,19 +936,19 @@ export function DashboardPage({
               onClick={() => onNavigate('demands')}
               className="text-xs font-medium text-blue-600 hover:text-blue-700 flex items-center gap-1"
             >
-              全部需求 <ArrowRight className="w-3.5 h-3.5" />
+              全部职位 <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
           {gapDemands.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center py-12 text-center">
               <Briefcase className="w-8 h-8 text-slate-300 mb-2" />
-              <p className="text-xs text-slate-500">暂无重点关注需求，去「客户需求台账」一键导入你的 Excel 吧</p>
+              <p className="text-xs text-slate-500">暂无重点关注职位，去「职位管理」一键导入你的 Excel 吧</p>
               <button
                 onClick={() => onNavigate('demands')}
                 className="mt-3 px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium"
               >
-                导入台账
+                导入职位列表
               </button>
             </div>
           ) : (
@@ -1135,7 +1135,7 @@ export function DashboardPage({
               </select>
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">关联客户需求（可选）</label>
+              <label className="block font-medium text-slate-700 mb-1">关联职位（可选）</label>
               <select
                 value={newTask.demand_id}
                 onChange={(e) => setNewTask({ ...newTask, demand_id: e.target.value })}

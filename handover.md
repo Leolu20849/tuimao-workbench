@@ -1,10 +1,10 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 20:18
+> 最后更新：2026-12-19 20:25
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
-- 客户需求台账（非专项 / 新专项）统一归档、Excel 一键导入、附件文档 AI 提炼与保密红线标红
+- 职位管理（非专项 / 新专项）统一归档、Excel 一键导入、附件文档 AI 提炼与保密红线标红
 - 人才库 8 大核心字段（跟进状态、最高学历、毕业院校、QS/985/211 院校属性、工作年限、性别、年龄、期望薪酬区间）及专项字段追踪
 - 简历多模态批量解析与院校属性自动打标
 - 微信沟通截图/文字 `Cmd+V` 粘贴自动更新跟进进度
@@ -54,7 +54,7 @@
    ```
 3. **首次使用建议顺序**：
    - 进入「模型与提醒」→ 在 **MiniMax（国内站）** 卡片填入你的 API Key → 点击「测试连通」→「保存」。
-   - 进入「客户需求台账」→ 点击「导入 Excel 台账」直接上传你现有的完整 Excel 文件。
+   - 进入「职位管理」→ 点击「导入 Excel 职位列表」直接上传你现有的完整 Excel 文件。
    - 进入「人才库」→ 点击「批量上传 / 解析简历」拖入 PDF/Word/图片简历即可开始「一鱼多吃」匹配。
 
 ## 4. 关键决策与避坑记录
@@ -91,7 +91,7 @@
   - **前端全面打磨（`Leolu20849/polish-frontend-e2e`）**：
     - 全局基础设施：彻底清零全站 `window.alert/confirm`，落地统一右上角堆叠 `ToastProvider`/`useToast` 与支持 `Esc`/危险红主按钮的 `ConfirmDialog`；落地完整 URL Hash 深链接路由（`#/dashboard`、`#/pipeline`、`#/demands/:id`、`#/candidates/:id`、`#/matching`、`#/settings`）确保刷新/前进后退与 Chrome 插件跳转自动打开对应详情抽屉；新增全局 `Cmd+K` 命令面板（`CommandPalette.tsx`）实时检索候选人/需求与快捷操作；补齐 192px/512px/180px PWA 图标与 `manifest.json`；配置 Vite 分块构建实现零警告打包。
     - 新增「全局推进看板（`PipelinePage.tsx`）」：6 列在途看板（待推荐/已推荐/面试中/谈薪中/Offer/已入职）+ 已淘汰归档视图、HTML5 跨列拖拽乐观更新与失败回滚、`days_in_stage` 停滞预警、预约面试时间与客户反馈编辑弹窗、撤回推荐二次确认及侧边栏在途徽章联动。
-    - 5 大核心页面全面升级：`CandidatesPage` 落地 300ms 防抖搜索、可折叠多维高级筛选条、表格多选 + 悬浮批量改状态栏、一键导出 Excel 及实时 SSE 逐份解析进度条（含扫描 PDF 视觉 OCR 徽标）；`DemandsPage` 落地 300ms 防抖搜索与两步预览确认 Excel 导入流（skip/upsert）；`MatchingPage` 封装键盘友好 `SearchableSelect` 模糊搜索下拉替代原生 `<select>`，匹配卡片一键直达加入待推荐/标记已推荐/破冰话术弹窗/Word 报告/详情抽屉；`DashboardPage` 新增周期漏斗切换胶囊并修复快捷打卡后 14 天趋势柱状图实时同步；`SettingsPage` 适配脱敏密钥与显式清除密钥，新增「LLM 调用与 Token 用量统计」可视化卡片与 `/api/health` 运行状态条。
+    - 5 大核心页面全面升级：`CandidatesPage` 落地 300ms 防抖搜索、可折叠多维高级筛选条、表格多选 + 悬浮批量改状态栏、一键导出 Excel 及实时 SSE 逐份解析进度条（含扫描 PDF 视觉 OCR 徽标）；`DemandsPage` 落地 300ms 防抖搜索与两步预览确认 Excel 导入流（skip/upsert），并将面向用户的「客户需求台账」及配套「需求台账」文案全站统一更名为书面化的「职位管理」/「职位列表」（不改动数据库表名、API 路由与代码变量名）；`MatchingPage` 封装键盘友好 `SearchableSelect` 模糊搜索下拉替代原生 `<select>`，匹配卡片一键直达加入待推荐/标记已推荐/破冰话术弹窗/Word 报告/详情抽屉；`DashboardPage` 新增周期漏斗切换胶囊并修复快捷打卡后 14 天趋势柱状图实时同步；`SettingsPage` 适配脱敏密钥与显式清除密钥，新增「LLM 调用与 Token 用量统计」可视化卡片与 `/api/health` 运行状态条。
   - **端到端验收**：`client`（`tsc` + Vite 零错误零警告）、`server`（`tsc` + 29/29 单测全绿）；在独立临时端口 `3899`（不影响 `3888`）使用真实 Headless Chrome + CDP 依次验收 `#/dashboard`、`#/pipeline`、`#/demands`、`#/candidates`、`#/candidates/1`（深链接自动打开抽屉）、`#/demands/1`、`#/matching`、`#/settings`、⌘K 命令面板及 PWA 静态资源，实现 **0 console error、0 uncaught exception、0 失败的 4xx/5xx API 请求**。
 
 ## 5. 下一步待办 / 可选扩展

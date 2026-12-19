@@ -42,8 +42,8 @@ import { Modal, SkeletonBlock, useToast } from '../components/ui';
 
 const LLM_SCENE_LABELS: Record<string, string> = {
   resume_parse: '简历多模态解析',
-  demand_parse: '客户需求 AI 提炼',
-  demand_attachment: '需求附件提炼',
+  demand_parse: '职位需求 AI 提炼',
+  demand_attachment: '职位附件提炼',
   match_candidate: '人找岗（一鱼多吃）',
   match_demand: '岗找人（库内捞人）',
   outreach: '破冰话术生成',
