@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import * as XLSX from 'xlsx';
+import XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import { callLLMJson, ChatMessage, ChatMessagePart, getActiveProvider } from './llm.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
@@ -635,6 +635,18 @@ export async function extractTextFromFile(filePath: string, mimeType = ''): Prom
   if (ext === '.doc' || mimeType === 'application/msword') {
     if (process.platform !== 'darwin') {
       throw new Error('当前系统不支持直接解析旧版 .doc 二进制 Word 文件，请先另存为 .docx 或 PDF 后重新上传');
+    }
+    // Validate magic bytes: real .doc is OLE2 (D0 CF 11 E0), RTF ({\rtf), DOCX/ZIP (PK), or HTML/XML (<)
+    const head = fs.readFileSync(filePath).subarray(0, 16);
+    const isOle2 =
+      head.length >= 4 && head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0;
+    const headAscii = head.toString('utf-8').trimStart();
+    const isRtfOrHtmlOrZip =
+      headAscii.startsWith('{\\rtf') ||
+      headAscii.startsWith('<') ||
+      (head.length >= 2 && head[0] === 0x50 && head[1] === 0x4b);
+    if (!isOle2 && !isRtfOrHtmlOrZip) {
+      throw new Error('旧版 .doc 文件格式无效或已损坏，请确认文件完整或在 Word/WPS 中另存为 .docx 后重试');
     }
     try {
       const { stdout } = await execFileAsync('/usr/bin/textutil', ['-convert', 'txt', '-stdout', filePath], {

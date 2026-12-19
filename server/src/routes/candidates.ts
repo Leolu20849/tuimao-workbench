@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import * as XLSX from 'xlsx';
+import XLSX from 'xlsx';
 import { AUDIO_DIR, db, runInTransaction, SCREENSHOTS_DIR, syncCandidateIndex, UPLOADS_DIR } from '../db/database.js';
 import {
   recomputeCandidateStatusFromRecommendations,
