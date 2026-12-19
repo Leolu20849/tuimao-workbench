@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "腿毛工作台 · 猎头伴侣雷达",
+  "short_name": "腿毛雷达",
+  "version": "1.0.0",
+  "description": "100% 本地化猎头伴侣插件：支持 BOSS/猎聘/脉脉/领英/高校主页一键采集、实时查重防撞单、Top 3 重点缺口匹配雷达与脱敏破冰话术。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "打开腿毛工作台伴侣雷达",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "tabs",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:3888/*",
+    "http://localhost:3888/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.zhipin.com/*",
+        "*://*.liepin.com/*",
+        "*://*.maimai.cn/*",
+        "*://*.linkedin.com/*",
+        "*://scholar.google.com/*",
+        "*://scholar.google.com.hk/*",
+        "*://scholar.google.co.uk/*",
+        "*://*.edu/*",
+        "*://*.edu.cn/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
