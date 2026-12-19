@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +32,158 @@ function ensureColumn(table: string, column: string, definition: string): void {
   if (!cols.some((c) => c.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+}
+
+/**
+ * Preprocess mixed Chinese + English text into space-delimited tokens suitable for SQLite FTS5 unicode61:
+ * - Preserves English/alphanumeric terms (e.g. "QS100", "LLM", "CUDA", "C9", "985")
+ * - Generates Chinese character 2-grams over contiguous Han sequences (plus full 2-4 char words)
+ *   so substring, boolean (AND/OR), and phrase matching work accurately on Chinese text.
+ */
+export function tokenizeForFts(raw: unknown): string {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+
+  const tokens: string[] = [];
+
+  // Extract alphanumeric / technical tokens (keep +, #, _ inside words split cleanly for unicode61)
+  const enMatches = text.match(/[A-Za-z0-9]+/g);
+  if (enMatches) {
+    for (const tk of enMatches) {
+      tokens.push(tk.toLowerCase());
+    }
+  }
+
+  // Extract contiguous Chinese runs and emit 2-grams (and single chars for 1-char runs)
+  const cnRuns = text.match(/[\u4e00-\u9fff]+/g);
+  if (cnRuns) {
+    for (const run of cnRuns) {
+      if (run.length === 1) {
+        tokens.push(run);
+      } else {
+        for (let i = 0; i <= run.length - 2; i++) {
+          tokens.push(run.slice(i, i + 2));
+        }
+        if (run.length >= 3 && run.length <= 4) {
+          tokens.push(run);
+        }
+      }
+    }
+  }
+
+  return tokens.join(' ');
+}
+
+function parseJsonStringArray(raw: unknown): string {
+  if (Array.isArray(raw)) return raw.map(String).join(' ');
+  try {
+    const parsed = JSON.parse(String(raw || '[]'));
+    return Array.isArray(parsed) ? parsed.map(String).join(' ') : String(raw || '');
+  } catch {
+    return String(raw || '');
+  }
+}
+
+export function syncCandidateIndex(candidateId: number): void {
+  const id = Number(candidateId);
+  if (!Number.isFinite(id) || id <= 0) return;
+
+  db.prepare('DELETE FROM candidates_fts WHERE candidate_id = ?').run(id);
+
+  const row = db
+    .prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL')
+    .get(id) as any;
+
+  if (!row) {
+    // Soft-deleted or permanently deleted: remove any stale embedding too
+    db.prepare("DELETE FROM embeddings WHERE entity_type = 'candidate' AND entity_id = ?").run(id);
+    return;
+  }
+
+  const skillsText = parseJsonStringArray(row.skills);
+  const schoolTagsText = parseJsonStringArray(row.school_tags);
+  const talentTypesText = parseJsonStringArray(row.talent_types);
+  const eduText = (() => {
+    try {
+      const arr = JSON.parse(row.education_history || '[]');
+      if (!Array.isArray(arr)) return '';
+      return arr.map((e: any) => `${e.degree || ''} ${e.school || ''} ${e.major || ''}`).join(' ');
+    } catch {
+      return '';
+    }
+  })();
+
+  db.prepare(`
+    INSERT INTO candidates_fts (
+      candidate_id, name, current_company, current_title, university,
+      highest_degree, skills, location, notes, raw_resume_text
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    tokenizeForFts(row.name),
+    tokenizeForFts(row.current_company),
+    tokenizeForFts(row.current_title),
+    tokenizeForFts(`${row.university || ''} ${schoolTagsText} ${eduText}`),
+    tokenizeForFts(`${row.highest_degree || ''} ${talentTypesText}`),
+    tokenizeForFts(skillsText),
+    tokenizeForFts(row.location),
+    tokenizeForFts(`${row.summary || ''} ${row.notes || ''}`),
+    tokenizeForFts(String(row.raw_resume_text || '').slice(0, 30000))
+  );
+}
+
+export function syncDemandIndex(demandId: number): void {
+  const id = Number(demandId);
+  if (!Number.isFinite(id) || id <= 0) return;
+
+  db.prepare('DELETE FROM demands_fts WHERE demand_id = ?').run(id);
+
+  const row = db
+    .prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL')
+    .get(id) as any;
+
+  if (!row) {
+    db.prepare("DELETE FROM embeddings WHERE entity_type = 'demand' AND entity_id = ?").run(id);
+    return;
+  }
+
+  db.prepare(`
+    INSERT INTO demands_fts (
+      demand_id, group_name, company_name, directions, requirements, notes, doc_summary
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    tokenizeForFts(row.group_name),
+    tokenizeForFts(`${row.company_name || ''} ${row.location || ''}`),
+    tokenizeForFts(row.directions),
+    tokenizeForFts(`${row.requirements || ''} ${row.school_requirement || ''} ${row.min_degree || ''}`),
+    tokenizeForFts(row.notes),
+    tokenizeForFts(String(row.doc_summary || '').slice(0, 20000))
+  );
+}
+
+export function rebuildAllSearchIndexes(): { candidatesIndexed: number; demandsIndexed: number } {
+  db.exec('DELETE FROM candidates_fts;');
+  db.exec('DELETE FROM demands_fts;');
+
+  const candIds = db
+    .prepare('SELECT id FROM candidates WHERE deleted_at IS NULL')
+    .all() as Array<{ id: number }>;
+  for (const row of candIds) {
+    syncCandidateIndex(row.id);
+  }
+
+  const demIds = db
+    .prepare('SELECT id FROM demands WHERE deleted_at IS NULL')
+    .all() as Array<{ id: number }>;
+  for (const row of demIds) {
+    syncDemandIndex(row.id);
+  }
+
+  return {
+    candidatesIndexed: candIds.length,
+    demandsIndexed: demIds.length,
+  };
 }
 
 export function initDatabase(): void {
@@ -182,14 +335,110 @@ export function initDatabase(): void {
   ensureColumn('candidates', 'birth_year', 'INTEGER');
   ensureColumn('candidates', 'education_history', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'deleted_at', 'TEXT DEFAULT NULL');
+  ensureColumn('daily_checkins', 'maimai_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('daily_checkins', 'wechat_count', 'INTEGER NOT NULL DEFAULT 0');
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_demands_deleted_at ON demands(deleted_at);
     CREATE INDEX IF NOT EXISTS idx_candidates_deleted_at ON candidates(deleted_at);
+
+    -- Phase 2A: FTS5 Full-Text Search virtual tables (with Chinese 2-gram + English preprocessing)
+    CREATE VIRTUAL TABLE IF NOT EXISTS candidates_fts USING fts5(
+      candidate_id UNINDEXED,
+      name,
+      current_company,
+      current_title,
+      university,
+      highest_degree,
+      skills,
+      location,
+      notes,
+      raw_resume_text,
+      tokenize = 'unicode61'
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS demands_fts USING fts5(
+      demand_id UNINDEXED,
+      group_name,
+      company_name,
+      directions,
+      requirements,
+      notes,
+      doc_summary,
+      tokenize = 'unicode61'
+    );
+
+    -- Phase 2A: Semantic Vector Embeddings table
+    CREATE TABLE IF NOT EXISTS embeddings (
+      entity_type TEXT NOT NULL, -- 'candidate' | 'demand'
+      entity_id INTEGER NOT NULL,
+      model TEXT NOT NULL DEFAULT '',
+      dims INTEGER NOT NULL DEFAULT 0,
+      vector BLOB NOT NULL,
+      content_hash TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      PRIMARY KEY (entity_type, entity_id)
+    );
+
+    -- Phase 2A: Background Pre-Match Alerts table
+    CREATE TABLE IF NOT EXISTS match_alerts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      candidate_id INTEGER NOT NULL,
+      demand_id INTEGER NOT NULL,
+      score INTEGER NOT NULL,
+      reasons TEXT NOT NULL DEFAULT '[]',
+      trigger_source TEXT NOT NULL DEFAULT 'candidate_created', -- 'candidate_created' | 'demand_created'
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE,
+      FOREIGN KEY (demand_id) REFERENCES demands(id) ON DELETE CASCADE,
+      UNIQUE(candidate_id, demand_id)
+    );
+
+    -- Phase 2A: Daily Action Engine / Follow-up Tasks table
+    CREATE TABLE IF NOT EXISTS follow_up_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      task_type TEXT NOT NULL DEFAULT 'follow_up', -- 'follow_up' | 'client_nudge' | 'interview_prep' | 'stale_demand' | 'guarantee_check' | 'custom'
+      candidate_id INTEGER,
+      demand_id INTEGER,
+      recommendation_id INTEGER,
+      due_at TEXT NOT NULL,
+      priority TEXT NOT NULL DEFAULT 'normal', -- 'high' | 'normal' | 'low'
+      status TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'done' | 'snoozed' | 'dismissed'
+      note TEXT DEFAULT '',
+      source_key TEXT DEFAULT NULL,
+      notified_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE SET NULL,
+      FOREIGN KEY (demand_id) REFERENCES demands(id) ON DELETE SET NULL,
+      FOREIGN KEY (recommendation_id) REFERENCES recommendations(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_match_alerts_unread ON match_alerts(is_read, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_follow_up_tasks_source_key ON follow_up_tasks(source_key) WHERE source_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_follow_up_tasks_status_due ON follow_up_tasks(status, due_at);
   `);
 
   refreshHistoricalSchoolTags();
   seedDefaultProvidersAndSettings();
+  ensureSearchIndexesSynced();
+}
+
+function ensureSearchIndexesSynced(): void {
+  const activeCands = (
+    db.prepare('SELECT COUNT(*) as c FROM candidates WHERE deleted_at IS NULL').get() as { c: number }
+  ).c;
+  const ftsCands = (db.prepare('SELECT COUNT(*) as c FROM candidates_fts').get() as { c: number }).c;
+  const activeDems = (
+    db.prepare('SELECT COUNT(*) as c FROM demands WHERE deleted_at IS NULL').get() as { c: number }
+  ).c;
+  const ftsDems = (db.prepare('SELECT COUNT(*) as c FROM demands_fts').get() as { c: number }).c;
+
+  if (activeCands !== ftsCands || activeDems !== ftsDems) {
+    rebuildAllSearchIndexes();
+  }
 }
 
 export function refreshHistoricalSchoolTags(): number {
@@ -310,14 +559,31 @@ function seedDefaultProvidersAndSettings(): void {
     ['reminder_enabled', 'true'],
     ['reminder_times', '["09:30","14:30","17:30"]'],
     ['stale_demand_days', '5'],
+    ['client_nudge_days', '3'],
     ['backup_dir', ''],
     ['backup_keep_days', '14'],
+    ['embedding_base_url', ''],
+    ['embedding_api_key', ''],
+    ['embedding_model', 'bge-m3'],
   ];
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)');
   for (const [k, v] of defaultSettings) {
     insertSetting.run(k, v);
   }
+
+  // Ensure a random 32-byte hex extension pairing token exists on first boot
+  const existingToken = getSetting('extension_token', '').trim();
+  if (!existingToken) {
+    const token = crypto.randomBytes(32).toString('hex');
+    setSetting('extension_token', token);
+  }
+}
+
+export function generateExtensionToken(): string {
+  const token = crypto.randomBytes(32).toString('hex');
+  setSetting('extension_token', token);
+  return token;
 }
 
 export function getSetting(key: string, fallback = ''): string {

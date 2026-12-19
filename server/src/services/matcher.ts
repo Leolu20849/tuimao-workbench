@@ -1,6 +1,7 @@
 import { db } from '../db/database.js';
 import { callLLM, callLLMJson, callLLMStream, getActiveProvider } from './llm.js';
 import { computeEffectiveAge, extractHardRulesFromText } from './parser.js';
+import { computeHybridRecallScores, upsertEntityEmbedding } from './search.js';
 
 export interface HardCheckItem {
   label: string;
@@ -445,12 +446,30 @@ export async function matchDemandsForCandidate(
     return { mode: 'local_rules', scannedCount: 0, excludedCount, results: [] };
   }
 
-  // Evaluate deterministic hard rules + Chinese/English keyword score for every eligible demand
+  // Evaluate deterministic hard rules + Hybrid retrieval (FTS5 BM25 + Cosine Vector + local 2-gram)
+  const candQueryText = [
+    candidate.current_title,
+    candidate.current_company,
+    parseJsonArray(candidate.skills).join(' '),
+    candidate.summary,
+    String(candidate.raw_resume_text || '').slice(0, 1200),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const eligibleIds = new Set<number>(eligibleDemands.map((d) => d.id));
+  const hybridScores = computeHybridRecallScores('candidate', candidateId, candQueryText, 'demand', eligibleIds);
+
   const evaluated = eligibleDemands.map((d) => {
     const hard = evaluateHardRules(candidate, d);
     const kwScore = computeLocalKeywordScore(candidate, d);
+    const hybridEntry = hybridScores.get(d.id);
+    const retrievalScore = hybridEntry
+      ? hybridEntry.vectorScore !== null
+        ? Math.round(kwScore * 0.4 + hybridEntry.ftsScore * 0.25 + hybridEntry.vectorScore * 0.35)
+        : Math.round(kwScore * 0.65 + hybridEntry.ftsScore * 0.35)
+      : kwScore;
     const priorityBoost = d.priority === '重点关注' ? 6 : 0;
-    const localScore = Math.max(10, Math.min(98, kwScore + hard.ruleBonus + priorityBoost - (hard.hardPass ? 0 : 25)));
+    const localScore = Math.max(10, Math.min(98, retrievalScore + hard.ruleBonus + priorityBoost - (hard.hardPass ? 0 : 25)));
     return { demand: d, hard, localScore, existingStage: recStageByDemand.get(d.id) || null };
   });
 
@@ -600,10 +619,27 @@ export async function matchCandidatesForDemand(
     return { mode: 'local_rules', scannedCount: 0, excludedCount, results: [] };
   }
 
+  const demandQueryText = [
+    demand.directions,
+    demand.requirements,
+    demand.doc_summary,
+    demand.company_name,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const eligibleCandIds = new Set<number>(eligibleCandidates.map((c) => c.id));
+  const hybridScores = computeHybridRecallScores('demand', demandId, demandQueryText, 'candidate', eligibleCandIds);
+
   const evaluated = eligibleCandidates.map((c) => {
     const hard = evaluateHardRules(c, demand);
     const kwScore = computeLocalKeywordScore(c, demand);
-    const localScore = Math.max(10, Math.min(98, kwScore + hard.ruleBonus - (hard.hardPass ? 0 : 25)));
+    const hybridEntry = hybridScores.get(c.id);
+    const retrievalScore = hybridEntry
+      ? hybridEntry.vectorScore !== null
+        ? Math.round(kwScore * 0.4 + hybridEntry.ftsScore * 0.25 + hybridEntry.vectorScore * 0.35)
+        : Math.round(kwScore * 0.65 + hybridEntry.ftsScore * 0.35)
+      : kwScore;
+    const localScore = Math.max(10, Math.min(98, retrievalScore + hard.ruleBonus - (hard.hardPass ? 0 : 25)));
     return { candidate: c, hard, localScore, existingStage: recStageByCand.get(c.id) || null };
   });
 
@@ -895,4 +931,286 @@ export async function streamRecommendationReport(
     onThinking: callbacks.onThinking,
     onChunk: callbacks.onChunk,
   });
+}
+
+export interface FastDemandMatchItem {
+  demand_id: number;
+  company_name: string;
+  group_name: string;
+  category: string;
+  priority: string;
+  location: string;
+  directions: string;
+  score: number;
+  hardPass: boolean;
+  hardFails: string[];
+  reasons: string[];
+  is_confidential: boolean;
+  no_ai_comment: boolean;
+  alreadyRecommendedStage: string | null;
+}
+
+/**
+ * Fast, synchronous (<100ms, zero LLM) demand matching for a candidate profile.
+ * Used by both Chrome Extension Radar and background pre-match alerts.
+ */
+export function fastMatchDemandsForCandidate(
+  candidateLike: Record<string, any>,
+  options?: { limit?: number; excludeRecommended?: boolean; candidateId?: number | null }
+): FastDemandMatchItem[] {
+  const limit = options?.limit ?? 3;
+  const excludeRecommended = Boolean(options?.excludeRecommended);
+  const candidateId = options?.candidateId ?? (candidateLike.id ? Number(candidateLike.id) : null);
+
+  const activeDemands = db
+    .prepare(
+      `SELECT * FROM demands WHERE deleted_at IS NULL AND priority != '已停止'
+       ORDER BY CASE priority WHEN '重点关注' THEN 1 WHEN '佛系推进' THEN 2 ELSE 3 END, id ASC`
+    )
+    .all() as any[];
+
+  if (activeDemands.length === 0) return [];
+
+  const recStageByDemand = new Map<number, string>();
+  if (candidateId) {
+    const existingRecs = db
+      .prepare('SELECT demand_id, stage FROM recommendations WHERE candidate_id = ?')
+      .all(candidateId) as Array<{ demand_id: number; stage: string }>;
+    for (const r of existingRecs) recStageByDemand.set(r.demand_id, r.stage);
+  }
+
+  const eligibleDemands = activeDemands.filter((d) => {
+    const stage = recStageByDemand.get(d.id);
+    if (excludeRecommended && stage && EXCLUDED_REC_STAGES.has(stage)) return false;
+    return true;
+  });
+
+  if (eligibleDemands.length === 0) return [];
+
+  const candQueryText = [
+    candidateLike.current_title,
+    candidateLike.current_company,
+    parseJsonArray(candidateLike.skills).join(' '),
+    candidateLike.summary,
+    String(candidateLike.raw_resume_text || '').slice(0, 1200),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const eligibleIds = new Set<number>(eligibleDemands.map((d) => d.id));
+  const hybridScores = computeHybridRecallScores('candidate', candidateId, candQueryText, 'demand', eligibleIds);
+
+  const scored = eligibleDemands.map((d) => {
+    const hard = evaluateHardRules(candidateLike, d);
+    const kwScore = computeLocalKeywordScore(candidateLike, d);
+    const hybridEntry = hybridScores.get(d.id);
+    const retrievalScore = hybridEntry
+      ? hybridEntry.vectorScore !== null
+        ? Math.round(kwScore * 0.4 + hybridEntry.ftsScore * 0.25 + hybridEntry.vectorScore * 0.35)
+        : Math.round(kwScore * 0.65 + hybridEntry.ftsScore * 0.35)
+      : kwScore;
+    const priorityBoost = d.priority === '重点关注' ? 8 : 0;
+    const score = Math.max(10, Math.min(99, retrievalScore + hard.ruleBonus + priorityBoost - (hard.hardPass ? 0 : 28)));
+
+    const hardFails = hard.checks.filter((c) => c.status === 'fail').map((c) => `${c.label}：${c.detail}`);
+    const reasons: string[] = [];
+    for (const c of hard.checks) {
+      if (c.status === 'pass') reasons.push(`${c.label}(${c.detail})`);
+    }
+    if (hybridEntry && hybridEntry.vectorScore !== null && hybridEntry.vectorScore >= 55) {
+      reasons.push(`语义向量契合 ${hybridEntry.vectorScore}%`);
+    } else if (kwScore >= 55 || (hybridEntry && hybridEntry.ftsScore >= 55)) {
+      reasons.push(`技术方向高度契合`);
+    }
+    if (d.priority === '重点关注') {
+      reasons.push('重点关注缺口岗');
+    }
+
+    return {
+      demand_id: d.id,
+      company_name: d.company_name,
+      group_name: d.group_name || '',
+      category: d.category,
+      priority: d.priority,
+      location: d.location || '',
+      directions: d.directions || '',
+      score,
+      hardPass: hard.hardPass,
+      hardFails,
+      reasons: reasons.slice(0, 4),
+      is_confidential: Boolean(d.is_confidential),
+      no_ai_comment: Boolean(d.no_ai_comment),
+      alreadyRecommendedStage: recStageByDemand.get(d.id) || null,
+    };
+  });
+
+  scored.sort((a, b) => {
+    if (a.hardPass !== b.hardPass) return a.hardPass ? -1 : 1;
+    if (b.score !== a.score) return b.score - a.score;
+    return a.priority === '重点关注' ? -1 : 1;
+  });
+
+  return scored.slice(0, limit);
+}
+
+/**
+ * Background pre-match for a newly created candidate.
+ * Writes Top 3 high-score (>= 80, hardPass, not already recommended) pairs into match_alerts.
+ */
+export function runPreMatchForCandidate(candidateId: number, threshold = 80): number {
+  const candidate = db
+    .prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL')
+    .get(candidateId) as any;
+  if (!candidate || candidate.status === '暂不考虑') return 0;
+
+  const matches = fastMatchDemandsForCandidate(candidate, {
+    limit: 6,
+    excludeRecommended: true,
+    candidateId,
+  });
+
+  const qualified = matches.filter((m) => m.hardPass && m.score >= threshold && !m.alreadyRecommendedStage).slice(0, 3);
+  if (qualified.length === 0) return 0;
+
+  const stmt = db.prepare(`
+    INSERT INTO match_alerts (candidate_id, demand_id, score, reasons, trigger_source, is_read, created_at)
+    VALUES (?, ?, ?, ?, 'candidate_created', 0, datetime('now', 'localtime'))
+    ON CONFLICT(candidate_id, demand_id) DO UPDATE SET
+      score = CASE WHEN excluded.score > match_alerts.score THEN excluded.score ELSE match_alerts.score END,
+      reasons = excluded.reasons
+  `);
+
+  let inserted = 0;
+  for (const m of qualified) {
+    stmt.run(candidateId, m.demand_id, m.score, JSON.stringify(m.reasons));
+    inserted++;
+  }
+  return inserted;
+}
+
+/**
+ * Background pre-match for a newly created priority demand.
+ * Writes Top 3 high-score (>= 80, hardPass, not already recommended) pairs into match_alerts.
+ */
+export function runPreMatchForDemand(demandId: number, threshold = 80): number {
+  const demand = db
+    .prepare("SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL AND priority = '重点关注'")
+    .get(demandId) as any;
+  if (!demand) return 0;
+
+  const candidates = db
+    .prepare("SELECT * FROM candidates WHERE deleted_at IS NULL AND status != '暂不考虑' ORDER BY updated_at DESC")
+    .all() as any[];
+  if (candidates.length === 0) return 0;
+
+  const existingRecs = db
+    .prepare('SELECT candidate_id, stage FROM recommendations WHERE demand_id = ?')
+    .all(demandId) as Array<{ candidate_id: number; stage: string }>;
+  const excludedCandIds = new Set<number>(
+    existingRecs.filter((r) => EXCLUDED_REC_STAGES.has(r.stage)).map((r) => r.candidate_id)
+  );
+
+  const eligible = candidates.filter((c) => !excludedCandIds.has(c.id));
+  if (eligible.length === 0) return 0;
+
+  const demandQueryText = [demand.directions, demand.requirements, demand.doc_summary, demand.company_name]
+    .filter(Boolean)
+    .join(' ');
+  const eligibleIds = new Set<number>(eligible.map((c) => c.id));
+  const hybridScores = computeHybridRecallScores('demand', demandId, demandQueryText, 'candidate', eligibleIds);
+
+  const scored = eligible.map((c) => {
+    const hard = evaluateHardRules(c, demand);
+    const kwScore = computeLocalKeywordScore(c, demand);
+    const hybridEntry = hybridScores.get(c.id);
+    const retrievalScore = hybridEntry
+      ? hybridEntry.vectorScore !== null
+        ? Math.round(kwScore * 0.4 + hybridEntry.ftsScore * 0.25 + hybridEntry.vectorScore * 0.35)
+        : Math.round(kwScore * 0.65 + hybridEntry.ftsScore * 0.35)
+      : kwScore;
+    const priorityBoost = 8; // 重点关注
+    const score = Math.max(10, Math.min(99, retrievalScore + hard.ruleBonus + priorityBoost - (hard.hardPass ? 0 : 28)));
+    const reasons = hard.checks.filter((ch) => ch.status === 'pass').map((ch) => `${ch.label}(${ch.detail})`);
+    if (kwScore >= 55 || (hybridEntry && hybridEntry.ftsScore >= 55)) {
+      reasons.push('技术方向高度契合');
+    }
+    return { candidateId: c.id, score, hardPass: hard.hardPass, reasons: reasons.slice(0, 4) };
+  });
+
+  const qualified = scored
+    .filter((s) => s.hardPass && s.score >= threshold)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  const stmt = db.prepare(`
+    INSERT INTO match_alerts (candidate_id, demand_id, score, reasons, trigger_source, is_read, created_at)
+    VALUES (?, ?, ?, ?, 'demand_created', 0, datetime('now', 'localtime'))
+    ON CONFLICT(candidate_id, demand_id) DO UPDATE SET
+      score = CASE WHEN excluded.score > match_alerts.score THEN excluded.score ELSE match_alerts.score END,
+      reasons = excluded.reasons
+  `);
+
+  let inserted = 0;
+  for (const item of qualified) {
+    stmt.run(item.candidateId, demandId, item.score, JSON.stringify(item.reasons));
+    inserted++;
+  }
+  return inserted;
+}
+
+export function triggerPreMatchForCandidateAsync(candidateId: number): void {
+  setImmediate(() => {
+    try {
+      runPreMatchForCandidate(candidateId);
+      void upsertEntityEmbedding('candidate', candidateId).catch(() => {});
+    } catch {
+      // Never crash background hook
+    }
+  });
+}
+
+export function triggerPreMatchForDemandAsync(demandId: number): void {
+  setImmediate(() => {
+    try {
+      runPreMatchForDemand(demandId);
+      void upsertEntityEmbedding('demand', demandId).catch(() => {});
+    } catch {
+      // Never crash background hook
+    }
+  });
+}
+
+export function buildLocalOutreachTemplate(candidateId: number, demandId?: number): {
+  content: string;
+  confidentialMasked: boolean;
+  noAiComment: boolean;
+} {
+  const candidate = db
+    .prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL')
+    .get(candidateId) as any;
+  if (!candidate) throw new Error('未找到候选人');
+
+  const demand = demandId
+    ? (db.prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL').get(demandId) as any)
+    : null;
+  const confidentialMasked = Boolean(demand?.is_confidential);
+  const noAiComment = Boolean(demand?.no_ai_comment);
+
+  const targetOrg = !demand
+    ? '头部央国企核心研发平台'
+    : confidentialMasked
+      ? '某头部央企核心研究院（客户保密脱敏）'
+      : `${demand.group_name ? demand.group_name + '旗下' : ''}${demand.company_name}`;
+  const direction = demand?.directions ? clip(demand.directions, 40) : '高层次技术研发方向';
+  const loc = demand?.location ? `（${demand.location}）` : '';
+  const candHighlight = [candidate.highest_degree, candidate.university, candidate.current_title]
+    .filter(Boolean)
+    .join(' · ');
+
+  const script = `【简短打招呼版】
+${candidate.name}您好，关注到您在${candHighlight || '相关技术领域'}的积累非常扎实。目前受${targetOrg}委托，重点寻访「${direction}」方向专家${loc}，平台与激励均有竞争力，方便加微信或简单聊几分钟吗？
+
+【深度定制版】
+${candidate.name}您好，冒昧打扰。看到您的背景（${candHighlight || '核心科研与工程履历'}），与我们正在推进的${targetOrg}${loc}「${direction}」核心岗位高度契合。该项目目前由集团重点投入，待遇和科研资源支持力度较大。如果您近期对新平台或专项引进机会保持开放，非常期待与您电话沟通 10 分钟，介绍更详细的业务方向。`;
+
+  return { content: script, confidentialMasked, noAiComment };
 }

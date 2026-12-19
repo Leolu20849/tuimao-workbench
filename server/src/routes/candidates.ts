@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import { db, SCREENSHOTS_DIR, UPLOADS_DIR } from '../db/database.js';
+import { db, SCREENSHOTS_DIR, syncCandidateIndex, UPLOADS_DIR } from '../db/database.js';
 import {
   computeEffectiveAge,
   extractTextFromFile,
@@ -15,6 +15,7 @@ import {
   generateRecommendationReport,
   streamOutreachMessage,
   streamRecommendationReport,
+  triggerPreMatchForCandidateAsync,
 } from '../services/matcher.js';
 import { getActiveProvider } from '../services/llm.js';
 import {
@@ -22,6 +23,7 @@ import {
   hydrateCandidateRow,
   mergeCandidateRecord,
 } from '../services/dedup.js';
+import { naturalLanguageSearchCandidates } from '../services/search.js';
 
 export const candidatesRouter = Router();
 
@@ -107,7 +109,7 @@ function sanitizeEduList(raw: unknown): EducationEntry[] {
     .filter(Boolean) as EducationEntry[];
 }
 
-function insertNewCandidate(payload: Record<string, any>, activityNote: string) {
+export function insertNewCandidate(payload: Record<string, any>, activityNote: string) {
   const university = String(payload.university || '').trim();
   const eduHistory = sanitizeEduList(payload.education_history);
   const inputTags = Array.isArray(payload.school_tags) ? payload.school_tags.map(String) : [];
@@ -165,7 +167,11 @@ function insertNewCandidate(payload: Record<string, any>, activityNote: string) 
     VALUES (?, '系统', '状态变更', ?, ?)
   `).run(info.lastInsertRowid, activityNote, status);
 
-  const created = db.prepare('SELECT * FROM candidates WHERE id = ?').get(info.lastInsertRowid);
+  const newId = Number(info.lastInsertRowid);
+  syncCandidateIndex(newId);
+  triggerPreMatchForCandidateAsync(newId);
+
+  const created = db.prepare('SELECT * FROM candidates WHERE id = ?').get(newId);
   return hydrateCandidateRow(created);
 }
 
@@ -226,6 +232,26 @@ candidatesRouter.get('/trash', (_req, res) => {
     .all()
     .map(hydrateCandidateRow);
   res.json(rows);
+});
+
+// Natural Language Candidate Search (LLM + local regex fallback -> SQL hard filters -> FTS5 + Vector hybrid rank)
+candidatesRouter.post('/nl-search', async (req, res) => {
+  try {
+    const query = String(req.body?.query || '').trim();
+    const hardFilters = req.body?.hardFilters;
+    const semanticQuery = req.body?.semanticQuery;
+    if (!query && !hardFilters) {
+      return res.status(400).json({ error: '请输入自然语言找人条件' });
+    }
+    const result = await naturalLanguageSearchCandidates({
+      query,
+      hardFilters,
+      semanticQuery,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '自然语言搜人失败' });
+  }
 });
 
 // Multi-factor deduplication check
@@ -433,6 +459,8 @@ candidatesRouter.put('/:id', (req, res) => {
     `).run(id, `状态由「${existing.status}」更新为「${newStatus}」`, existing.status, newStatus);
   }
 
+  syncCandidateIndex(id);
+
   const updated = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id);
   res.json(hydrateCandidateRow(updated));
 });
@@ -446,6 +474,7 @@ candidatesRouter.delete('/:id', (req, res) => {
   db.prepare(
     `UPDATE candidates SET deleted_at = datetime('now', 'localtime'), updated_at = datetime('now', 'localtime') WHERE id = ?`
   ).run(id);
+  syncCandidateIndex(id);
   res.json({ ok: true, softDeleted: true });
 });
 
@@ -456,6 +485,7 @@ candidatesRouter.post('/:id/restore', (req, res) => {
   if (!existing) return res.status(404).json({ error: '回收站中未找到该候选人' });
 
   db.prepare(`UPDATE candidates SET deleted_at = NULL, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(id);
+  syncCandidateIndex(id);
   const restored = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id);
   res.json({ ok: true, candidate: hydrateCandidateRow(restored) });
 });
@@ -474,6 +504,7 @@ candidatesRouter.delete('/:id/permanent', (req, res) => {
     safeUnlinkUploadRelative(s.screenshot_path);
   }
   db.prepare('DELETE FROM candidates WHERE id = ?').run(id);
+  syncCandidateIndex(id);
   res.json({ ok: true, permanent: true });
 });
 
@@ -687,6 +718,7 @@ candidatesRouter.post('/:id/wechat-update', upload.single('file'), async (req, r
     });
 
     const autoApply = req.body.autoApply !== 'false' && req.body.autoApply !== false;
+    let createdTask: any = null;
     if (autoApply) {
       const nextStatus = parsed.suggested_status || candidate.status;
       db.prepare(`
@@ -715,16 +747,126 @@ candidatesRouter.post('/:id/wechat-update', upload.single('file'), async (req, r
         VALUES (?, ?, '截图解析', ?, ?, ?, ?)
       `).run(id, channel, content, candidate.status, nextStatus, savedScreenshotRelPath);
       persistedInDb = true;
+      syncCandidateIndex(id);
+
+      // Optional auto-creation of follow-up task when requested
+      if (req.body.createTask === true || req.body.createTask === 'true') {
+        const taskTitle = String(req.body.taskTitle || parsed.suggested_task?.title || '').trim();
+        const taskDueAt = String(req.body.taskDueAt || parsed.suggested_task?.due_at || '').trim();
+        if (taskTitle && taskDueAt) {
+          const tInfo = db
+            .prepare(`
+              INSERT INTO follow_up_tasks (title, task_type, candidate_id, due_at, priority, status, note)
+              VALUES (?, ?, ?, ?, ?, 'pending', ?)
+            `)
+            .run(
+              taskTitle,
+              parsed.suggested_task?.task_type || 'follow_up',
+              id,
+              taskDueAt,
+              parsed.suggested_task?.priority || 'normal',
+              parsed.suggested_task?.note || parsed.next_action || ''
+            );
+          createdTask = db.prepare('SELECT * FROM follow_up_tasks WHERE id = ?').get(tInfo.lastInsertRowid);
+        }
+      }
     }
 
     const updated = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id);
-    res.json({ parsed, screenshot_path: savedScreenshotRelPath, candidate: hydrateCandidateRow(updated) });
+    res.json({
+      parsed,
+      suggested_task: parsed.suggested_task || null,
+      created_task: createdTask,
+      screenshot_path: savedScreenshotRelPath,
+      candidate: hydrateCandidateRow(updated),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message || '微信记录解析失败' });
   } finally {
     if (!persistedInDb && savedScreenshotRelPath) {
       safeUnlinkUploadRelative(savedScreenshotRelPath);
     }
+  }
+});
+
+// Commit a previously previewed WeChat parse result (optionally creating a follow-up task + saving screenshot)
+candidatesRouter.post('/:id/wechat-commit', (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+    if (!candidate) return res.status(404).json({ error: '候选人不存在' });
+
+    const {
+      channel = '微信',
+      summary = '',
+      suggested_status,
+      expected_salary_min = null,
+      expected_salary_max = null,
+      expected_salary_text = '',
+      next_action = '',
+      imageDataUrl = '',
+      createTask = false,
+      task = null,
+    } = req.body;
+
+    let screenshotPath = '';
+    if (imageDataUrl && String(imageDataUrl).trim()) {
+      screenshotPath = saveDataUrlScreenshot(String(imageDataUrl).trim());
+    }
+
+    const nextStatus = String(suggested_status || candidate.status).trim() || candidate.status;
+    db.prepare(`
+      UPDATE candidates SET
+        status = ?,
+        expected_salary_min = COALESCE(?, expected_salary_min),
+        expected_salary_max = COALESCE(?, expected_salary_max),
+        expected_salary_text = CASE WHEN ? != '' THEN ? ELSE expected_salary_text END,
+        updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(
+      nextStatus,
+      expected_salary_min,
+      expected_salary_max,
+      String(expected_salary_text || ''),
+      String(expected_salary_text || ''),
+      id
+    );
+
+    const content = next_action ? `${summary}\n下一步：${next_action}` : summary || '已更新微信跟进进度';
+    db.prepare(`
+      INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, old_status, new_status, screenshot_path)
+      VALUES (?, ?, '截图解析', ?, ?, ?, ?)
+    `).run(id, channel, content, candidate.status, nextStatus, screenshotPath);
+    syncCandidateIndex(id);
+
+    let createdTask: any = null;
+    if (createTask && task && String(task.title || '').trim()) {
+      const dueAt = String(task.due_at || '').trim().replace('T', ' ');
+      const tInfo = db
+        .prepare(`
+          INSERT INTO follow_up_tasks (title, task_type, candidate_id, due_at, priority, status, note)
+          VALUES (?, ?, ?, ?, ?, 'pending', ?)
+        `)
+        .run(
+          String(task.title).trim(),
+          String(task.task_type || 'follow_up'),
+          id,
+          dueAt || new Date(Date.now() + 86400_000).toISOString().slice(0, 16).replace('T', ' '),
+          String(task.priority || 'normal'),
+          String(task.note || next_action || '')
+        );
+      createdTask = db.prepare('SELECT * FROM follow_up_tasks WHERE id = ?').get(tInfo.lastInsertRowid);
+    }
+
+    const updated = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id);
+    res.json({
+      ok: true,
+      screenshot_path: screenshotPath,
+      created_task: createdTask,
+      candidate: hydrateCandidateRow(updated),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '保存微信跟进失败' });
   }
 });
 

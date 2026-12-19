@@ -1,4 +1,4 @@
-import { db } from '../db/database.js';
+import { db, syncCandidateIndex } from '../db/database.js';
 import { computeEffectiveAge } from './parser.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
 
@@ -318,6 +318,8 @@ export function mergeCandidateRecord(
     existing.status,
     existing.status
   );
+
+  syncCandidateIndex(existingId);
 
   const updated = db.prepare('SELECT * FROM candidates WHERE id = ?').get(existingId);
   return hydrateCandidateRow(updated);

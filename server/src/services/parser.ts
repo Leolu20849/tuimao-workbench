@@ -552,6 +552,199 @@ export async function parseDemandWithAI(input: {
   };
 }
 
+export interface SuggestedFollowUpTask {
+  title: string;
+  task_type: 'follow_up' | 'client_nudge' | 'interview_prep' | 'stale_demand' | 'guarantee_check' | 'custom';
+  due_at: string;
+  priority: 'high' | 'normal' | 'low';
+  note: string;
+}
+
+function formatLocalDateTime(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${d} ${hh}:${mm}`;
+}
+
+export function buildSuggestedTaskFromAction(
+  nextAction: string,
+  candidateName: string,
+  now: Date = new Date()
+): SuggestedFollowUpTask | null {
+  const action = String(nextAction || '').trim();
+  if (!action) return null;
+
+  const target = new Date(now.getTime());
+  const daysLaterMatch = action.match(/(\d+)\s*天后/);
+  if (/今天|今日|今晚|当天/.test(action)) {
+    target.setHours(18, 0, 0, 0);
+    if (target.getTime() < now.getTime()) {
+      target.setTime(now.getTime() + 60 * 60 * 1000);
+    }
+  } else if (/明天|明日/.test(action)) {
+    target.setDate(target.getDate() + 1);
+    target.setHours(10, 0, 0, 0);
+  } else if (/后天/.test(action)) {
+    target.setDate(target.getDate() + 2);
+    target.setHours(10, 0, 0, 0);
+  } else if (daysLaterMatch) {
+    target.setDate(target.getDate() + Math.max(1, parseInt(daysLaterMatch[1], 10)));
+    target.setHours(10, 0, 0, 0);
+  } else if (/下周/.test(action)) {
+    target.setDate(target.getDate() + 7);
+    target.setHours(10, 0, 0, 0);
+  } else {
+    target.setDate(target.getDate() + 1);
+    target.setHours(10, 0, 0, 0);
+  }
+
+  let task_type: SuggestedFollowUpTask['task_type'] = 'follow_up';
+  let priority: SuggestedFollowUpTask['priority'] = 'normal';
+  if (/催|客户反馈|反馈|推动客户/.test(action)) {
+    task_type = 'client_nudge';
+    priority = 'high';
+  } else if (/面试|约面|初面|复面|终面/.test(action)) {
+    task_type = 'interview_prep';
+    priority = 'high';
+  } else if (/保证期|入职|报到/.test(action)) {
+    task_type = 'guarantee_check';
+    priority = 'high';
+  }
+
+  const cleanTitle = action.length > 42 ? `${action.slice(0, 42)}…` : action;
+  return {
+    title: candidateName ? `${candidateName}：${cleanTitle}` : cleanTitle,
+    task_type,
+    due_at: formatLocalDateTime(target),
+    priority,
+    note: action,
+  };
+}
+
+const LOCAL_PARSE_CITIES = [
+  '北京', '上海', '深圳', '广州', '杭州', '南京', '成都', '武汉', '西安', '天津',
+  '重庆', '苏州', '珠海', '雄安', '合肥', '青岛', '大连', '厦门', '长沙', '济南',
+  '新加坡', '香港', '美国', '英国', '德国', '瑞士', '日本',
+];
+
+const LOCAL_PARSE_SKILLS = [
+  '人工智能', '大模型', 'LLM', '算力调度', '算电协同', '液冷', '具身智能', '多模态',
+  '电力电子', '电力系统', '储能', '新能源', '光伏', '风电', '氢能', '核能', '核电',
+  '量子计算', '网络安全', '分布式系统', '云计算', '大数据', '数据中心', '智算中心',
+  '嵌入式', '芯片', '半导体', '集成电路', '机器人', '自动驾驶', '计算机视觉',
+  '自然语言处理', '机器学习', '深度学习', '强化学习', '推荐算法', 'CUDA', 'PyTorch',
+  'Python', 'C++', 'Rust', 'FPGA', '微电网', '变流器', '高性能计算',
+];
+
+export function parseCandidateLocally(rawText: string, fallbackName = '未命名候选人'): ParsedCandidateResult {
+  const text = String(rawText || '').trim();
+  const currentYear = getCurrentYear();
+
+  const phoneMatch = text.match(/(?<!\d)(1[3-9]\d[\s-]?\d{4}[\s-]?\d{4})(?!\d)/);
+  const emailMatch = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  const wechatMatch = text.match(/(?:微信|WeChat|wx)[号：:\s]*([A-Za-z][A-Za-z0-9_-]{4,29})/i);
+
+  const nameMatch =
+    text.match(/(?:姓名|Name)[：:\s]*([\u4e00-\u9fff]{2,4})/i) ||
+    text.match(/^([\u4e00-\u9fff]{2,4})(?:[\s|·/，,]|$)/m);
+
+  let highest_degree = '';
+  if (/博士后|博后|Postdoc/i.test(text)) highest_degree = '博士后';
+  else if (/博士|Ph\.?D/i.test(text)) highest_degree = '博士';
+  else if (/硕士|Master|M\.S\.|研究生/i.test(text)) highest_degree = '硕士';
+  else if (/本科|Bachelor|B\.S\./i.test(text)) highest_degree = '本科';
+
+  let gender = '';
+  if (/(?:性别[：:\s]*)?男(?:\b|[\s|·/，,]|$)/.test(text)) gender = '男';
+  else if (/(?:性别[：:\s]*)?女(?:\b|[\s|·/，,]|$)/.test(text)) gender = '女';
+
+  let birth_year: number | null = null;
+  const birthMatch = text.match(/(19[5-9]\d|200\d)\s*(?:年出生|年生|年\d{1,2}月)/);
+  if (birthMatch) {
+    birth_year = parseInt(birthMatch[1], 10);
+  }
+  let age: number | null = null;
+  const ageMatch = text.match(/(\d{2})\s*岁/);
+  if (ageMatch) {
+    const a = parseInt(ageMatch[1], 10);
+    if (a >= 18 && a <= 70) age = a;
+  }
+  const effectiveAge = computeEffectiveAge(age, birth_year);
+
+  let work_years: number | null = null;
+  const wyMatch = text.match(/(\d+(?:\.\d+)?)\s*年(?:以上|\+)?(?:全职|相关)?工作经[验历]/);
+  if (wyMatch) work_years = parseFloat(wyMatch[1]);
+
+  let overseas_years: number | null = null;
+  const ovMatch =
+    text.match(/海外(?:工作|科研|留学|博后|研究|经历|经验)?\s*(\d+(?:\.\d+)?)\s*年/) ||
+    text.match(/(\d+(?:\.\d+)?)\s*年(?:以上|\+)?海外/);
+  if (ovMatch) overseas_years = parseFloat(ovMatch[1]);
+
+  let expected_salary_min: number | null = null;
+  let expected_salary_max: number | null = null;
+  let expected_salary_text = '';
+  const salMatch = text.match(/(\d{2,3})\s*[-~至到]\s*(\d{2,3})\s*[万wW]/);
+  if (salMatch) {
+    expected_salary_min = parseInt(salMatch[1], 10);
+    expected_salary_max = parseInt(salMatch[2], 10);
+    expected_salary_text = `${expected_salary_min}-${expected_salary_max}万/年`;
+  }
+
+  // Extract universities
+  const uniCandidates = new Set<string>();
+  const cnUniMatches = text.match(/[\u4e00-\u9fff]{2,14}(?:大学|学院|理工|研究院)/g) || [];
+  for (const u of cnUniMatches) {
+    if (u.length <= 16 && !/有限公司|集团|科技|技术/.test(u)) {
+      uniCandidates.add(u);
+    }
+  }
+  const enUniMatches =
+    text.match(/\b(?:ETH Zurich|MIT|Stanford University|Harvard University|Oxford|Cambridge|Imperial College|NUS|NTU|CMU|UC Berkeley|Caltech|EPFL|University of [A-Z][a-z]+|[A-Z][a-z]+ University)\b/g) || [];
+  for (const u of enUniMatches) uniCandidates.add(u);
+  const university = Array.from(uniCandidates).slice(0, 3).join(' / ');
+  const school_tags = inferSchoolTagsFromProfile(university, [], []);
+
+  const compMatch = text.match(/(?:现任职|当前公司|公司|就职于|单位)[：:\s]*([^\n，,。；;]{2,30})/);
+  const titleMatch = text.match(/(?:职位|职级|头衔|岗位)[：:\s]*([^\n，,。；;]{2,24})/);
+  const location = LOCAL_PARSE_CITIES.find((c) => text.includes(c)) || '';
+
+  const skills = LOCAL_PARSE_SKILLS.filter((s) => text.toLowerCase().includes(s.toLowerCase())).slice(0, 8);
+  const talent_types: string[] = [];
+  if (/\bCC\b|海外引才/i.test(text)) talent_types.push('CC');
+  if (/\bBSH\b|博士后/i.test(text)) talent_types.push('BSH');
+  if (/应届博士/.test(text)) talent_types.push('应届博士');
+  if (talent_types.length === 0 && work_years != null && work_years >= 2) talent_types.push('社招');
+
+  return {
+    name: (nameMatch?.[1] || fallbackName || '未命名候选人').trim(),
+    highest_degree,
+    university,
+    school_tags,
+    work_years,
+    overseas_years,
+    gender,
+    age: effectiveAge,
+    birth_year: birth_year && birth_year <= currentYear ? birth_year : null,
+    education_history: [],
+    expected_salary_min,
+    expected_salary_max,
+    expected_salary_text,
+    talent_types,
+    current_company: compMatch?.[1]?.trim() || '',
+    current_title: titleMatch?.[1]?.trim() || '',
+    location,
+    phone: phoneMatch ? phoneMatch[1].replace(/[\s-]/g, '') : '',
+    email: emailMatch ? emailMatch[0] : '',
+    wechat: wechatMatch ? wechatMatch[1] : '',
+    skills,
+    summary: text.replace(/\s+/g, ' ').slice(0, 140),
+  };
+}
+
 export async function parseWechatUpdateWithAI(input: {
   candidateName: string;
   currentStatus: string;
@@ -564,15 +757,24 @@ export async function parseWechatUpdateWithAI(input: {
   expected_salary_max: number | null;
   expected_salary_text: string;
   next_action: string;
+  suggested_task: SuggestedFollowUpTask | null;
 }> {
-  const systemPrompt = `你是猎头跟进助手。请阅读候选人「${input.candidateName}」（当前状态：${input.currentStatus}）的最新微信沟通记录或截图，提取最新进展，严格返回 JSON：
+  const todayStr = formatLocalDateTime(new Date()).slice(0, 10);
+  const systemPrompt = `你是猎头跟进助手。当前日期：${todayStr}。请阅读候选人「${input.candidateName}」（当前状态：${input.currentStatus}）的最新微信沟通记录或截图，提取最新进展，严格返回 JSON：
 {
   "summary": "简明扼要的跟进纪要（时间点、核心意向、顾虑、反馈结论）",
   "suggested_status": "从以下状态中选最准确的一个：新入库 | 已触达 | 沟通中 | 已推荐 | 面试中 | 谈薪中 | Offer | 已入职 | 暂不考虑",
   "expected_salary_min": 数字或null（单位万/年，如聊到了薪资则填，否则null）,
   "expected_salary_max": 数字或null,
   "expected_salary_text": "如聊到薪资则写，否则空字符串",
-  "next_action": "建议下一步动作（如：等待客户初面反馈 / 补充推荐报告）"
+  "next_action": "建议下一步动作（如：明天跟进确认面试时间 / 催客户初面反馈）",
+  "suggested_task": {
+    "title": "待办标题（简短可执行）",
+    "task_type": "follow_up | client_nudge | interview_prep | guarantee_check | custom",
+    "due_at": "YYYY-MM-DD HH:mm（根据聊天内容推算合理截止时间，默认明天 10:00）",
+    "priority": "high | normal | low",
+    "note": "待办备注"
+  }
 }`;
 
   const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
@@ -597,12 +799,30 @@ export async function parseWechatUpdateWithAI(input: {
     temperature: 0.1,
   });
 
+  const nextAction = String(data.next_action || '').trim();
+  const fallbackTask = buildSuggestedTaskFromAction(nextAction, input.candidateName);
+  let suggestedTask: SuggestedFollowUpTask | null = fallbackTask;
+
+  if (data.suggested_task && typeof data.suggested_task === 'object' && data.suggested_task.title) {
+    const rawType = String(data.suggested_task.task_type || 'follow_up');
+    const validTypes = new Set(['follow_up', 'client_nudge', 'interview_prep', 'stale_demand', 'guarantee_check', 'custom']);
+    const rawPrio = String(data.suggested_task.priority || 'normal');
+    suggestedTask = {
+      title: String(data.suggested_task.title).trim(),
+      task_type: (validTypes.has(rawType) ? rawType : 'follow_up') as SuggestedFollowUpTask['task_type'],
+      due_at: String(data.suggested_task.due_at || fallbackTask?.due_at || formatLocalDateTime(new Date(Date.now() + 86400_000))).trim(),
+      priority: (['high', 'normal', 'low'].includes(rawPrio) ? rawPrio : 'normal') as SuggestedFollowUpTask['priority'],
+      note: String(data.suggested_task.note || nextAction || '').trim(),
+    };
+  }
+
   return {
     summary: String(data.summary || '已记录沟通进展').trim(),
     suggested_status: String(data.suggested_status || input.currentStatus).trim(),
     expected_salary_min: typeof data.expected_salary_min === 'number' ? data.expected_salary_min : null,
     expected_salary_max: typeof data.expected_salary_max === 'number' ? data.expected_salary_max : null,
     expected_salary_text: String(data.expected_salary_text || '').trim(),
-    next_action: String(data.next_action || '').trim(),
+    next_action: nextAction,
+    suggested_task: suggestedTask,
   };
 }

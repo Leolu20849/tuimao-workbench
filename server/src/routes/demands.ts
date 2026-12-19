@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import { db, UPLOADS_DIR } from '../db/database.js';
+import { db, syncDemandIndex, UPLOADS_DIR } from '../db/database.js';
 import {
   extractHardRulesFromText,
   extractTextFromFile,
@@ -10,6 +10,7 @@ import {
   parseDemandWithAI,
 } from '../services/parser.js';
 import { callLLM, getActiveProvider } from '../services/llm.js';
+import { triggerPreMatchForDemandAsync } from '../services/matcher.js';
 
 export const demandsRouter = Router();
 
@@ -57,6 +58,7 @@ function refreshDemandDocSummary(demandId: number): string {
     combinedSummary,
     demandId
   );
+  syncDemandIndex(demandId);
 
   return combinedSummary;
 }
@@ -199,7 +201,13 @@ demandsRouter.post('/', (req, res) => {
     b.no_ai_comment !== undefined ? (b.no_ai_comment ? 1 : 0) : autoRules.no_ai_comment
   );
 
-  const created = db.prepare('SELECT * FROM demands WHERE id = ?').get(info.lastInsertRowid);
+  const newId = Number(info.lastInsertRowid);
+  syncDemandIndex(newId);
+  if ((b.priority || '重点关注') === '重点关注') {
+    triggerPreMatchForDemandAsync(newId);
+  }
+
+  const created = db.prepare('SELECT * FROM demands WHERE id = ?').get(newId);
   res.status(201).json(created);
 });
 
@@ -283,6 +291,8 @@ demandsRouter.put('/:id', (req, res) => {
     id
   );
 
+  syncDemandIndex(id);
+
   const updated = db.prepare('SELECT * FROM demands WHERE id = ?').get(id);
   res.json(updated);
 });
@@ -296,6 +306,7 @@ demandsRouter.delete('/:id', (req, res) => {
   db.prepare(
     `UPDATE demands SET deleted_at = datetime('now', 'localtime'), updated_at = datetime('now', 'localtime') WHERE id = ?`
   ).run(id);
+  syncDemandIndex(id);
   res.json({ ok: true, softDeleted: true });
 });
 
@@ -306,6 +317,7 @@ demandsRouter.post('/:id/restore', (req, res) => {
   if (!existing) return res.status(404).json({ error: '回收站中未找到该需求' });
 
   db.prepare(`UPDATE demands SET deleted_at = NULL, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(id);
+  syncDemandIndex(id);
   const restored = db.prepare('SELECT * FROM demands WHERE id = ?').get(id);
   res.json({ ok: true, demand: restored });
 });
@@ -323,6 +335,7 @@ demandsRouter.delete('/:id/permanent', (req, res) => {
     }
   }
   db.prepare('DELETE FROM demands WHERE id = ?').run(id);
+  syncDemandIndex(id);
   res.json({ ok: true, permanent: true });
 });
 
@@ -352,7 +365,7 @@ demandsRouter.post('/import-excel', upload.single('file'), (req, res) => {
         skipped++;
         continue;
       }
-      insertStmt.run(
+      const info = insertStmt.run(
         row.category,
         row.start_time,
         row.group_name,
@@ -377,6 +390,8 @@ demandsRouter.post('/import-excel', upload.single('file'), (req, res) => {
         row.confidential_note,
         row.no_ai_comment
       );
+      const insertedId = Number(info.lastInsertRowid);
+      syncDemandIndex(insertedId);
       inserted++;
     }
 

@@ -5,6 +5,86 @@ import { checkRecommendationConflict } from '../services/dedup.js';
 
 export const matchingRouter = Router();
 
+// Background pre-match alerts endpoints
+matchingRouter.get('/alerts', (req, res) => {
+  const unreadOnly = req.query.unreadOnly === 'true' || req.query.unreadOnly === '1';
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+
+  const rows = db
+    .prepare(`
+      SELECT
+        a.*,
+        c.name as candidate_name,
+        c.highest_degree as candidate_degree,
+        c.university as candidate_university,
+        c.school_tags as candidate_school_tags,
+        c.current_company as candidate_company,
+        c.current_title as candidate_title,
+        d.company_name as demand_company_name,
+        d.group_name as demand_group_name,
+        d.directions as demand_directions,
+        d.priority as demand_priority,
+        d.location as demand_location,
+        d.is_confidential as demand_is_confidential,
+        (SELECT r.stage FROM recommendations r WHERE r.candidate_id = a.candidate_id AND r.demand_id = a.demand_id LIMIT 1) as existing_stage
+      FROM match_alerts a
+      JOIN candidates c ON c.id = a.candidate_id AND c.deleted_at IS NULL
+      JOIN demands d ON d.id = a.demand_id AND d.deleted_at IS NULL AND d.priority != '已停止'
+      ${unreadOnly ? 'WHERE a.is_read = 0' : ''}
+      ORDER BY a.is_read ASC, a.score DESC, a.created_at DESC
+      LIMIT ?
+    `)
+    .all(limit) as any[];
+
+  const unreadRow = db
+    .prepare(`
+      SELECT COUNT(*) as c
+      FROM match_alerts a
+      JOIN candidates c ON c.id = a.candidate_id AND c.deleted_at IS NULL
+      JOIN demands d ON d.id = a.demand_id AND d.deleted_at IS NULL AND d.priority != '已停止'
+      WHERE a.is_read = 0
+    `)
+    .get() as { c: number };
+
+  const alerts = rows.map((r) => {
+    let reasons: string[] = [];
+    let schoolTags: string[] = [];
+    try {
+      const p = JSON.parse(r.reasons || '[]');
+      if (Array.isArray(p)) reasons = p.map(String);
+    } catch {}
+    try {
+      const p = JSON.parse(r.candidate_school_tags || '[]');
+      if (Array.isArray(p)) schoolTags = p.map(String);
+    } catch {}
+    return {
+      ...r,
+      is_read: Boolean(r.is_read),
+      reasons,
+      candidate_school_tags: schoolTags,
+      demand_is_confidential: Boolean(r.demand_is_confidential),
+    };
+  });
+
+  res.json({
+    unreadCount: unreadRow?.c || 0,
+    alerts,
+  });
+});
+
+matchingRouter.post('/alerts/read-all', (_req, res) => {
+  const info = db.prepare('UPDATE match_alerts SET is_read = 1 WHERE is_read = 0').run();
+  res.json({ ok: true, updated: Number(info.changes || 0) });
+});
+
+matchingRouter.post('/alerts/:id/read', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT id FROM match_alerts WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: '预警记录不存在' });
+  db.prepare('UPDATE match_alerts SET is_read = 1 WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
 matchingRouter.post('/candidate/:candidateId', async (req, res) => {
   try {
     const candidateId = Number(req.params.candidateId);
@@ -110,6 +190,9 @@ matchingRouter.post('/recommend', (req, res) => {
     candidate.status || '',
     stage
   );
+
+  // Mark any matching pre-match alert as read once recommended
+  db.prepare('UPDATE match_alerts SET is_read = 1 WHERE candidate_id = ? AND demand_id = ?').run(candId, demId);
 
   const rec = db
     .prepare('SELECT * FROM recommendations WHERE candidate_id = ? AND demand_id = ?')
