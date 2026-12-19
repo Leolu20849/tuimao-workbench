@@ -1,10 +1,34 @@
-import type { Candidate, DashboardData, Demand, MatchResultItem, ModelProvider } from '../types';
+import type {
+  BackupStatus,
+  Candidate,
+  ConflictItem,
+  DashboardData,
+  DedupCheckResult,
+  Demand,
+  MatchResultItem,
+  ModelProvider,
+  PendingDuplicateResume,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  data: any;
+
+  constructor(message: string, status: number, data: any) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, options);
+  const headers = new Headers(options?.headers || {});
+  headers.set('X-Workbench-Client', 'local-ui');
+  const res = await fetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
+    throw new ApiError(data.error || `请求失败 (${res.status})`, res.status, data);
   }
   return data as T;
 }
@@ -36,6 +60,7 @@ export const api = {
     const qs = sp.toString();
     return request<Demand[]>(`/api/demands${qs ? `?${qs}` : ''}`);
   },
+  getDemandsTrash: () => request<Demand[]>('/api/demands/trash'),
   getDemandDetail: (id: number) => request<Demand>(`/api/demands/${id}`),
   createDemand: (payload: Partial<Demand>) =>
     request<Demand>('/api/demands', {
@@ -43,13 +68,16 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  updateDemand: (id: number, payload: Partial<Demand>) =>
+  updateDemand: (id: number, payload: Partial<Demand> & { rules_locked?: boolean }) =>
     request<Demand>(`/api/demands/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  deleteDemand: (id: number) => request<{ ok: boolean }>(`/api/demands/${id}`, { method: 'DELETE' }),
+  deleteDemand: (id: number) => request<{ ok: boolean; softDeleted?: boolean }>(`/api/demands/${id}`, { method: 'DELETE' }),
+  restoreDemand: (id: number) => request<{ ok: boolean; demand: Demand }>(`/api/demands/${id}/restore`, { method: 'POST' }),
+  permanentDeleteDemand: (id: number) =>
+    request<{ ok: boolean; permanent?: boolean }>(`/api/demands/${id}/permanent`, { method: 'DELETE' }),
   importDemandsExcel: (file: File) => {
     const fd = new FormData();
     fd.append('file', file);
@@ -77,7 +105,7 @@ export const api = {
     return request<any>(`/api/demands/${demandId}/attachments`, { method: 'POST', body: fd });
   },
   deleteDemandAttachment: (demandId: number, attId: number) =>
-    request<{ ok: boolean }>(`/api/demands/${demandId}/attachments/${attId}`, { method: 'DELETE' }),
+    request<{ ok: boolean; doc_summary?: string }>(`/api/demands/${demandId}/attachments/${attId}`, { method: 'DELETE' }),
 
   // Candidates
   getCandidates: (params?: { status?: string; degree?: string; school_tag?: string; q?: string }) => {
@@ -89,45 +117,103 @@ export const api = {
     const qs = sp.toString();
     return request<Candidate[]>(`/api/candidates${qs ? `?${qs}` : ''}`);
   },
+  getCandidatesTrash: () => request<Candidate[]>('/api/candidates/trash'),
   getCandidateDetail: (id: number) => request<Candidate>(`/api/candidates/${id}`),
-  createCandidate: (payload: Partial<Candidate>) =>
-    request<Candidate>('/api/candidates', {
+  dedupCheckCandidate: (payload: {
+    name?: string;
+    phone?: string;
+    email?: string;
+    wechat?: string;
+    university?: string;
+    current_company?: string;
+    exclude_id?: number;
+  }) =>
+    request<DedupCheckResult>('/api/candidates/dedup-check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  createCandidate: (
+    payload: Partial<Candidate> & { onDuplicate?: 'warn' | 'merge' | 'skip' | 'create'; mergeTargetId?: number }
+  ) =>
+    request<any>('/api/candidates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  resolveDuplicateCandidate: (payload: {
+    action: 'merge' | 'skip' | 'create';
+    targetId?: number;
+    candidateData: Partial<Candidate>;
+    sourceLabel?: string;
+  }) =>
+    request<{ ok: boolean; merged?: boolean; skipped?: boolean; created?: boolean; candidate?: Candidate }>(
+      '/api/candidates/resolve-duplicate',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
   updateCandidate: (id: number, payload: Partial<Candidate>) =>
     request<Candidate>(`/api/candidates/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  deleteCandidate: (id: number) => request<{ ok: boolean }>(`/api/candidates/${id}`, { method: 'DELETE' }),
-  parseResumes: (payload: { files?: File[]; text?: string }) => {
+  deleteCandidate: (id: number) =>
+    request<{ ok: boolean; softDeleted?: boolean }>(`/api/candidates/${id}`, { method: 'DELETE' }),
+  restoreCandidate: (id: number) =>
+    request<{ ok: boolean; candidate: Candidate }>(`/api/candidates/${id}/restore`, { method: 'POST' }),
+  permanentDeleteCandidate: (id: number) =>
+    request<{ ok: boolean; permanent?: boolean }>(`/api/candidates/${id}/permanent`, { method: 'DELETE' }),
+  parseResumes: (payload: {
+    files?: File[];
+    text?: string;
+    onDuplicate?: 'warn' | 'merge' | 'skip' | 'create';
+  }) => {
     if (payload.files && payload.files.length > 0) {
       const fd = new FormData();
       payload.files.forEach((f) => fd.append('files', f));
-      return request<{ created: Candidate[]; errors: Array<{ file: string; error: string }>; usedAI: boolean }>(
-        '/api/candidates/parse-resume',
-        { method: 'POST', body: fd }
-      );
+      if (payload.onDuplicate) fd.append('onDuplicate', payload.onDuplicate);
+      return request<{
+        created: Candidate[];
+        merged: Candidate[];
+        skipped: Array<{ file: string; reason: string }>;
+        duplicates: PendingDuplicateResume[];
+        errors: Array<{ file: string; error: string }>;
+        usedAI: boolean;
+      }>('/api/candidates/parse-resume', { method: 'POST', body: fd });
     }
-    return request<{ created: Candidate[]; errors: any[]; usedAI: boolean }>('/api/candidates/parse-resume', {
+    return request<{
+      created: Candidate[];
+      merged: Candidate[];
+      skipped: Array<{ file: string; reason: string }>;
+      duplicates: PendingDuplicateResume[];
+      errors: any[];
+      usedAI: boolean;
+    }>('/api/candidates/parse-resume', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: payload.text }),
+      body: JSON.stringify({ text: payload.text, onDuplicate: payload.onDuplicate || 'warn' }),
     });
   },
   parseWechatUpdate: (
     candidateId: number,
     payload: { text?: string; imageDataUrl?: string; channel?: string; autoApply?: boolean }
   ) =>
-    request<{ parsed: any; candidate: Candidate }>(`/api/candidates/${candidateId}/wechat-update`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-  addActivity: (candidateId: number, payload: { channel: string; content: string; new_status?: string }) =>
+    request<{ parsed: any; screenshot_path?: string; candidate: Candidate }>(
+      `/api/candidates/${candidateId}/wechat-update`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  addActivity: (
+    candidateId: number,
+    payload: { channel: string; content: string; new_status?: string; imageDataUrl?: string }
+  ) =>
     request<any>(`/api/candidates/${candidateId}/activities`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -146,23 +232,39 @@ export const api = {
       body: JSON.stringify({ demandId }),
     }),
 
-  // Matching
-  matchByCandidate: (candidateId: number, signal?: AbortSignal) =>
+  // Matching & Anti-collision & Report Archive
+  matchByCandidate: (candidateId: number, signal?: AbortSignal, includeRecommended = false) =>
     request<{
       mode: 'ai' | 'local_rules';
       providerName?: string;
       latencyMs?: number;
       scannedCount?: number;
+      excludedCount?: number;
       results: MatchResultItem[];
-    }>(`/api/matching/candidate/${candidateId}`, { method: 'POST', signal }),
-  matchByDemand: (demandId: number, signal?: AbortSignal) =>
+    }>(`/api/matching/candidate/${candidateId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeRecommended }),
+      signal,
+    }),
+  matchByDemand: (demandId: number, signal?: AbortSignal, includeRecommended = false) =>
     request<{
       mode: 'ai' | 'local_rules';
       providerName?: string;
       latencyMs?: number;
       scannedCount?: number;
+      excludedCount?: number;
       results: MatchResultItem[];
-    }>(`/api/matching/demand/${demandId}`, { method: 'POST', signal }),
+    }>(`/api/matching/demand/${demandId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeRecommended }),
+      signal,
+    }),
+  checkConflict: (candidateId: number, demandId: number) =>
+    request<{ hasConflict: boolean; conflicts: ConflictItem[] }>(
+      `/api/matching/conflict-check?candidateId=${candidateId}&demandId=${demandId}`
+    ),
   createRecommendation: (payload: {
     candidate_id: number;
     demand_id: number;
@@ -170,6 +272,8 @@ export const api = {
     match_score?: number;
     match_reason?: string;
     risk_notes?: string;
+    report_content?: string;
+    force?: boolean;
   }) =>
     request<any>('/api/matching/recommend', {
       method: 'POST',
@@ -182,8 +286,20 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stage }),
     }),
+  saveRecommendationReport: (recId: number, report_content: string) =>
+    request<any>(`/api/matching/recommendations/${recId}/report`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ report_content }),
+    }),
+  upsertRecommendationReport: (payload: { candidate_id: number; demand_id: number; report_content: string }) =>
+    request<any>('/api/matching/report', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
-  // Settings
+  // Settings & Backup
   getSettings: () =>
     request<{
       providers: ModelProvider[];
@@ -192,7 +308,10 @@ export const api = {
         reminder_enabled: boolean;
         reminder_times: string[];
         stale_demand_days: number;
+        backup_dir: string;
+        backup_keep_days: number;
       };
+      backup: BackupStatus;
     }>('/api/settings'),
   addProvider: (payload: {
     name: string;
@@ -229,11 +348,19 @@ export const api = {
     reminder_enabled?: boolean;
     reminder_times?: string[];
     stale_demand_days?: number;
+    backup_dir?: string;
+    backup_keep_days?: number;
   }) =>
-    request<{ ok: boolean }>('/api/settings/app', {
+    request<{ ok: boolean; backup?: BackupStatus }>('/api/settings/app', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+  triggerBackup: (backup_dir?: string) =>
+    request<{ ok: boolean; created: boolean; backup: any; status: BackupStatus }>('/api/settings/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(backup_dir !== undefined ? { backup_dir } : {}),
     }),
   testNotification: () =>
     request<{ ok: boolean }>('/api/settings/test-notification', { method: 'POST' }),

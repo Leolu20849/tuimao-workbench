@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  KeyRound,
   CheckCircle2,
   XCircle,
   Loader2,
@@ -12,9 +11,11 @@ import {
   Sparkles,
   Image as ImageIcon,
   Cpu,
+  HardDrive,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { ModelProvider } from '../types';
+import type { BackupStatus, ModelProvider } from '../types';
 import { Modal } from '../components/ui';
 
 const VENDOR_MODEL_HINTS: Record<string, string[]> = {
@@ -25,6 +26,12 @@ const VENDOR_MODEL_HINTS: Record<string, string[]> = {
   openai: ['gpt-4o-mini', 'gpt-4o'],
   claude: ['claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'],
 };
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export function SettingsPage({
   toast,
@@ -37,7 +44,11 @@ export function SettingsPage({
     reminder_enabled: true,
     reminder_times: ['09:30', '14:30', '17:30'],
     stale_demand_days: 5,
+    backup_dir: '',
+    backup_keep_days: 14,
   });
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
   const [loading, setLoading] = useState(true);
   const [drafts, setDrafts] = useState<Record<string, { api_key: string; base_url: string; model_name: string }>>({});
   const [showKey, setShowKey] = useState<Record<string, boolean>>({});
@@ -59,6 +70,7 @@ export function SettingsPage({
       const res = await api.getSettings();
       setProviders(res.providers);
       setAppSettings(res.app);
+      setBackupStatus(res.backup);
       const nextDrafts: Record<string, { api_key: string; base_url: string; model_name: string }> = {};
       for (const p of res.providers) {
         nextDrafts[p.id] = { api_key: '', base_url: p.base_url, model_name: p.model_name };
@@ -135,10 +147,29 @@ export function SettingsPage({
 
   const handleSaveAppSettings = async () => {
     try {
-      await api.updateAppSettings(appSettings);
-      toast('success', '提醒与打卡目标设置已保存');
+      const res = await api.updateAppSettings(appSettings);
+      if (res.backup) setBackupStatus(res.backup);
+      toast('success', '提醒、打卡与备份设置已保存');
     } catch (e: any) {
       toast('error', e.message);
+    }
+  };
+
+  const handleTriggerBackup = async () => {
+    setBackingUp(true);
+    try {
+      // Save backup_dir first if modified
+      await api.updateAppSettings({
+        backup_dir: appSettings.backup_dir,
+        backup_keep_days: appSettings.backup_keep_days,
+      });
+      const res = await api.triggerBackup();
+      if (res.status) setBackupStatus(res.status);
+      toast('success', `SQLite 快照备份已完成：${res.backup.file_name} (${formatFileSize(res.backup.size_bytes)})`);
+    } catch (e: any) {
+      toast('error', e.message || '备份失败');
+    } finally {
+      setBackingUp(false);
     }
   };
 
@@ -483,6 +514,90 @@ export function SettingsPage({
             保存系统设置
           </button>
         </div>
+      </div>
+
+      {/* SQLite Automatic Daily Backup Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+              <HardDrive className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">SQLite 每日自动快照备份（VACUUM INTO 热备）</h2>
+              <p className="text-[11px] text-slate-500">
+                服务启动及每日自动生成一致性快照，默认滚动保留最近 {appSettings.backup_keep_days || 14} 份，防止误删或磁盘异常
+              </p>
+            </div>
+          </div>
+          <button
+            disabled={backingUp}
+            onClick={handleTriggerBackup}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
+          >
+            {backingUp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            {backingUp ? '正在备份...' : '立即备份快照'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              备份目录（留空使用默认 <code className="text-[11px] text-slate-500">data/backups/</code>，也可填 iCloud Drive 路径）
+            </label>
+            <input
+              type="text"
+              value={appSettings.backup_dir}
+              onChange={(e) => setAppSettings((prev) => ({ ...prev, backup_dir: e.target.value }))}
+              placeholder={backupStatus?.default_backup_dir || 'data/backups'}
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">滚动保留份数（天）</label>
+            <input
+              type="number"
+              min={1}
+              max={90}
+              value={appSettings.backup_keep_days}
+              onChange={(e) =>
+                setAppSettings((prev) => ({ ...prev, backup_keep_days: Math.max(1, Number(e.target.value) || 14) }))
+              }
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 tabular-nums"
+            />
+          </div>
+        </div>
+
+        {backupStatus && (
+          <div className="rounded-xl bg-slate-50/80 border border-slate-100 p-3.5 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-slate-600">
+                当前备份目录：<code className="text-[11px] text-slate-800">{backupStatus.backup_dir}</code>
+              </span>
+              {backupStatus.latest_backup ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  最近备份：{backupStatus.latest_backup.file_name}（{formatFileSize(backupStatus.latest_backup.size_bytes)} ·{' '}
+                  {new Date(backupStatus.latest_backup.created_at).toLocaleString('zh-CN')}）
+                </span>
+              ) : (
+                <span className="text-slate-400">尚未生成快照，点击右上角「立即备份快照」即可创建</span>
+              )}
+            </div>
+            {backupStatus.backups.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {backupStatus.backups.slice(0, 7).map((b) => (
+                  <span
+                    key={b.file_name}
+                    className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] text-slate-600 tabular-nums"
+                  >
+                    {b.file_name} · {formatFileSize(b.size_bytes)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Add Custom Provider Modal */}

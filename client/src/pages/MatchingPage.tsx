@@ -11,9 +11,9 @@ import {
   Send,
   FileWarning,
 } from 'lucide-react';
-import { api } from '../lib/api';
-import type { Candidate, Demand, MatchResultItem } from '../types';
-import { PriorityBadge, SchoolTag } from '../components/ui';
+import { api, ApiError } from '../lib/api';
+import type { Candidate, ConflictItem, Demand, MatchResultItem } from '../types';
+import { Modal, PriorityBadge, SchoolTag, StatusBadge } from '../components/ui';
 
 export function MatchingPage({
   initialMode = 'candidate',
@@ -31,6 +31,7 @@ export function MatchingPage({
   const [demands, setDemands] = useState<Demand[]>([]);
   const [selectedCandidateId, setSelectedCandidateId] = useState<number | ''>(initialCandidateId || '');
   const [selectedDemandId, setSelectedDemandId] = useState<number | ''>(initialDemandId || '');
+  const [includeRecommended, setIncludeRecommended] = useState(false);
   const [loading, setLoading] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
@@ -40,9 +41,17 @@ export function MatchingPage({
     providerName?: string;
     latencyMs?: number;
     scannedCount?: number;
+    excludedCount?: number;
   } | null>(null);
   const [results, setResults] = useState<MatchResultItem[]>([]);
   const [recommendedKeys, setRecommendedKeys] = useState<Record<string, boolean>>({});
+
+  // Anti-collision warning modal state
+  const [conflictModal, setConflictModal] = useState<{
+    item: MatchResultItem;
+    conflicts: ConflictItem[];
+  } | null>(null);
+  const [forcingRecommend, setForcingRecommend] = useState(false);
 
   useEffect(() => {
     Promise.all([api.getCandidates(), api.getDemands()])
@@ -94,17 +103,18 @@ export function MatchingPage({
     try {
       const res =
         targetMode === 'candidate'
-          ? await api.matchByCandidate(id, ac.signal)
-          : await api.matchByDemand(id, ac.signal);
+          ? await api.matchByCandidate(id, ac.signal, includeRecommended)
+          : await api.matchByDemand(id, ac.signal, includeRecommended);
       setResults(res.results);
       setEngineInfo({
         mode: res.mode,
         providerName: res.providerName,
         latencyMs: res.latencyMs,
         scannedCount: res.scannedCount,
+        excludedCount: res.excludedCount,
       });
       if (res.results.length === 0) {
-        toast('info', '暂未匹配到合适对象，请先扩充需求台账或人才库');
+        toast('info', '暂未匹配到新的合适对象，可勾选「包含已推荐/已淘汰」查看历史记录');
       }
     } catch (e: any) {
       if (e?.name === 'AbortError') {
@@ -121,7 +131,7 @@ export function MatchingPage({
     }
   };
 
-  const handleRecommend = async (item: MatchResultItem) => {
+  const submitRecommend = async (item: MatchResultItem, force = false) => {
     const key = `${item.candidate_id}-${item.demand_id}`;
     try {
       await api.createRecommendation({
@@ -131,11 +141,31 @@ export function MatchingPage({
         match_score: item.score,
         match_reason: item.reason,
         risk_notes: item.risks.join('；'),
+        force,
       });
       setRecommendedKeys((prev) => ({ ...prev, [key]: true }));
+      setConflictModal(null);
       toast('success', `已将「${item.candidate_name}」标记推荐至「${item.company_name}」`);
     } catch (e: any) {
-      toast('error', e.message);
+      if (e instanceof ApiError && e.status === 409 && e.data?.conflictWarning) {
+        setConflictModal({ item, conflicts: e.data.conflicts || [] });
+      } else {
+        toast('error', e.message);
+      }
+    }
+  };
+
+  const handleRecommend = async (item: MatchResultItem) => {
+    await submitRecommend(item, false);
+  };
+
+  const handleForceRecommend = async () => {
+    if (!conflictModal) return;
+    setForcingRecommend(true);
+    try {
+      await submitRecommend(conflictModal.item, true);
+    } finally {
+      setForcingRecommend(false);
     }
   };
 
@@ -145,7 +175,7 @@ export function MatchingPage({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">AI 双层人岗匹配引擎</h1>
           <p className="text-xs text-slate-500 mt-1">
-            硬门槛规则校验（年龄 / 学历 / QS与985·211 / 薪酬 / CC·BSH）+ 大模型语义深度打分 + 雷区与保密红线自动预警
+            硬门槛规则校验（年龄 / 学历 / QS与985·211 / 海外年限 / 城市 / 薪酬 / CC·BSH）+ 按匹配分排序召回 + 防撞单预警
           </p>
         </div>
 
@@ -186,7 +216,7 @@ export function MatchingPage({
             onChange={(e) => setSelectedCandidateId(e.target.value ? Number(e.target.value) : '')}
             className="flex-1 min-w-[280px] px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:border-blue-500"
           >
-            <option value="">选择一位候选人，扫描全库 75+ 客户需求...</option>
+            <option value="">选择一位候选人，扫描全库在招客户需求...</option>
             {candidates.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name} · {c.highest_degree || '学历未知'} · {c.university || '院校未知'}{' '}
@@ -209,6 +239,16 @@ export function MatchingPage({
             ))}
           </select>
         )}
+
+        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 select-none cursor-pointer px-2">
+          <input
+            type="checkbox"
+            checked={includeRecommended}
+            onChange={(e) => setIncludeRecommended(e.target.checked)}
+            className="rounded border-slate-300"
+          />
+          包含已推/已淘汰
+        </label>
 
         {loading ? (
           <button
@@ -238,10 +278,10 @@ export function MatchingPage({
             </div>
             <div>
               <div className="text-xs font-semibold text-slate-900">
-                正在调用大模型进行全库深度语义扫描与硬门槛复核...
+                正在按硬门槛与中文关键词初筛排序，并调用大模型进行深度语义评估...
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                已用紧凑格式压缩约 60% 上下文，思考模型正在综合评估专业契合度与雷区（最长 90 秒超时保护）
+                已自动按匹配分优先排序高契合池，避免存量高分人才被截断（最长 90 秒超时保护）
               </div>
             </div>
           </div>
@@ -266,15 +306,20 @@ export function MatchingPage({
       {engineInfo && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
           <span>
-            已全量扫描 <strong className="text-slate-900 tabular-nums">{engineInfo.scannedCount ?? results.length}</strong> 条记录，精选输出{' '}
-            <strong className="text-slate-900 tabular-nums">{results.length}</strong> 条高匹配方案
+            已扫描 <strong className="text-slate-900 tabular-nums">{engineInfo.scannedCount ?? results.length}</strong> 条候选记录
+            {(engineInfo.excludedCount || 0) > 0 && (
+              <>
+                （已自动过滤 <strong className="text-slate-700 tabular-nums">{engineInfo.excludedCount}</strong> 条已推/已淘汰）
+              </>
+            )}
+            ，精选输出 <strong className="text-slate-900 tabular-nums">{results.length}</strong> 条高匹配方案
           </span>
           <span className="tabular-nums">
             引擎：
             <strong className="text-slate-700">
               {engineInfo.mode === 'ai'
                 ? `AI 深度语义 (${engineInfo.providerName}${engineInfo.latencyMs ? ` · ${(engineInfo.latencyMs / 1000).toFixed(1)}s` : ''})`
-                : '本地硬门槛规则'}
+                : '本地硬门槛与关键词规则'}
             </strong>
           </span>
         </div>
@@ -319,6 +364,9 @@ export function MatchingPage({
                           <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-600">
                             {item.category === 'special' ? '新专项' : '非专项'}
                           </span>
+                          {item.existing_recommendation_stage && (
+                            <StatusBadge status={item.existing_recommendation_stage} />
+                          )}
                           {item.location && <span className="text-xs text-slate-400">{item.location}</span>}
                         </div>
                       ) : (
@@ -330,6 +378,9 @@ export function MatchingPage({
                           {item.candidate_school_tags.map((t) => (
                             <SchoolTag key={t} tag={t} />
                           ))}
+                          {item.existing_recommendation_stage && (
+                            <StatusBadge status={item.existing_recommendation_stage} />
+                          )}
                         </div>
                       )}
 
@@ -416,6 +467,75 @@ export function MatchingPage({
           })}
         </div>
       )}
+
+      {/* Anti-collision Conflict Warning Modal */}
+      <Modal
+        open={Boolean(conflictModal)}
+        onClose={() => setConflictModal(null)}
+        title="防撞单预警：检测到同需求/同公司/同集团历史记录"
+        subtitle={
+          conflictModal
+            ? `拟推荐「${conflictModal.item.candidate_name}」至「${conflictModal.item.group_name ? conflictModal.item.group_name + ' · ' : ''}${conflictModal.item.company_name}」`
+            : ''
+        }
+      >
+        {conflictModal && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                系统检测到该候选人近期或历史上存在同岗位、同公司或同集团的推荐/淘汰记录。为避免撞单纠纷或重复推送被客户拉黑，请仔细核对以下历史记录后再决定是否继续。
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {conflictModal.conflicts.map((c, idx) => (
+                <div
+                  key={`${c.recommendation_id}-${idx}`}
+                  className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                    c.is_rejected
+                      ? 'bg-rose-50/70 border-rose-200'
+                      : 'bg-amber-50/70 border-amber-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold text-slate-900 flex items-center gap-2">
+                      <span>
+                        {c.group_name ? `${c.group_name} · ` : ''}
+                        {c.company_name}
+                      </span>
+                      <StatusBadge status={c.stage} />
+                    </div>
+                    <span className="text-[11px] text-slate-500 tabular-nums">{c.updated_at}</span>
+                  </div>
+                  <p className={c.is_rejected ? 'text-rose-700 font-medium' : 'text-amber-900'}>
+                    {c.message}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConflictModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                取消推荐
+              </button>
+              <button
+                type="button"
+                disabled={forcingRecommend}
+                onClick={handleForceRecommend}
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-medium hover:bg-rose-700 disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {forcingRecommend && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                已知悉撞单风险，确认继续推荐
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -1,3 +1,11 @@
+export interface EducationEntry {
+  degree?: string;
+  school?: string;
+  major?: string;
+  start_year?: number | null;
+  end_year?: number | null;
+}
+
 export interface Demand {
   id: number;
   category: 'non_special' | 'special';
@@ -16,6 +24,7 @@ export interface Demand {
   max_age: number | null;
   min_degree: string;
   min_work_years: number | null;
+  min_overseas_years?: number | null;
   salary_min: number | null;
   salary_max: number | null;
   school_requirement: string;
@@ -23,6 +32,7 @@ export interface Demand {
   confidential_note: string;
   no_ai_comment: number;
   doc_summary: string;
+  deleted_at?: string | null;
   attachment_count?: number;
   rec_count?: number;
   interview_count?: number;
@@ -56,6 +66,8 @@ export interface Candidate {
   overseas_years: number | null;
   gender: string;
   age: number | null;
+  birth_year?: number | null;
+  education_history?: EducationEntry[];
   expected_salary_min: number | null;
   expected_salary_max: number | null;
   expected_salary_text: string;
@@ -72,6 +84,7 @@ export interface Candidate {
   resume_file_name: string;
   resume_stored_path: string;
   notes: string;
+  deleted_at?: string | null;
   rec_count?: number;
   activity_count?: number;
   activities?: CandidateActivity[];
@@ -101,6 +114,8 @@ export interface CandidateRecommendation {
   match_score: number | null;
   match_reason: string;
   risk_notes: string;
+  report_content?: string;
+  has_report?: boolean;
   company_name?: string;
   group_name?: string;
   priority?: string;
@@ -109,6 +124,37 @@ export interface CandidateRecommendation {
   confidential_note?: string;
   no_ai_comment?: number;
   updated_at: string;
+}
+
+export interface DuplicateMatch {
+  candidate: Candidate;
+  confidence: 'high' | 'suspected';
+  reasons: string[];
+}
+
+export interface DedupCheckResult {
+  hasDuplicates: boolean;
+  highConfidenceCount: number;
+  suspectedCount: number;
+  matches: DuplicateMatch[];
+}
+
+export interface PendingDuplicateResume {
+  file: string;
+  parsed: Partial<Candidate>;
+  matches: DuplicateMatch[];
+}
+
+export interface ConflictItem {
+  type: 'exact_demand' | 'same_company' | 'same_group';
+  recommendation_id: number;
+  demand_id: number;
+  company_name: string;
+  group_name: string;
+  stage: string;
+  updated_at: string;
+  is_rejected: boolean;
+  message: string;
 }
 
 export interface HardCheckItem {
@@ -137,6 +183,7 @@ export interface MatchResultItem {
   risks: string[];
   confidential_alert: string;
   no_ai_comment: boolean;
+  existing_recommendation_stage?: string | null;
 }
 
 export interface ModelProvider {
@@ -152,6 +199,21 @@ export interface ModelProvider {
   enabled: number;
   is_default_text: number;
   is_default_vision: number;
+}
+
+export interface BackupFileInfo {
+  file_name: string;
+  file_path: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface BackupStatus {
+  backup_dir: string;
+  default_backup_dir: string;
+  keep_days: number;
+  latest_backup: BackupFileInfo | null;
+  backups: BackupFileInfo[];
 }
 
 export interface DashboardData {
