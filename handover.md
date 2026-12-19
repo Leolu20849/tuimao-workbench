@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 19:10
+> 最后更新：2026-12-19 20:18
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -31,14 +31,14 @@
   - `server/src/routes/extension.ts`：Chrome 伴侣插件后端契约（`X-Workbench-Token` 鉴权、`/ping`、`/radar` 毫秒级查重/防撞单/Top 3 岗位雷达、`/capture` 三模式采集与自动打卡 `+1`、`/outreach` 保密脱敏破冰话术）
   - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
   - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
-  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0 API 集成测试、Phase 2A 与 Phase 2C 全链路测试套件（`npm test`，共 22 项全部通过）
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C 及后端极致打磨全链路测试套件（`npm test`，共 29 项全部通过）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
   - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
   - `server/src/services/parser.ts`：Excel 双表台账解析器（含合并单元格展开与 CC/BSH/博士复选框识别）+ PDF/Word/图片多模态解析器
   - `server/src/services/matcher.ts`：双层人岗匹配引擎 + 破冰话术 + 推荐报告生成器
   - `server/src/services/notifier.ts`：macOS `osascript` 原生系统定时提醒服务
-  - `client/src/pages/`：5 大核心页面（`DashboardPage`、`DemandsPage`、`CandidatesPage`、`MatchingPage`、`SettingsPage`）
+  - `client/src/pages/`：6 大核心页面（`DashboardPage`、`PipelinePage`、`DemandsPage`、`CandidatesPage`、`MatchingPage`、`SettingsPage`），搭配全局 `ToastProvider`/`ConfirmDialog`、URL Hash 深链接路由、`Cmd+K` 命令面板（`CommandPalette`）、可模糊搜索下拉（`SearchableSelect`）及 192px/512px PWA 桌面图标
   - `client/public/mock-linkedin.html`：零外链高仿真 LinkedIn 静态人才信息测试页（部署后直接通过 `http://127.0.0.1:3888/mock-linkedin.html` 访问，内置 `?profile=new|existing|exec` 3 套测试场景一键切换，开箱验收 Chrome 伴侣插件全链路能力）
   - `extension/`：Chrome MV3 伴侣雷达插件（React 19 + TypeScript + Vite 6 + Tailwind v4，支持 BOSS直聘 / 猎聘 / 脉脉 / LinkedIn / Google Scholar / 本地 `mock-linkedin.html` 仿真测试页及通用网页采集、实时红黄绿撞单雷达与一键入库/打卡，`extension/dist` 为可直接加载产物，含 17 项 `node:test` 测试）
 
@@ -86,8 +86,15 @@
   - 新增零外链自包含静态测试页 `client/public/mock-linkedin.html`（构建后通过 `http://127.0.0.1:3888/mock-linkedin.html` 访问），严格命中 `linkedin.ts` 全部 DOM 选择器，内置 3 个一键切换场景：`?profile=new`（沈明轩，Stanford PhD + 清华本科 + NVIDIA，🟢绿灯高分匹配央国企专项）、`?profile=existing`（林致远，对齐库内「林致远（示例）」，🟡黄灯查重/合并更新，建推荐后升级🔴红灯撞单预警）、`?profile=exec`（周承宇，浙大硕士 + 华为云研发总监，非专项社招高管对比与全文/截屏 AI 解析）；
   - 安全扩展 `extension/src/shared/sites.ts`、`extractor.ts`、`App.tsx` 与 `manifest.json`，仅在 `127.0.0.1` / `localhost` 的 `mock-linkedin` 页面或 `data-mock-site="linkedin"` 时路由至 `linkedin` 适配器；优化 `linkedin.ts` 教育经历多院校拼接（如 `Stanford University / 清华大学`）；修复 `server/src/services/dedup.ts` `normalizeName` 忽略括号备注（如 `（示例）`）确保真名准确命中库内带标注档案；
   - 已完成 `extension`（17 项）、`server`（22 项）共 39 项全量单测、三端构建、服务重启与 Chrome Headless DOM + 实时 `/api/extension/radar` 三场景全绿验证（如已在 Chrome 加载插件，请前往 `chrome://extensions/` 点击刷新图标加载最新 `extension/dist`）。
+- **全栈极致打磨与端到端 Headless Chrome 验收（分支 `Leolu20849/polish-backend` + `Leolu20849/polish-frontend-e2e`，2026-12-19）**：
+  - **后端极致打磨（`Leolu20849/polish-backend`）**：新增 `/api/health`、API Key 脱敏返回与 `clear_*_api_key` 显式清除、LLM 指数退避重试与 `llm_usage_logs` 用量统计接口（`/api/settings/llm-usage`）、SQLite 复合索引与推荐双向状态机（`/api/matching/pipeline`、`PUT/DELETE /recommendations/:id`）、周期漏斗与精准口径修正（`/api/dashboard?period=all|7d|30d|90d`）、人才库多维组合筛选/批量状态变更/Excel 导出（`/api/candidates/batch-status` & `/export`）、`.doc` 原生 `textutil` 与扫描 PDF 视觉 OCR + 并发 3 实时 SSE 解析进度流（`/api/candidates/parse-resume?stream=1`）、以及动态表头 Excel 预览与事务 Upsert 导入（`/api/demands/import/preview` & `/import`）；全量后端测试扩展至 29/29 项全绿。
+  - **前端全面打磨（`Leolu20849/polish-frontend-e2e`）**：
+    - 全局基础设施：彻底清零全站 `window.alert/confirm`，落地统一右上角堆叠 `ToastProvider`/`useToast` 与支持 `Esc`/危险红主按钮的 `ConfirmDialog`；落地完整 URL Hash 深链接路由（`#/dashboard`、`#/pipeline`、`#/demands/:id`、`#/candidates/:id`、`#/matching`、`#/settings`）确保刷新/前进后退与 Chrome 插件跳转自动打开对应详情抽屉；新增全局 `Cmd+K` 命令面板（`CommandPalette.tsx`）实时检索候选人/需求与快捷操作；补齐 192px/512px/180px PWA 图标与 `manifest.json`；配置 Vite 分块构建实现零警告打包。
+    - 新增「全局推进看板（`PipelinePage.tsx`）」：6 列在途看板（待推荐/已推荐/面试中/谈薪中/Offer/已入职）+ 已淘汰归档视图、HTML5 跨列拖拽乐观更新与失败回滚、`days_in_stage` 停滞预警、预约面试时间与客户反馈编辑弹窗、撤回推荐二次确认及侧边栏在途徽章联动。
+    - 5 大核心页面全面升级：`CandidatesPage` 落地 300ms 防抖搜索、可折叠多维高级筛选条、表格多选 + 悬浮批量改状态栏、一键导出 Excel 及实时 SSE 逐份解析进度条（含扫描 PDF 视觉 OCR 徽标）；`DemandsPage` 落地 300ms 防抖搜索与两步预览确认 Excel 导入流（skip/upsert）；`MatchingPage` 封装键盘友好 `SearchableSelect` 模糊搜索下拉替代原生 `<select>`，匹配卡片一键直达加入待推荐/标记已推荐/破冰话术弹窗/Word 报告/详情抽屉；`DashboardPage` 新增周期漏斗切换胶囊并修复快捷打卡后 14 天趋势柱状图实时同步；`SettingsPage` 适配脱敏密钥与显式清除密钥，新增「LLM 调用与 Token 用量统计」可视化卡片与 `/api/health` 运行状态条。
+  - **端到端验收**：`client`（`tsc` + Vite 零错误零警告）、`server`（`tsc` + 29/29 单测全绿）；在独立临时端口 `3899`（不影响 `3888`）使用真实 Headless Chrome + CDP 依次验收 `#/dashboard`、`#/pipeline`、`#/demands`、`#/candidates`、`#/candidates/1`（深链接自动打开抽屉）、`#/demands/1`、`#/matching`、`#/settings`、⌘K 命令面板及 PWA 静态资源，实现 **0 console error、0 uncaught exception、0 失败的 4xx/5xx API 请求**。
 
 ## 5. 下一步待办 / 可选扩展
+- 将 `Leolu20849/polish-frontend-e2e`（已含 `Leolu20849/polish-backend`）及伴侣插件打磨分支按需合并回 `main`，重启 `3888` 生产服务并待主人确认后推送远程。
 - 在 Chrome `chrome://extensions` 加载 `/Users/a1-6/Projects/腿毛工作台/extension/dist` 并从设置页复制配对 Token 完成日常试用验收。
 - 如需离线电话录音转写，可在 Mac Mini 安装 `mlx-whisper`（`brew install pipx && pipx install mlx-whisper`）或在设置页配置云端 Whisper 兼容接口。
-- 后续按审查报告推进：全局 Pipeline 推荐看板、扫描 PDF 转图 / `.doc` 解析等能力；待主人确认后再统一推送 `main` 至远程。
