@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-18 21:35
+> 最后更新：2026-12-19 15:40
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -20,7 +20,11 @@
   - `start.command`：Mac 双击启动器（自动启动并打开浏览器 `http://127.0.0.1:3888`）
   - `data/workbench.db`：本地 SQLite 数据库（已加入 `.gitignore`，100% 本地存储）
   - `data/uploads/`：原始简历、客户 JD 附件与微信截图存档
-  - `server/src/db/database.ts`：Schema 初始化与默认模型预设
+  - `server/src/db/database.ts`：Schema 初始化、向后兼容列迁移（`min_overseas_years` / `birth_year` / `education_history` / `deleted_at`）、历史院校标签刷新与默认模型预设
+  - `server/src/app.ts`：Express 应用工厂与本地白名单 CORS / `Origin` / `Referer` / `Sec-Fetch-Site` 跨站安全护栏
+  - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
+  - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试与 API 集成测试套件（`npm test`）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
   - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
@@ -45,10 +49,16 @@
    - 进入「人才库」→ 点击「批量上传 / 解析简历」拖入 PDF/Word/图片简历即可开始「一鱼多吃」匹配。
 
 ## 4. 关键决策与避坑记录
-- **SQLite 零编译方案**：利用本机 Node v26 内置的 `node:sqlite` (`DatabaseSync`)，彻底避免 `better-sqlite3` 在新版 Node 下的原生 C++ 编译问题。
+- **SQLite 零编译方案**：利用本机 Node v26 内置的 `node:sqlite` (`DatabaseSync`)，彻底避免 `better-sqlite3` 在新版 Node 下的原生 C++ 编译问题。注意 `node:sqlite` 禁用双引号字符串字面量，SQL 常量一律使用单引号 `''`。
 - **推理模型 JSON 稳定性**：`llm.ts` 内置 `<think>...</think>` 清洗与多层 JSON 边界提取，兼容 MiniMax-M2.5 / DeepSeek-R1 等带思考过程的模型。
 - **保密与红线保护**：解析台账与需求时自动抽取 `is_confidential`（保密/脱敏/禁转发）与 `no_ai_comment`（评述不可 AI），并在匹配卡片、破冰话术、推荐报告中自动触发脱敏或留白警告。
+- **P0 核心修复与闭环补齐（分支 `Leolu20849/p0-fixes`）**：
+  - **P0-1 查重与防撞单**：新增 `POST /api/candidates/dedup-check`、建档/批量简历查重策略（`warn/merge/skip/create`）与无损合并更新（保留历史跟进与推荐）；新增 `GET /api/matching/conflict-check` 及推荐前同需求/同公司/同集团防撞单预警弹窗。
+  - **P0-2 召回排序与中文分词**：修复 `matcher.ts` 人找岗/岗找人截断前未按 `localScore DESC` 排序的漏召回 Bug；默认排除已推荐/已淘汰与软删除记录；升级 `computeLocalKeywordScore` 支持英文词 + 中文 2-gram + 领域短语混合打分。
+  - **P0-3 院校打标与硬门槛**：`universities.ts` 按分隔符逐段独立判定国内 C9/985/211 与 `海外高校`，英文短缩写改为词边界正则防误伤 `Smith`/`Summit`/`南通大学`，补充国内简称；`evaluateHardRules` 拆开院校 `if/else if` 短路链并新增 `overseas_years` 与 `location` 校验；消除 `parser.ts` 年份硬编码，新增 `birth_year` 与 `education_history`。
+  - **P0-4 编辑闭环与报告留档**：需求和候选人详情抽屉均补全编辑/保存/取消闭环，候选人抽屉补齐联系方式（一键复制）、城市、技能、专项类型、本硕博教育经历、出生年份与顾问备注；推荐报告支持在线编辑并持久化写入 `recommendations.report_content`。
+  - **P0-5 安全与数据一致性**：收紧 CORS 白名单并为 `/api` 和 `/uploads` 增加跨站拦截；修复 `PUT /api/demands/:id` 切换优先级覆写人工硬规则；删除附件立即重算 `doc_summary`；微信 `imageDataUrl` 落盘至 `data/uploads/screenshots/` 并在时间轴支持缩略图与大图预览；需求与候选人支持软删除与回收站恢复；新增每日 SQLite `VACUUM INTO` 自动热备份与设置页一键快照。
 
 ## 5. 下一步待办 / 可选扩展
-- 用户填入 MiniMax API Key 并实测导入完整 Excel 台账与真实 PDF 简历。
-- 如后续需要导出“按客户定制格式（如 6 页内 Word 模板）”的推荐报告 `.docx` 文件，可在 `matcher.ts` 基础上扩展 `docx` 导出器。
+- 主人审阅 `Leolu20849/p0-fixes` 分支改动后决定合并与发布。
+- 后续按审查报告 P1 推进：全局 Pipeline 推荐看板、实时防抖与多维高级筛选、扫描 PDF 转图 / `.doc` 解析及 Word `.docx` 定制模板导出。

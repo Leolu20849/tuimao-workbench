@@ -9,6 +9,7 @@
     "dev:client": "npm run dev --prefix client",
     "dev": "npx concurrently -n API,WEB -c cyan,blue \"npm run dev:server\" \"npm run dev:client\"",
     "build": "npm run build --prefix client && npm run build --prefix server",
+    "test": "npm test --prefix server",
     "start": "NODE_ENV=production node server/dist/index.js"
   },
   "devDependencies": {
