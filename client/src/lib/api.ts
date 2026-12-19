@@ -559,6 +559,9 @@ export const api = {
     match_reason?: string;
     risk_notes?: string;
     report_content?: string;
+    notes?: string;
+    interview_at?: string;
+    client_feedback?: string;
     force?: boolean;
   }) =>
     request<any>('/api/matching/recommend', {

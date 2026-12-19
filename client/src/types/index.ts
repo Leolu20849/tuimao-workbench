@@ -531,10 +531,23 @@ export interface PipelineItem {
   demand_no_ai_comment: boolean;
 }
 
+export interface UnlinkedPipelineCandidate {
+  id: number;
+  name: string;
+  status: string;
+  highest_degree: string;
+  university: string;
+  school_tags: string[];
+  current_company: string;
+  current_title: string;
+  updated_at: string;
+}
+
 export interface PipelineResponse {
   items: PipelineItem[];
   total: number;
   stageCounts: Record<string, number>;
+  unlinkedCandidates?: UnlinkedPipelineCandidate[];
 }
 
 export interface CandidateFilterParams {

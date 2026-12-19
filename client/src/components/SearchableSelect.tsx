@@ -17,6 +17,7 @@ export function SearchableSelect({
   placeholder = '输入关键词搜索或选择...',
   emptyText = '未找到匹配项',
   disabled = false,
+  compact = false,
   className = '',
 }: {
   options: SearchableOption[];
@@ -25,6 +26,7 @@ export function SearchableSelect({
   placeholder?: string;
   emptyText?: string;
   disabled?: boolean;
+  compact?: boolean;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -114,10 +116,12 @@ export function SearchableSelect({
           setOpen((v) => !v);
           if (!open) setTimeout(() => inputRef.current?.focus(), 20);
         }}
-        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs rounded-xl border transition-all ${
+        className={`w-full flex items-center justify-between gap-2 text-left text-xs border transition-all ${
+          compact ? 'px-2.5 py-1.5 rounded-lg' : 'px-3.5 py-2.5 rounded-xl'
+        } ${
           open
             ? 'bg-white border-blue-500 ring-2 ring-blue-100'
-            : 'bg-slate-50/70 hover:bg-white border-slate-200 hover:border-slate-300'
+            : 'bg-white hover:bg-slate-50/70 border-slate-200 hover:border-slate-300'
         } disabled:opacity-50`}
       >
         <div className="min-w-0 flex-1 flex items-center gap-2">
@@ -159,7 +163,11 @@ export function SearchableSelect({
       </button>
 
       {open && (
-        <div className="absolute left-0 right-0 mt-1.5 z-40 bg-white rounded-2xl border border-slate-200/90 shadow-xl overflow-hidden animate-fade-in-scale">
+        <div
+          className={`absolute left-0 mt-1.5 z-50 bg-white rounded-2xl border border-slate-200/90 shadow-xl overflow-hidden animate-fade-in-scale ${
+            compact ? 'min-w-[300px] w-full' : 'right-0'
+          }`}
+        >
           <div className="p-2 border-b border-slate-100 bg-slate-50/60">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />

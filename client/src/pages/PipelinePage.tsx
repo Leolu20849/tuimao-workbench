@@ -1,97 +1,68 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   Archive,
-  Briefcase,
+  ArrowRight,
   CalendarClock,
-  Clock,
+  ChevronDown,
+  ChevronRight,
+  Columns3,
   ExternalLink,
-  FileText,
-  FileWarning,
-  GripVertical,
+  Flame,
+  FolderKanban,
   Kanban,
+  LayoutList,
+  Link2,
   Loader2,
+  Lock,
+  Maximize2,
   MessageSquareText,
+  Minimize2,
+  PanelLeftClose,
+  Plus,
   RefreshCw,
-  Save,
+  RotateCcw,
   Search,
-  ShieldAlert,
   Sparkles,
+  Star,
   Trash2,
-  User,
   X,
 } from 'lucide-react';
-import { api } from '../lib/api';
-import { PRIORITIES, REC_STAGES, type PageKey, type PipelineItem } from '../types';
+import { api, ApiError } from '../lib/api';
 import {
-  EmptyState,
-  KanbanSkeleton,
-  Modal,
-  PriorityBadge,
-  SchoolTag,
-  StatusBadge,
-  useToast,
-} from '../components/ui';
+  REC_STAGES,
+  type Candidate,
+  type Demand,
+  type PageKey,
+  type PipelineItem,
+  type UnlinkedPipelineCandidate,
+} from '../types';
+import { EmptyState, KanbanSkeleton, StatusBadge, useToast } from '../components/ui';
+import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import {
+  ACTIVE_COLUMNS,
+  computeInFlightCount,
+  formatCoreTag,
+  formatDemandLabel,
+  formatInterviewShort,
+  getNextStage,
+  getStagnantInfo,
+  loadPipelinePrefs,
+  savePipelinePrefs,
+  sortPipelineItems,
+  type PipelineDensity,
+  type PipelinePrefs,
+  type PipelineSortKey,
+  type PipelineViewMode,
+} from '../components/pipeline/pipelineUtils';
+import {
+  PipelineDetailDrawer,
+  type PipelineEditPayload,
+} from '../components/pipeline/PipelineDetailDrawer';
+import { NewPipelineModal } from '../components/pipeline/NewPipelineModal';
 
-const ACTIVE_COLUMNS = [
-  {
-    stage: '待推荐',
-    label: '待推荐',
-    dot: 'bg-slate-400',
-    headerBg: 'bg-slate-100/90 border-slate-200/80',
-    dropRing: 'ring-slate-400 bg-slate-100/90',
-  },
-  {
-    stage: '已推荐',
-    label: '已推荐',
-    dot: 'bg-violet-500',
-    headerBg: 'bg-violet-50/80 border-violet-200/70',
-    dropRing: 'ring-violet-400 bg-violet-50/70',
-  },
-  {
-    stage: '面试中',
-    label: '面试中',
-    dot: 'bg-amber-500',
-    headerBg: 'bg-amber-50/80 border-amber-200/70',
-    dropRing: 'ring-amber-400 bg-amber-50/70',
-  },
-  {
-    stage: '谈薪中',
-    label: '谈薪中',
-    dot: 'bg-orange-500',
-    headerBg: 'bg-orange-50/80 border-orange-200/70',
-    dropRing: 'ring-orange-400 bg-orange-50/70',
-  },
-  {
-    stage: 'Offer',
-    label: 'Offer',
-    dot: 'bg-teal-500',
-    headerBg: 'bg-teal-50/80 border-teal-200/70',
-    dropRing: 'ring-teal-400 bg-teal-50/70',
-  },
-  {
-    stage: '已入职',
-    label: '已入职',
-    dot: 'bg-emerald-500',
-    headerBg: 'bg-emerald-50/80 border-emerald-200/70',
-    dropRing: 'ring-emerald-400 bg-emerald-50/70',
-  },
-] as const;
-
-type RedlineFilter = 'all' | 'confidential' | 'no_ai' | 'stagnant';
-
-function isStagnantCard(item: PipelineItem): 'critical' | 'warn' | null {
-  if (item.stage === '已入职' || item.stage === '已淘汰') return null;
-  if (item.stage === '已推荐') {
-    if (item.days_in_stage >= 5) return 'critical';
-    if (item.days_in_stage >= 3) return 'warn';
-  }
-  if (item.stage === '面试中' || item.stage === '谈薪中' || item.stage === 'Offer') {
-    if (item.days_in_stage >= 7) return 'critical';
-    if (item.days_in_stage >= 4) return 'warn';
-  }
-  return null;
-}
+const COLUMN_PAGE_SIZE = 15;
 
 export function PipelinePage({
   onOpenCandidate,
@@ -105,37 +76,65 @@ export function PipelinePage({
   onPipelineChanged?: (inFlightCount: number) => void;
 }) {
   const { toast, confirm } = useToast();
+
+  // Core data
   const [items, setItems] = useState<PipelineItem[]>([]);
   const [stageCounts, setStageCounts] = useState<Record<string, number>>({});
+  const [unlinkedCandidates, setUnlinkedCandidates] = useState<UnlinkedPipelineCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Filters
-  const [viewMode, setViewMode] = useState<'board' | 'rejected'>('board');
+  // Reference lists for Demand/Group filter, Unlinked binder, and New Pipeline Modal
+  const [allDemands, setAllDemands] = useState<Demand[]>([]);
+  const [allCandidates, setAllCandidates] = useState<Candidate[]>([]);
+  const [loadingRefs, setLoadingRefs] = useState(false);
+  const refsLoadedRef = useRef(false);
+
+  // Persisted UI preferences
+  const [prefs, setPrefs] = useState<PipelinePrefs>(() => loadPipelinePrefs());
+  const updatePrefs = useCallback((patch: Partial<PipelinePrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePipelinePrefs(next);
+      return next;
+    });
+  }, []);
+
+  // Navigation & filter state
+  const [showRejected, setShowRejected] = useState(false);
+  const [focusedStage, setFocusedStage] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [priorityFilter, setPriorityFilter] = useState('all');
-  const [redlineFilter, setRedlineFilter] = useState<RedlineFilter>('all');
+  const [demandScopeFilter, setDemandScopeFilter] = useState<string>(''); // '' | 'demand:123' | 'group:xxx'
+  const [onlyStagnant, setOnlyStagnant] = useState(false);
+  const [onlyKeyPriority, setOnlyKeyPriority] = useState(false);
+  const [onlyConfidential, setOnlyConfidential] = useState(false);
+
+  // Column UI state (collapse, progressive limit, demand-group collapse, list section collapse)
+  const [manualCollapsedCols, setManualCollapsedCols] = useState<Record<string, boolean>>({});
+  const [colLimits, setColLimits] = useState<Record<string, number>>({});
+  const [collapsedDemandGroups, setCollapsedDemandGroups] = useState<Record<string, boolean>>({});
+  const [collapsedListStages, setCollapsedListStages] = useState<Record<string, boolean>>({});
+
+  // Unlinked candidates gentle strip state
+  const [unlinkedExpanded, setUnlinkedExpanded] = useState(false);
+  const [unlinkedDemandSelections, setUnlinkedDemandSelections] = useState<Record<number, number | string | ''>>({});
+  const [bindingCandidateId, setBindingCandidateId] = useState<number | null>(null);
 
   // Drag & Drop state
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
 
-  // Edit Modal state
-  const [editingItem, setEditingItem] = useState<PipelineItem | null>(null);
-  const [editForm, setEditForm] = useState({
-    stage: '已推荐',
-    interview_at: '',
-    client_feedback: '',
-    reject_reason: '',
-    notes: '',
-    risk_notes: '',
-  });
-  const [savingEdit, setSavingEdit] = useState(false);
+  // Drawer & Modal state
+  const [activeDrawerItemId, setActiveDrawerItemId] = useState<number | null>(null);
+  const [savingDrawer, setSavingDrawer] = useState(false);
   const [deletingRec, setDeletingRec] = useState(false);
+  const [newModalOpen, setNewModalOpen] = useState(false);
+  const [creatingRec, setCreatingRec] = useState(false);
 
   const isFirstLoad = useRef(true);
 
+  // 300ms debounced search
   useEffect(() => {
     const trimmed = searchInput.trim();
     if (!trimmed) {
@@ -146,12 +145,20 @@ export function PipelinePage({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const computeInFlight = (counts: Record<string, number>) =>
-    (counts['待推荐'] || 0) +
-    (counts['已推荐'] || 0) +
-    (counts['面试中'] || 0) +
-    (counts['谈薪中'] || 0) +
-    (counts['Offer'] || 0);
+  const loadRefs = useCallback(async (force = false) => {
+    if (refsLoadedRef.current && !force) return;
+    setLoadingRefs(true);
+    try {
+      const [dList, cList] = await Promise.all([api.getDemands(), api.getCandidates()]);
+      setAllDemands(Array.isArray(dList) ? dList : []);
+      setAllCandidates(Array.isArray(cList) ? cList : []);
+      refsLoadedRef.current = true;
+    } catch {
+      // non-fatal, retry on modal open
+    } finally {
+      setLoadingRefs(false);
+    }
+  }, []);
 
   const loadPipeline = useCallback(
     async (silent = false) => {
@@ -159,13 +166,13 @@ export function PipelinePage({
       else setLoading(true);
       try {
         const res = await api.getPipeline({
-          priority: priorityFilter !== 'all' ? priorityFilter : undefined,
           search: debouncedSearch || undefined,
         });
         setItems(res.items || []);
         setStageCounts(res.stageCounts || {});
-        if (priorityFilter === 'all' && !debouncedSearch) {
-          onPipelineChanged?.(computeInFlight(res.stageCounts || {}));
+        setUnlinkedCandidates(res.unlinkedCandidates || []);
+        if (!debouncedSearch) {
+          onPipelineChanged?.(computeInFlightCount(res.stageCounts || {}));
         }
       } catch (e: any) {
         toast('error', e.message || '加载推进看板失败');
@@ -175,58 +182,228 @@ export function PipelinePage({
         isFirstLoad.current = false;
       }
     },
-    [priorityFilter, debouncedSearch, onPipelineChanged, toast]
+    [debouncedSearch, onPipelineChanged, toast]
   );
 
   useEffect(() => {
     void loadPipeline(!isFirstLoad.current);
   }, [loadPipeline]);
 
-  const filteredItems = useMemo(() => {
-    return items.filter((item) => {
-      if (redlineFilter === 'confidential' && !item.demand_is_confidential) return false;
-      if (redlineFilter === 'no_ai' && !item.demand_no_ai_comment) return false;
-      if (redlineFilter === 'stagnant' && !isStagnantCard(item)) return false;
-      return true;
-    });
-  }, [items, redlineFilter]);
+  // Load demands lazily when unlinked strip expands or new modal opens
+  useEffect(() => {
+    if (unlinkedExpanded || newModalOpen) {
+      void loadRefs(false);
+    }
+  }, [unlinkedExpanded, newModalOpen, loadRefs]);
 
-  const stagnantCount = useMemo(
-    () => items.filter((item) => Boolean(isStagnantCard(item))).length,
-    [items]
+  // Build Demand / Group filter options from pipeline items
+  const demandScopeOptions: SearchableOption[] = useMemo(() => {
+    const groupCounts = new Map<string, { demands: Set<number>; items: number }>();
+    const demandMap = new Map<
+      number,
+      {
+        id: number;
+        company: string;
+        group: string;
+        directions: string;
+        priority: string;
+        confidential: boolean;
+        count: number;
+      }
+    >();
+
+    for (const item of items) {
+      if (item.stage === '已淘汰') continue;
+      if (item.demand_group_name) {
+        const g = groupCounts.get(item.demand_group_name) || { demands: new Set<number>(), items: 0 };
+        g.demands.add(item.demand_id);
+        g.items += 1;
+        groupCounts.set(item.demand_group_name, g);
+      }
+      const existing = demandMap.get(item.demand_id);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        demandMap.set(item.demand_id, {
+          id: item.demand_id,
+          company: item.demand_company_name,
+          group: item.demand_group_name,
+          directions: item.demand_directions,
+          priority: item.demand_priority,
+          confidential: item.demand_is_confidential,
+          count: 1,
+        });
+      }
+    }
+
+    const opts: SearchableOption[] = [];
+    const sortedGroups = [...groupCounts.entries()].sort((a, b) => b[1].items - a[1].items);
+    for (const [groupName, info] of sortedGroups) {
+      opts.push({
+        value: `group:${groupName}`,
+        label: groupName,
+        badge: '集团',
+        sublabel: `${info.demands.size} 个职位 · ${info.items} 位在途`,
+        keywords: `集团 ${groupName}`,
+      });
+    }
+
+    const sortedDemands = [...demandMap.values()].sort((a, b) => {
+      if (a.priority === '重点关注' && b.priority !== '重点关注') return -1;
+      if (b.priority === '重点关注' && a.priority !== '重点关注') return 1;
+      return b.count - a.count;
+    });
+    for (const d of sortedDemands) {
+      opts.push({
+        value: `demand:${d.id}`,
+        label: d.company,
+        badge: `${d.count}人`,
+        sublabel: [d.group, d.directions].filter(Boolean).join(' · '),
+        tags: [
+          ...(d.priority === '重点关注' ? ['重点'] : []),
+          ...(d.confidential ? ['保密'] : []),
+        ],
+        keywords: `${d.group} ${d.company} ${d.directions} ${d.priority}`,
+      });
+    }
+
+    return opts;
+  }, [items]);
+
+  // Active demand options for inline unlinked binding
+  const bindDemandOptions: SearchableOption[] = useMemo(
+    () =>
+      allDemands
+        .filter((d) => d.priority !== '已停止')
+        .map((d) => ({
+          value: d.id,
+          label: d.company_name,
+          badge: d.priority,
+          sublabel: [d.group_name, d.directions].filter(Boolean).join(' · '),
+          tags: d.is_confidential ? ['保密'] : undefined,
+          keywords: `${d.group_name} ${d.company_name} ${d.directions}`,
+        })),
+    [allDemands]
   );
 
-  const rejectedItems = useMemo(
-    () => filteredItems.filter((i) => i.stage === '已淘汰'),
+  // Filtered & sorted active / rejected items
+  const filteredItems = useMemo(() => {
+    return items.filter((item) => {
+      if (demandScopeFilter.startsWith('demand:')) {
+        const targetId = Number(demandScopeFilter.slice(7));
+        if (item.demand_id !== targetId) return false;
+      } else if (demandScopeFilter.startsWith('group:')) {
+        const targetGroup = demandScopeFilter.slice(6);
+        if (item.demand_group_name !== targetGroup) return false;
+      }
+      if (onlyStagnant && !getStagnantInfo(item).level) return false;
+      if (onlyKeyPriority && item.demand_priority !== '重点关注') return false;
+      if (onlyConfidential && !item.demand_is_confidential) return false;
+      return true;
+    });
+  }, [items, demandScopeFilter, onlyStagnant, onlyKeyPriority, onlyConfidential]);
+
+  const activeItems = useMemo(
+    () => filteredItems.filter((i) => i.stage !== '已淘汰'),
     [filteredItems]
   );
 
-  const openEditModal = (item: PipelineItem) => {
-    setEditingItem(item);
-    setEditForm({
-      stage: item.stage,
-      interview_at: item.interview_at || '',
-      client_feedback: item.client_feedback || '',
-      reject_reason: item.reject_reason || '',
-      notes: item.notes || '',
-      risk_notes: item.risk_notes || '',
-    });
+  const rejectedItems = useMemo(
+    () => sortPipelineItems(filteredItems.filter((i) => i.stage === '已淘汰'), 'latest_updated'),
+    [filteredItems]
+  );
+
+  // Pre-group and sort active items by stage
+  const stageItemsMap = useMemo(() => {
+    const map: Record<string, PipelineItem[]> = {};
+    for (const col of ACTIVE_COLUMNS) map[col.stage] = [];
+    for (const item of activeItems) {
+      if (!map[item.stage]) map[item.stage] = [];
+      map[item.stage].push(item);
+    }
+    for (const stage of Object.keys(map)) {
+      map[stage] = sortPipelineItems(map[stage], prefs.sortBy);
+    }
+    return map;
+  }, [activeItems, prefs.sortBy]);
+
+  // Flat ordered visible list for Drawer ↑/↓ navigation
+  const orderedVisibleItems = useMemo(() => {
+    if (showRejected) return rejectedItems;
+    const stages = focusedStage ? [focusedStage] : ACTIVE_COLUMNS.map((c) => c.stage);
+    const list: PipelineItem[] = [];
+    for (const st of stages) {
+      const arr = stageItemsMap[st] || [];
+      list.push(...arr);
+    }
+    return list;
+  }, [showRejected, rejectedItems, focusedStage, stageItemsMap]);
+
+  const activeDrawerItem = useMemo(() => {
+    if (activeDrawerItemId === null) return null;
+    return items.find((x) => x.id === activeDrawerItemId) || null;
+  }, [items, activeDrawerItemId]);
+
+  const activeDrawerIndex = useMemo(() => {
+    if (activeDrawerItemId === null) return -1;
+    return orderedVisibleItems.findIndex((x) => x.id === activeDrawerItemId);
+  }, [orderedVisibleItems, activeDrawerItemId]);
+
+  const handleDrawerNavigateRelative = useCallback(
+    (delta: -1 | 1) => {
+      if (orderedVisibleItems.length === 0) return;
+      const idx = orderedVisibleItems.findIndex((x) => x.id === activeDrawerItemId);
+      if (idx === -1) return;
+      const nextIdx = idx + delta;
+      if (nextIdx >= 0 && nextIdx < orderedVisibleItems.length) {
+        setActiveDrawerItemId(orderedVisibleItems[nextIdx].id);
+      }
+    },
+    [orderedVisibleItems, activeDrawerItemId]
+  );
+
+  // Counts
+  const stagnantTotal = useMemo(
+    () => items.filter((i) => i.stage !== '已淘汰' && Boolean(getStagnantInfo(i).level)).length,
+    [items]
+  );
+  const inFlightTotal = computeInFlightCount(stageCounts);
+  const rejectedTotal = stageCounts['已淘汰'] || 0;
+
+  const hasAnyFilter =
+    Boolean(searchInput.trim()) ||
+    Boolean(demandScopeFilter) ||
+    Boolean(focusedStage) ||
+    onlyStagnant ||
+    onlyKeyPriority ||
+    onlyConfidential;
+
+  const resetAllFilters = () => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    setDemandScopeFilter('');
+    setFocusedStage(null);
+    setOnlyStagnant(false);
+    setOnlyKeyPriority(false);
+    setOnlyConfidential(false);
   };
 
+  // Optimistic stage move (used by Drag & Drop, hover Quick-Advance, List inline select)
   const handleMoveStage = async (item: PipelineItem, targetStage: string) => {
     if (item.stage === targetStage) return;
 
     const prevItems = items;
     const prevCounts = stageCounts;
 
-    // Optimistic update
+    const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
     const nextItems = items.map((x) =>
       x.id === item.id
         ? {
             ...x,
             stage: targetStage,
             days_in_stage: 0,
-            stage_changed_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+            stage_changed_at: nowStr,
+            updated_at: nowStr,
           }
         : x
     );
@@ -236,6 +413,11 @@ export function PipelinePage({
 
     setItems(nextItems);
     setStageCounts(nextCounts);
+
+    // If user moved into a manually collapsed column, auto-uncollapse it so they see the moved card
+    if (manualCollapsedCols[targetStage]) {
+      setManualCollapsedCols((prev) => ({ ...prev, [targetStage]: false }));
+    }
 
     try {
       const updated = await api.updateRecommendation(item.id, { stage: targetStage });
@@ -252,55 +434,50 @@ export function PipelinePage({
             : x
         )
       );
-      if (priorityFilter === 'all' && !debouncedSearch) {
-        onPipelineChanged?.(computeInFlight(nextCounts));
+      if (!debouncedSearch) {
+        onPipelineChanged?.(computeInFlightCount(nextCounts));
       }
       toast(
         'success',
         `「${item.candidate_name} → ${item.demand_company_name}」已推进至「${targetStage}」${
-          updated.candidate_status ? `（候选人状态同步：${updated.candidate_status}）` : ''
+          updated.candidate_status ? `（状态同步：${updated.candidate_status}）` : ''
         }`
       );
     } catch (e: any) {
-      // Rollback on failure
       setItems(prevItems);
       setStageCounts(prevCounts);
       toast('error', `阶段更新失败，已回滚：${e.message}`);
     }
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingItem) return;
-    setSavingEdit(true);
+  // Save from Detail Drawer
+  const handleSaveDrawer = async (item: PipelineItem, payload: PipelineEditPayload) => {
+    setSavingDrawer(true);
     try {
-      const updated = await api.updateRecommendation(editingItem.id, {
-        stage: editForm.stage,
-        interview_at: editForm.interview_at.trim(),
-        client_feedback: editForm.client_feedback.trim(),
-        reject_reason: editForm.reject_reason.trim(),
-        notes: editForm.notes.trim(),
-        risk_notes: editForm.risk_notes.trim(),
-      });
+      const updated = await api.updateRecommendation(item.id, payload);
       toast(
         'success',
-        `推进记录已更新${updated.candidate_status ? `（候选人状态：${updated.candidate_status}）` : ''}`
+        `推进记录已保存${updated.candidate_status ? `（候选人状态：${updated.candidate_status}）` : ''}`
       );
-      setEditingItem(null);
+      // If moved to 已淘汰 while viewing active board/list, close drawer cleanly
+      if (!showRejected && payload.stage === '已淘汰') {
+        setActiveDrawerItemId(null);
+      }
       await loadPipeline(true);
     } catch (err: any) {
       toast('error', err.message || '保存失败');
     } finally {
-      setSavingEdit(false);
+      setSavingDrawer(false);
     }
   };
 
+  // Withdraw recommendation
   const handleWithdrawRecommendation = async (item: PipelineItem) => {
     const ok = await confirm({
       title: `撤回「${item.candidate_name} → ${item.demand_company_name}」的推荐记录？`,
       description:
-        '撤回后将删除该推荐推进卡片，并自动根据候选人剩余在途推荐重新计算其人才库跟进状态（若无其他在途推荐将回退至「沟通中」）。',
-      confirmLabel: '确认撤回推荐',
+        '撤回后将删除该推进卡片，并自动根据候选人剩余在途推荐重新计算其人才库状态（无其他在途推荐时将回退至「沟通中」）。',
+      confirmLabel: '确认撤回',
       cancelLabel: '保留记录',
       danger: true,
     });
@@ -309,639 +486,1452 @@ export function PipelinePage({
     setDeletingRec(true);
     try {
       const res = await api.deleteRecommendation(item.id);
-      setEditingItem(null);
+      if (activeDrawerItemId === item.id) setActiveDrawerItemId(null);
       toast(
         'info',
-        `已撤回该推荐记录${res.candidate_status ? `，候选人「${item.candidate_name}」状态已重算为「${res.candidate_status}」` : ''}`
+        `已撤回该推荐${res.candidate_status ? `，候选人「${item.candidate_name}」状态已重算为「${res.candidate_status}」` : ''}`
       );
       await loadPipeline(true);
     } catch (err: any) {
-      toast('error', err.message || '撤回推荐失败');
+      toast('error', err.message || '撤回失败');
     } finally {
       setDeletingRec(false);
     }
   };
 
-  const inFlightTotal = computeInFlight(stageCounts);
-  const onboardedTotal = stageCounts['已入职'] || 0;
-  const rejectedTotal = stageCounts['已淘汰'] || 0;
+  // Shared helper to create recommendation with 409 anti-collision confirm dialog
+  const submitRecommendationWithConflictGuard = async (payload: {
+    candidate_id: number;
+    demand_id: number;
+    stage: string;
+    interview_at?: string;
+    notes?: string;
+  }): Promise<boolean> => {
+    try {
+      await api.createRecommendation(payload);
+      return true;
+    } catch (err: any) {
+      if (err instanceof ApiError && err.status === 409 && err.data?.conflictWarning) {
+        const conflictLines = Array.isArray(err.data.conflicts)
+          ? err.data.conflicts.map((c: any) => `• ${c.message || `${c.company_name} (${c.stage})`}`).join('\n')
+          : '检测到同职位/同公司/同集团 180 天内推荐或淘汰记录。';
+        const forceOk = await confirm({
+          title: '检测到防撞单风险预警，仍要继续创建推进？',
+          description: conflictLines,
+          confirmLabel: '已核实，继续创建',
+          cancelLabel: '取消',
+          danger: true,
+        });
+        if (!forceOk) return false;
+        await api.createRecommendation({ ...payload, force: true });
+        return true;
+      }
+      throw err;
+    }
+  };
+
+  // Create new pipeline card from Modal
+  const handleCreateNewPipeline = async (payload: {
+    candidate_id: number;
+    demand_id: number;
+    stage: string;
+    interview_at: string;
+    notes: string;
+  }) => {
+    setCreatingRec(true);
+    try {
+      const ok = await submitRecommendationWithConflictGuard(payload);
+      if (!ok) return;
+      setNewModalOpen(false);
+      setShowRejected(false);
+      toast('success', `已新建推进流程（阶段：${payload.stage}）`);
+      await loadPipeline(true);
+    } catch (err: any) {
+      toast('error', err.message || '创建推进失败');
+    } finally {
+      setCreatingRec(false);
+    }
+  };
+
+  // Bind an unlinked candidate to a demand directly from the top strip
+  const handleBindUnlinkedCandidate = async (cand: UnlinkedPipelineCandidate) => {
+    const selectedDemandId = Number(unlinkedDemandSelections[cand.id]);
+    if (!selectedDemandId) {
+      toast('warning', `请先为「${cand.name}」选择要关联的目标职位`);
+      return;
+    }
+    setBindingCandidateId(cand.id);
+    try {
+      const ok = await submitRecommendationWithConflictGuard({
+        candidate_id: cand.id,
+        demand_id: selectedDemandId,
+        stage: cand.status,
+      });
+      if (!ok) return;
+      setUnlinkedDemandSelections((prev) => {
+        const next = { ...prev };
+        delete next[cand.id];
+        return next;
+      });
+      toast('success', `「${cand.name}」已关联职位并上线至「${cand.status}」列`);
+      await loadPipeline(true);
+    } catch (err: any) {
+      toast('error', err.message || '绑定失败');
+    } finally {
+      setBindingCandidateId(null);
+    }
+  };
+
+  // Render a single Board Card (Compact ~62px or Standard ~88px)
+  const renderBoardCard = (item: PipelineItem, hideDemandLine = false) => {
+    const stagnant = getStagnantInfo(item);
+    const isDragging = draggingId === item.id;
+    const coreTag = formatCoreTag(item.candidate_degree, item.candidate_school_tags);
+    const nextStage = getNextStage(item.stage);
+    const interviewShort = formatInterviewShort(item.interview_at);
+    const demandText = formatDemandLabel(item);
+    const candSubText = [item.candidate_company, item.candidate_title || item.candidate_university]
+      .filter(Boolean)
+      .join(' · ');
+    const isSelectedInDrawer = activeDrawerItemId === item.id;
+
+    return (
+      <div
+        key={item.id}
+        draggable
+        data-testid={`pipeline-card-${item.id}`}
+        data-stage={item.stage}
+        data-days={item.days_in_stage}
+        onDragStart={(e) => {
+          setDraggingId(item.id);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(item.id));
+        }}
+        onDragEnd={() => {
+          setDraggingId(null);
+          setDragOverStage(null);
+        }}
+        onClick={() => setActiveDrawerItemId(item.id)}
+        className={`group relative rounded-xl bg-white border transition-all cursor-pointer select-none ${
+          prefs.density === 'compact' ? 'px-2.5 py-2 space-y-1' : 'px-3 py-2.5 space-y-1.5'
+        } ${
+          isDragging
+            ? 'opacity-40 scale-[0.98] border-blue-400'
+            : isSelectedInDrawer
+              ? 'border-blue-500 ring-2 ring-blue-100 shadow-xs'
+              : stagnant.level === 'critical'
+                ? 'border-rose-200/90 border-l-[3px] border-l-rose-500 hover:border-rose-300 hover:shadow-sm'
+                : stagnant.level === 'warn'
+                  ? 'border-amber-200/90 border-l-[3px] border-l-amber-400 hover:border-amber-300 hover:shadow-sm'
+                  : 'border-slate-200/85 hover:border-slate-300 hover:shadow-sm'
+        }`}
+      >
+        {/* Row 1: Candidate Name + Core Short Pill + Right Tabular Stay Days */}
+        <div className="flex items-center justify-between gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <span className="text-[12.5px] font-semibold text-slate-900 truncate leading-tight">
+              {item.candidate_name}
+            </span>
+            {coreTag && (
+              <span className="shrink-0 px-1.5 py-[1px] rounded bg-slate-100 text-slate-600 border border-slate-200/70 text-[10px] font-medium leading-tight">
+                {coreTag}
+              </span>
+            )}
+          </div>
+
+          <span
+            title={`当前阶段已停留 ${item.days_in_stage} 天${stagnant.level ? '（已停滞超期）' : ''}`}
+            className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded text-[10px] font-semibold tabular-nums leading-tight ${
+              stagnant.level === 'critical'
+                ? 'bg-rose-100 text-rose-700'
+                : stagnant.level === 'warn'
+                  ? 'bg-amber-100 text-amber-800'
+                  : 'text-slate-400 bg-slate-50'
+            }`}
+          >
+            {item.days_in_stage}d{stagnant.level ? '+' : ''}
+          </span>
+        </div>
+
+        {/* Row 2: Demand (or Candidate background when grouped by demand) + Micro Status Icons + Hover Quick-Advance */}
+        <div className="flex items-center justify-between gap-1.5 min-w-0">
+          <div
+            title={
+              hideDemandLine
+                ? candSubText || item.candidate_university || ''
+                : `${item.demand_group_name ? `${item.demand_group_name} · ` : ''}${demandText}`
+            }
+            className="text-[11px] text-slate-500 truncate min-w-0 flex-1 leading-tight"
+          >
+            {hideDemandLine ? candSubText || item.candidate_university || '背景待补充' : demandText}
+          </div>
+
+          {/* Right side: micro icons + hover '推进 →' button */}
+          <div className="flex items-center gap-1 shrink-0">
+            {item.demand_priority === '重点关注' && (
+              <Star
+                className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0"
+                aria-label="重点关注职位"
+              />
+            )}
+            {item.demand_is_confidential && (
+              <Lock className="w-2.5 h-2.5 text-rose-500 shrink-0" aria-label="保密职位" />
+            )}
+            {interviewShort && (
+              <span
+                title={`预约面试：${item.interview_at}`}
+                className="inline-flex items-center gap-0.5 px-1 py-[1px] rounded bg-blue-50 text-blue-700 text-[10px] font-medium tabular-nums leading-tight"
+              >
+                <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                {interviewShort}
+              </span>
+            )}
+            {nextStage && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleMoveStage(item, nextStage);
+                }}
+                title={`快捷推进至「${nextStage}」`}
+                data-testid={`card-quick-advance-${item.id}`}
+                className="hidden group-hover:inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-md bg-slate-900 text-white hover:bg-blue-600 text-[10px] font-medium leading-tight transition-colors shadow-2xs"
+              >
+                推进
+                <ArrowRight className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 3 (Standard mode only): Single-line feedback / company / match summary */}
+        {prefs.density === 'standard' && (
+          <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-slate-100/90 text-[10.5px] text-slate-500 min-w-0">
+            <div className="flex items-center gap-1 truncate min-w-0 flex-1">
+              {item.client_feedback ? (
+                <>
+                  <MessageSquareText className="w-3 h-3 text-slate-400 shrink-0" />
+                  <span className="truncate text-slate-600" title={item.client_feedback}>
+                    {item.client_feedback}
+                  </span>
+                </>
+              ) : (
+                <span className="truncate text-slate-400">
+                  {candSubText || item.notes || '点击记录反馈或预约面试'}
+                </span>
+              )}
+            </div>
+            {item.match_score != null && (
+              <span className="shrink-0 text-[10px] font-semibold text-slate-400 tabular-nums">
+                {item.match_score}分
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Columns to display in Board View
+  const visibleBoardColumns = useMemo(() => {
+    if (focusedStage) {
+      return ACTIVE_COLUMNS.filter((c) => c.stage === focusedStage);
+    }
+    return ACTIVE_COLUMNS;
+  }, [focusedStage]);
 
   return (
-    <div className="p-6 lg:p-7 max-w-[1680px] mx-auto space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-semibold text-slate-900 tracking-tight">全局推进看板</h1>
-            <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[11px] font-semibold tabular-nums">
-              在途 {inFlightTotal}
-            </span>
-            {onboardedTotal > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[11px] font-semibold tabular-nums">
-                已入职 {onboardedTotal}
-              </span>
-            )}
-            {stagnantCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200/80 text-[11px] font-semibold tabular-nums inline-flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3 text-amber-600" />
-                停滞预警 {stagnantCount}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-slate-500 mt-1">
-            支持跨列拖拽实时推进阶段（自动双向同步候选人状态）、停滞超期提醒、预约面试时间与客户反馈追踪
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="inline-flex p-1 rounded-xl bg-slate-200/70 text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => setViewMode('board')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                viewMode === 'board' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Kanban className="w-3.5 h-3.5" />
-              在途看板
-              <span className="px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-700 text-[10px] tabular-nums">
-                {inFlightTotal + onboardedTotal}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('rejected')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                viewMode === 'rejected' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Archive className="w-3.5 h-3.5" />
-              已淘汰归档
+    <div
+      className="h-screen flex flex-col overflow-hidden px-4 lg:px-5 pt-3 pb-2.5 max-w-[1920px] mx-auto gap-2"
+      data-testid="pipeline-page-root"
+    >
+      {/* Top Minimalist 2-Row Command Bar */}
+      <header className="shrink-0 bg-white rounded-2xl border border-slate-200/80 shadow-2xs px-3.5 py-2 space-y-2">
+        {/* Row 1: Primary Title + Stage Quick-Pills + Segmented Controls + New Action */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Left: Title + In-Flight + Clickable Stage Quick-Pills + Rejected Toggle */}
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-2 pr-1">
+              <h1 className="text-[15px] font-semibold text-slate-900 tracking-tight whitespace-nowrap">
+                推进看板
+              </h1>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
-                  rejectedTotal > 0 ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-500'
-                }`}
+                className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[11px] font-semibold tabular-nums whitespace-nowrap"
+                data-testid="pipeline-inflight-badge"
               >
-                {rejectedTotal}
+                在途 {inFlightTotal}
               </span>
-            </button>
-          </div>
+            </div>
 
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={() => loadPipeline(true)}
-            className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            刷新
-          </button>
+            <div className="h-4 w-px bg-slate-200 hidden sm:block" />
 
-          <button
-            type="button"
-            onClick={() => onNavigate('matching')}
-            className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 flex items-center gap-1.5"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            去匹配新推荐
-          </button>
-        </div>
-      </div>
+            {/* Clickable Stage Quick-Pills */}
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="阶段快览">
+              {ACTIVE_COLUMNS.map((col) => {
+                const count = stageCounts[col.stage] || 0;
+                const isFocused = !showRejected && focusedStage === col.stage;
+                return (
+                  <button
+                    key={col.stage}
+                    type="button"
+                    onClick={() => {
+                      setShowRejected(false);
+                      setFocusedStage((prev) => (prev === col.stage ? null : col.stage));
+                    }}
+                    data-testid={`stage-pill-${col.stage}`}
+                    title={isFocused ? '点击取消单列聚焦' : `点击聚焦「${col.label}」阶段`}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all inline-flex items-center gap-1.5 tabular-nums whitespace-nowrap ${
+                      isFocused
+                        ? col.pillActive
+                        : count > 0
+                          ? 'bg-slate-50/90 text-slate-700 border-slate-200/80 hover:bg-slate-100'
+                          : 'bg-white text-slate-400 border-slate-200/60 hover:text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isFocused ? 'bg-white' : col.dot
+                      }`}
+                    />
+                    <span>{col.label}</span>
+                    <span className={`font-semibold ${isFocused ? 'text-white/95' : ''}`}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
 
-      {/* Filter Toolbar */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white text-slate-700"
-          >
-            <option value="all">全部职位优先级</option>
-            {PRIORITIES.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { key: 'all', label: '全部卡片' },
-                { key: 'stagnant', label: `停滞预警 (${stagnantCount})` },
-                { key: 'confidential', label: '仅保密职位' },
-                { key: 'no_ai', label: '仅评述禁AI' },
-              ] as const
-            ).map((f) => (
+              {/* Rejected Archive Toggle */}
               <button
-                key={f.key}
                 type="button"
-                onClick={() => setRedlineFilter(f.key)}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors tabular-nums ${
-                  redlineFilter === f.key
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                onClick={() => {
+                  setShowRejected((v) => !v);
+                  setFocusedStage(null);
+                }}
+                data-testid="toggle-rejected-btn"
+                className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all inline-flex items-center gap-1 tabular-nums whitespace-nowrap ml-0.5 ${
+                  showRejected
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                    : 'bg-white text-slate-500 border-slate-200/80 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50/50'
                 }`}
               >
-                {f.label}
+                <Archive className="w-3 h-3" />
+                已淘汰
+                <span className="font-semibold">({rejectedTotal})</span>
               </button>
-            ))}
+            </div>
           </div>
-        </div>
 
-        <div className="relative min-w-[240px] flex-1 max-w-sm">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="实时搜候选人、院校、客户公司、反馈备注..."
-            className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
-          />
-          {searchInput && (
-            <button
-              type="button"
-              onClick={() => setSearchInput('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-              aria-label="清空搜索"
+          {/* Right: Persisted Segmented Controls + New Action */}
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {/* 1. View Toggle: Board / List */}
+            <div
+              className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/80 text-[11px] font-medium"
+              role="group"
+              aria-label="视图切换"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
+              {(
+                [
+                  { key: 'board', label: '看板', icon: Kanban },
+                  { key: 'list', label: '列表', icon: LayoutList },
+                ] as Array<{ key: PipelineViewMode; label: string; icon: React.ComponentType<any> }>
+              ).map(({ key, label, icon: Icon }) => {
+                const active = !showRejected && prefs.viewMode === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setShowRejected(false);
+                      updatePrefs({ viewMode: key });
+                    }}
+                    data-testid={`view-toggle-${key}`}
+                    className={`px-2 py-1 rounded-md transition-all inline-flex items-center gap-1 ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
 
-      {/* Main Content */}
-      {loading ? (
-        <KanbanSkeleton />
-      ) : viewMode === 'board' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5 items-start">
-          {ACTIVE_COLUMNS.map((col) => {
-            const colItems = filteredItems.filter((i) => i.stage === col.stage);
-            const isOver = dragOverStage === col.stage;
-
-            return (
-              <div
-                key={col.stage}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverStage !== col.stage) setDragOverStage(col.stage);
-                }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                    setDragOverStage((curr) => (curr === col.stage ? null : curr));
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragOverStage(null);
-                  const rawId = e.dataTransfer.getData('text/plain');
-                  const recId = Number(rawId || draggingId);
-                  setDraggingId(null);
-                  const dragged = items.find((x) => x.id === recId);
-                  if (dragged && dragged.stage !== col.stage) {
-                    void handleMoveStage(dragged, col.stage);
-                  }
-                }}
-                className={`rounded-2xl border transition-all flex flex-col min-h-[540px] ${
-                  isOver
-                    ? `ring-2 ${col.dropRing} border-transparent`
-                    : 'bg-slate-100/70 border-slate-200/80'
-                }`}
-              >
-                {/* Column Header */}
+            {/* Board-only controls: Density, Group-by-Demand, Collapse Empty */}
+            {!showRejected && prefs.viewMode === 'board' && (
+              <>
+                {/* 2. Density Toggle */}
                 <div
-                  className={`px-3.5 py-2.5 rounded-t-2xl border-b flex items-center justify-between ${col.headerBg}`}
+                  className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/80 text-[11px] font-medium"
+                  role="group"
+                  aria-label="卡片密度"
                 >
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2 h-2 rounded-full ${col.dot}`} />
-                    <span className="text-xs font-semibold text-slate-800">{col.label}</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full bg-white/90 border border-slate-200/80 text-[11px] font-semibold text-slate-700 tabular-nums">
-                    {colItems.length}
-                  </span>
-                </div>
-
-                {/* Column Cards */}
-                <div className="p-2.5 space-y-2.5 flex-1">
-                  {colItems.length === 0 ? (
-                    <div
-                      className={`py-10 px-3 text-center rounded-xl border border-dashed text-[11px] transition-colors ${
-                        isOver
-                          ? 'border-blue-400 bg-white/70 text-blue-700 font-medium'
-                          : 'border-slate-200/90 text-slate-400'
+                  {(
+                    [
+                      { key: 'compact', label: '紧凑' },
+                      { key: 'standard', label: '标准' },
+                    ] as Array<{ key: PipelineDensity; label: string }>
+                  ).map(({ key, label }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => updatePrefs({ density: key })}
+                      data-testid={`density-toggle-${key}`}
+                      className={`px-2 py-1 rounded-md transition-all ${
+                        prefs.density === key
+                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                          : 'text-slate-500 hover:text-slate-800'
                       }`}
                     >
-                      {isOver ? `松开以移入「${col.label}」` : '拖拽卡片到此列'}
-                    </div>
-                  ) : (
-                    colItems.map((item) => {
-                      const stagnant = isStagnantCard(item);
-                      const isDragging = draggingId === item.id;
-                      return (
-                        <div
-                          key={item.id}
-                          draggable
-                          onDragStart={(e) => {
-                            setDraggingId(item.id);
-                            e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', String(item.id));
-                          }}
-                          onDragEnd={() => {
-                            setDraggingId(null);
-                            setDragOverStage(null);
-                          }}
-                          onClick={() => openEditModal(item)}
-                          className={`group rounded-xl bg-white border p-3 shadow-2xs hover:shadow-md hover:border-slate-300 transition-all cursor-pointer space-y-2 ${
-                            isDragging
-                              ? 'opacity-45 scale-[0.98] border-blue-400'
-                              : stagnant === 'critical'
-                                ? 'border-rose-300/90 bg-rose-50/20'
-                                : stagnant === 'warn'
-                                  ? 'border-amber-300/90 bg-amber-50/15'
-                                  : 'border-slate-200/85'
-                          }`}
-                        >
-                          {/* Top Row: Candidate + Drag Grip + Days */}
-                          <div className="flex items-start justify-between gap-1.5">
-                            <div className="min-w-0 flex items-center gap-1">
-                              <GripVertical className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-500 shrink-0 -ml-1 cursor-grab" />
-                              <span className="text-xs font-semibold text-slate-900 truncate">
-                                {item.candidate_name}
-                              </span>
-                            </div>
-                            <span
-                              title={`当前阶段已停留 ${item.days_in_stage} 天`}
-                              className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold tabular-nums border ${
-                                stagnant === 'critical'
-                                  ? 'bg-rose-100 text-rose-700 border-rose-200'
-                                  : stagnant === 'warn'
-                                    ? 'bg-amber-100 text-amber-800 border-amber-200'
-                                    : 'bg-slate-100 text-slate-500 border-slate-200/70'
-                              }`}
-                            >
-                              {stagnant ? <AlertTriangle className="w-2.5 h-2.5" /> : <Clock className="w-2.5 h-2.5" />}
-                              {item.days_in_stage}天
-                            </span>
-                          </div>
-
-                          {/* Candidate Meta + School Tags */}
-                          <div className="space-y-1">
-                            <div className="text-[11px] text-slate-500 truncate">
-                              {[item.candidate_degree, item.candidate_company || item.candidate_university]
-                                .filter(Boolean)
-                                .join(' · ') || '档案待补充'}
-                            </div>
-                            {item.candidate_school_tags.length > 0 && (
-                              <div className="flex flex-wrap gap-1">
-                                {item.candidate_school_tags.slice(0, 3).map((tag) => (
-                                  <SchoolTag key={tag} tag={tag} />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Target Demand Block */}
-                          <div className="p-2 rounded-lg bg-slate-50/90 border border-slate-100 space-y-1">
-                            <div className="text-[11px] font-semibold text-slate-800 truncate">
-                              {item.demand_group_name ? `${item.demand_group_name} · ` : ''}
-                              {item.demand_company_name}
-                            </div>
-                            {item.demand_directions && (
-                              <div className="text-[10px] text-slate-500 line-clamp-1">{item.demand_directions}</div>
-                            )}
-                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                              {item.demand_priority === '重点关注' && <PriorityBadge priority={item.demand_priority} />}
-                              {item.demand_is_confidential && (
-                                <span
-                                  title={item.demand_confidential_note || '保密职位'}
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium"
-                                >
-                                  <ShieldAlert className="w-2.5 h-2.5" /> 保密
-                                </span>
-                              )}
-                              {item.demand_no_ai_comment && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-medium">
-                                  <FileWarning className="w-2.5 h-2.5" /> 禁AI
-                                </span>
-                              )}
-                              {item.has_report && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-medium">
-                                  <FileText className="w-2.5 h-2.5" /> 报告
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Interview Time */}
-                          {item.interview_at && (
-                            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-blue-50/80 border border-blue-200/70 text-[10px] font-medium text-blue-800 tabular-nums">
-                              <CalendarClock className="w-3 h-3 text-blue-600 shrink-0" />
-                              <span className="truncate">面试：{item.interview_at}</span>
-                            </div>
-                          )}
-
-                          {/* Client Feedback Snippet */}
-                          {item.client_feedback && (
-                            <div className="flex items-start gap-1.5 text-[11px] text-slate-600 leading-snug">
-                              <MessageSquareText className="w-3 h-3 text-slate-400 shrink-0 mt-0.5" />
-                              <span className="line-clamp-2">{item.client_feedback}</span>
-                            </div>
-                          )}
-
-                          {/* Card Footer: Quick Stage Select */}
-                          <div
-                            className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {item.match_score != null ? (
-                              <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
-                                匹配 {item.match_score}分
-                              </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-400">点击编辑</span>
-                            )}
-                            <select
-                              aria-label={`切换 ${item.candidate_name} 推进阶段`}
-                              value={item.stage}
-                              onChange={(e) => void handleMoveStage(item, e.target.value)}
-                              className="px-1.5 py-0.5 text-[10px] font-medium rounded-md border border-slate-200 bg-slate-50 hover:bg-white text-slate-700 focus:outline-none focus:border-blue-500"
-                            >
-                              {REC_STAGES.map((st) => (
-                                <option key={st} value={st}>
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        /* Rejected Archive View */
-        <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100 bg-rose-50/40 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-              <Archive className="w-4 h-4 text-rose-500" />
-              已淘汰归档记录（<span className="tabular-nums">{rejectedItems.length}</span>）
-            </div>
-            <span className="text-[11px] text-slate-500">点击任意记录可查看淘汰原因、恢复阶段或撤回推荐</span>
-          </div>
-          {rejectedItems.length === 0 ? (
-            <EmptyState
-              icon={<Archive className="w-5 h-5" />}
-              title="暂无已淘汰归档记录"
-              description="当推荐在客户侧终止并移入「已淘汰」时，会自动归档于此并保留 180 天防撞单记录。"
-            />
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {rejectedItems.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => openEditModal(item)}
-                  className="p-4 hover:bg-slate-50/80 cursor-pointer transition-colors flex flex-wrap items-center justify-between gap-4"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-slate-900">{item.candidate_name}</span>
-                      <StatusBadge status={item.stage} />
-                      <span className="text-xs text-slate-400">→</span>
-                      <span className="text-xs font-semibold text-slate-800">
-                        {item.demand_group_name ? `${item.demand_group_name} · ` : ''}
-                        {item.demand_company_name}
-                      </span>
-                      {item.candidate_school_tags.slice(0, 3).map((t) => (
-                        <SchoolTag key={t} tag={t} />
-                      ))}
-                    </div>
-                    <div className="text-xs text-rose-700">
-                      淘汰原因：{item.reject_reason || item.client_feedback || '未填写'}
-                    </div>
-                    <div className="text-[11px] text-slate-400 tabular-nums">
-                      更新于 {item.updated_at} · 停留 {item.days_in_stage} 天
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <select
-                      value={item.stage}
-                      onChange={(e) => void handleMoveStage(item, e.target.value)}
-                      className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                    >
-                      {REC_STAGES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleWithdrawRecommendation(item)}
-                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-medium hover:bg-rose-100"
-                    >
-                      撤回推荐
+                      {label}
                     </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Pipeline Card Detail & Edit Modal */}
-      <Modal
-        open={Boolean(editingItem)}
-        onClose={() => !savingEdit && !deletingRec && setEditingItem(null)}
-        title={
-          editingItem
-            ? `${editingItem.candidate_name} → ${
-                editingItem.demand_group_name ? `${editingItem.demand_group_name} · ` : ''
-              }${editingItem.demand_company_name}`
-            : ''
-        }
-        subtitle={
-          editingItem
-            ? `当前阶段：${editingItem.stage}（已停留 ${editingItem.days_in_stage} 天） · 候选人当前状态：${editingItem.candidate_status}`
-            : ''
-        }
-        maxWidth="max-w-2xl"
-      >
-        {editingItem && (
-          <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
-            {/* Quick Jump Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200/70">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = editingItem.candidate_id;
-                    setEditingItem(null);
-                    onOpenCandidate(id);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-blue-400 hover:text-blue-700 font-medium inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <User className="w-3.5 h-3.5" />
-                  打开候选人抽屉
-                  <ExternalLink className="w-3 h-3 opacity-60" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = editingItem.demand_id;
-                    setEditingItem(null);
-                    onOpenDemand(id);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-blue-400 hover:text-blue-700 font-medium inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <Briefcase className="w-3.5 h-3.5" />
-                  打开职位抽屉
-                  <ExternalLink className="w-3 h-3 opacity-60" />
-                </button>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {editingItem.demand_is_confidential && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold">
-                    <ShieldAlert className="w-3 h-3" /> 保密职位
-                  </span>
-                )}
-                {editingItem.demand_no_ai_comment && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
-                    <FileWarning className="w-3 h-3" /> 评述禁AI
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Stage + Interview Time */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">推进阶段</label>
-                <select
-                  value={editForm.stage}
-                  onChange={(e) => setEditForm({ ...editForm, stage: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-blue-500"
-                >
-                  {REC_STAGES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
                   ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  预约面试时间（可选，如 2026-12-25 14:30 腾讯会议）
-                </label>
-                <input
-                  type="text"
-                  value={editForm.interview_at}
-                  onChange={(e) => setEditForm({ ...editForm, interview_at: e.target.value })}
-                  placeholder="2026-12-25 14:30 初面 / 现场复试"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500 tabular-nums"
-                />
-              </div>
-            </div>
+                </div>
 
-            {/* Client Feedback */}
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">客户反馈摘要</label>
-              <textarea
-                rows={3}
-                value={editForm.client_feedback}
-                onChange={(e) => setEditForm({ ...editForm, client_feedback: e.target.value })}
-                placeholder="记录用人部门评价、HR 反馈、薪资审批进展或需补齐材料..."
-                className="w-full p-3 rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500 leading-relaxed"
-              />
-            </div>
+                {/* 3. Grouping Toggle: Flat / Group by Demand */}
+                <div
+                  className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/80 text-[11px] font-medium"
+                  role="group"
+                  aria-label="列内分组"
+                >
+                  <button
+                    type="button"
+                    onClick={() => updatePrefs({ groupByDemand: false })}
+                    data-testid="group-toggle-flat"
+                    className={`px-2 py-1 rounded-md transition-all ${
+                      !prefs.groupByDemand
+                        ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    平铺
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updatePrefs({ groupByDemand: true })}
+                    data-testid="group-toggle-demand"
+                    className={`px-2 py-1 rounded-md transition-all inline-flex items-center gap-1 ${
+                      prefs.groupByDemand
+                        ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <FolderKanban className="w-3 h-3" />
+                    按职位分组
+                  </button>
+                </div>
 
-            {/* Reject Reason (prominent if 已淘汰 or already filled) */}
-            <div
-              className={
-                editForm.stage === '已淘汰'
-                  ? 'p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5'
-                  : ''
-              }
+                {/* 4. Collapse Empty Columns Toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualCollapsedCols({});
+                    updatePrefs({ collapseEmpty: !prefs.collapseEmpty });
+                  }}
+                  data-testid="toggle-collapse-empty"
+                  title="开启后，0 条卡片的空列自动折成 44px 窄条（仍支持拖拽落点）"
+                  className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all inline-flex items-center gap-1 ${
+                    prefs.collapseEmpty
+                      ? 'bg-blue-50 text-blue-700 border-blue-200/90'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Columns3 className="w-3 h-3" />
+                  折叠空列
+                </button>
+              </>
+            )}
+
+            {/* Refresh Button */}
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void loadPipeline(true)}
+              title="刷新看板"
+              className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
             >
-              <label
-                className={`block text-[11px] font-medium mb-1 ${
-                  editForm.stage === '已淘汰' ? 'text-rose-800 font-semibold' : 'text-slate-600'
-                }`}
-              >
-                淘汰原因{editForm.stage === '已淘汰' ? '（建议必填，便于后续复盘与避坑）' : '（若淘汰时填写）'}
-              </label>
-              <input
-                type="text"
-                value={editForm.reject_reason}
-                onChange={(e) => setEditForm({ ...editForm, reject_reason: e.target.value })}
-                placeholder="如：年龄超线 / 期望薪酬超出预算 / 候选人拒 Offer / 专业方向偏学术"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-blue-500"
-              />
-            </div>
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
 
-            {/* Notes & Risk notes */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">顾问推进备注</label>
-                <textarea
-                  rows={2}
-                  value={editForm.notes}
-                  onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
-                  placeholder="推进策略、谈判筹码、背景核验..."
-                  className="w-full p-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">风险提示</label>
-                <textarea
-                  rows={2}
-                  value={editForm.risk_notes}
-                  onChange={(e) => setEditForm({ ...editForm, risk_notes: e.target.value })}
-                  placeholder="竞品 Offer、家庭搬迁、离职周期..."
-                  className="w-full p-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            </div>
+            {/* 5. + New Pipeline Button */}
+            <button
+              type="button"
+              onClick={() => setNewModalOpen(true)}
+              data-testid="new-pipeline-btn"
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 inline-flex items-center gap-1 shadow-2xs whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建推进
+            </button>
+          </div>
+        </div>
 
-            {/* Footer Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+        {/* Row 2: Search + Demand/Group SearchableSelect + Smart Sort + Quick Filter Capsules */}
+        <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-100">
+          {/* 300ms Debounced Search */}
+          <div className="relative w-52 sm:w-60">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="搜姓名 / 公司 / 职位 / 院校..."
+              data-testid="pipeline-search-input"
+              className="w-full pl-8 pr-6 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:border-blue-500 transition-colors"
+            />
+            {searchInput && (
               <button
                 type="button"
-                disabled={deletingRec || savingEdit}
-                onClick={() => handleWithdrawRecommendation(editingItem)}
-                className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium hover:bg-rose-100 disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
+                onClick={() => setSearchInput('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="清空搜索"
               >
-                {deletingRec ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-                撤回此推荐
+                <X className="w-3 h-3" />
               </button>
+            )}
+          </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={savingEdit}
-                  onClick={() => setEditingItem(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-medium hover:bg-slate-50"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="px-4 py-2 rounded-xl bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5"
-                >
-                  {savingEdit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  保存推进状态
-                </button>
-              </div>
+          {/* Demand / Group Filter (SearchableSelect compact) */}
+          <div className="w-52 sm:w-64">
+            <SearchableSelect
+              compact
+              options={demandScopeOptions}
+              value={demandScopeFilter}
+              onChange={(val) => setDemandScopeFilter(String(val || ''))}
+              placeholder="按具体职位 / 集团筛选..."
+              emptyText="暂无匹配职位或集团"
+            />
+          </div>
+
+          {/* Smart Sort Selector */}
+          <div className="inline-flex items-center gap-1.5">
+            <span className="text-[11px] text-slate-400 hidden md:inline">排序</span>
+            <select
+              aria-label="排序方式"
+              value={prefs.sortBy}
+              onChange={(e) => updatePrefs({ sortBy: e.target.value as PipelineSortKey })}
+              data-testid="pipeline-sort-select"
+              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium focus:outline-none focus:border-blue-500"
+            >
+              <option value="stagnant_first">停滞超时优先</option>
+              <option value="priority_first">重点关注优先</option>
+              <option value="latest_updated">最新动态</option>
+              <option value="interview_soon">预约面试临近</option>
+            </select>
+          </div>
+
+          <div className="h-4 w-px bg-slate-200 hidden md:block" />
+
+          {/* Quick Filter Capsules */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setOnlyStagnant((v) => !v)}
+              data-testid="filter-stagnant-btn"
+              className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all inline-flex items-center gap-1 tabular-nums ${
+                onlyStagnant
+                  ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                  : stagnantTotal > 0
+                    ? 'bg-amber-50/80 text-amber-800 border-amber-200/80 hover:bg-amber-100/70'
+                    : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <Flame className={`w-3 h-3 ${onlyStagnant ? 'text-white' : 'text-amber-600'}`} />
+              仅看停滞超时
+              <span className="font-semibold">({stagnantTotal})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOnlyKeyPriority((v) => !v)}
+              data-testid="filter-priority-btn"
+              className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all inline-flex items-center gap-1 ${
+                onlyKeyPriority
+                  ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <Star className={`w-3 h-3 ${onlyKeyPriority ? 'fill-white text-white' : 'text-amber-500'}`} />
+              仅看重点关注
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOnlyConfidential((v) => !v)}
+              data-testid="filter-confidential-btn"
+              className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all inline-flex items-center gap-1 ${
+                onlyConfidential
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <Lock className={`w-3 h-3 ${onlyConfidential ? 'text-white' : 'text-rose-500'}`} />
+              仅看保密职位
+            </button>
+
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                data-testid="reset-filters-btn"
+                className="px-2 py-1 rounded-lg text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200/80 hover:bg-blue-100/70 inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                重置筛选
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Gentle Collapsible Banner for Unlinked In-Flight Candidates */}
+      {unlinkedCandidates.length > 0 && (
+        <section
+          className="shrink-0 rounded-xl bg-amber-50/85 border border-amber-200/80 overflow-hidden"
+          data-testid="unlinked-candidates-banner"
+        >
+          <div className="px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0 text-amber-900">
+              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="truncate">
+                发现 <strong className="tabular-nums">{unlinkedCandidates.length}</strong>{' '}
+                位在途候选人尚未关联具体职位（如：
+                <span className="font-semibold">{unlinkedCandidates[0].name}</span> ·{' '}
+                {unlinkedCandidates[0].status}
+                {unlinkedCandidates.length > 1 ? ' 等' : ''}）
+              </span>
             </div>
-          </form>
+            <button
+              type="button"
+              onClick={() => setUnlinkedExpanded((v) => !v)}
+              data-testid="unlinked-expand-btn"
+              className="px-2.5 py-1 rounded-lg bg-white/90 border border-amber-300/80 text-[11px] font-semibold text-amber-900 hover:bg-white inline-flex items-center gap-1 shrink-0"
+            >
+              <Link2 className="w-3 h-3" />
+              {unlinkedExpanded ? '收起' : '展开绑定上看板'}
+              {unlinkedExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            </button>
+          </div>
+
+          {unlinkedExpanded && (
+            <div className="border-t border-amber-200/70 bg-white/85 px-3.5 py-2 max-h-52 overflow-y-auto divide-y divide-amber-100">
+              {unlinkedCandidates.map((cand) => {
+                const isBinding = bindingCandidateId === cand.id;
+                const coreTag = formatCoreTag(cand.highest_degree, cand.school_tags);
+                return (
+                  <div
+                    key={cand.id}
+                    className="py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCandidate(cand.id)}
+                        className="font-semibold text-slate-900 hover:text-blue-600 inline-flex items-center gap-1 shrink-0"
+                      >
+                        {cand.name}
+                        <ExternalLink className="w-3 h-3 opacity-45" />
+                      </button>
+                      <StatusBadge status={cand.status} />
+                      {coreTag && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium shrink-0">
+                          {coreTag}
+                        </span>
+                      )}
+                      <span className="text-[11px] text-slate-500 truncate">
+                        {[cand.current_company, cand.current_title, cand.university].filter(Boolean).join(' · ')}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="w-56">
+                        <SearchableSelect
+                          compact
+                          options={bindDemandOptions}
+                          value={unlinkedDemandSelections[cand.id] ?? ''}
+                          onChange={(val) =>
+                            setUnlinkedDemandSelections((prev) => ({ ...prev, [cand.id]: val }))
+                          }
+                          placeholder={loadingRefs ? '加载职位中...' : '选择关联职位...'}
+                          emptyText="暂无可选职位"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBinding || !unlinkedDemandSelections[cand.id]}
+                        onClick={() => void handleBindUnlinkedCandidate(cand)}
+                        data-testid={`bind-unlinked-btn-${cand.id}`}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-medium hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        {isBinding ? <Loader2 className="w-3 h-3 animate-spin" /> : <Link2 className="w-3 h-3" />}
+                        绑定上看板
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Main Workspace (Occupies Remaining 85%+ Viewport, Strictly Contained) */}
+      <div className="flex-1 min-h-0 flex flex-col">
+        {loading ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <KanbanSkeleton />
+          </div>
+        ) : showRejected ? (
+          /* ================= REJECTED ARCHIVE VIEW ================= */
+          <div
+            className="flex-1 min-h-0 bg-white rounded-2xl border border-slate-200/80 shadow-2xs flex flex-col overflow-hidden"
+            data-testid="pipeline-rejected-view"
+          >
+            <div className="px-4 py-2.5 border-b border-slate-100 bg-rose-50/45 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                <Archive className="w-4 h-4 text-rose-500" />
+                已淘汰归档（<span className="tabular-nums">{rejectedItems.length}</span>）
+              </div>
+              <span className="text-[11px] text-slate-500">
+                点击任意行可在右侧抽屉查看淘汰复盘、恢复推进阶段或撤回推荐（保留 180 天防撞单）
+              </span>
+            </div>
+
+            {rejectedItems.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center">
+                <EmptyState
+                  icon={<Archive className="w-5 h-5" />}
+                  title="暂无已淘汰归档记录"
+                  description="当推进记录终止并移入「已淘汰」时，会自动归档于此。"
+                />
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50/95 border-b border-slate-200/80 text-[11px] text-slate-500">
+                    <tr>
+                      <th className="py-2 pl-4 pr-3 font-medium w-[190px]">候选人</th>
+                      <th className="py-2 px-3 font-medium w-[230px]">目标公司与职位</th>
+                      <th className="py-2 px-3 font-medium">淘汰原因 / 反馈</th>
+                      <th className="py-2 px-3 font-medium w-[100px] text-right">更新日期</th>
+                      <th className="py-2 pl-3 pr-4 font-medium w-[170px] text-right">恢复 / 操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {rejectedItems.map((item) => {
+                      const coreTag = formatCoreTag(item.candidate_degree, item.candidate_school_tags);
+                      return (
+                        <tr
+                          key={item.id}
+                          onClick={() => setActiveDrawerItemId(item.id)}
+                          className="h-[44px] hover:bg-slate-50/90 cursor-pointer transition-colors"
+                        >
+                          <td className="py-1.5 pl-4 pr-3">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-semibold text-slate-900 truncate">
+                                {item.candidate_name}
+                              </span>
+                              {coreTag && (
+                                <span className="px-1.5 py-[1px] rounded bg-slate-100 text-slate-600 text-[10px] shrink-0">
+                                  {coreTag}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-1.5 px-3">
+                            <div
+                              className="truncate max-w-[220px] font-medium text-slate-800"
+                              title={formatDemandLabel(item)}
+                            >
+                              {formatDemandLabel(item)}
+                            </div>
+                          </td>
+                          <td className="py-1.5 px-3">
+                            <div
+                              className="truncate max-w-[360px] text-rose-700"
+                              title={item.reject_reason || item.client_feedback}
+                            >
+                              {item.reject_reason || item.client_feedback || '未填写淘汰原因'}
+                            </div>
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                            {(item.updated_at || '').slice(0, 10)}
+                          </td>
+                          <td
+                            className="py-1.5 pl-3 pr-4 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center gap-1.5">
+                              <select
+                                aria-label={`恢复 ${item.candidate_name} 阶段`}
+                                value={item.stage}
+                                onChange={(e) => void handleMoveStage(item, e.target.value)}
+                                className="px-1.5 py-1 text-[11px] rounded-md border border-slate-200 bg-white text-slate-700"
+                              >
+                                {REC_STAGES.map((st) => (
+                                  <option key={st} value={st}>
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => void handleWithdrawRecommendation(item)}
+                                title="撤回推荐"
+                                className="p-1 rounded-md text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : prefs.viewMode === 'list' ? (
+          /* ================= HIGH-DENSITY LIST VIEW (Linear Style) ================= */
+          <div
+            className="flex-1 min-h-0 bg-white rounded-2xl border border-slate-200/80 shadow-2xs flex flex-col overflow-hidden"
+            data-testid="pipeline-list-view"
+          >
+            {orderedVisibleItems.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center">
+                <EmptyState
+                  icon={<LayoutList className="w-5 h-5" />}
+                  title={hasAnyFilter ? '当前筛选条件下无匹配推进记录' : '暂无在途推进流程'}
+                  description={
+                    hasAnyFilter
+                      ? '试试清空搜索词或重置筛选条件。'
+                      : '点击右上角「+ 新建推进」或前往「AI 人岗匹配」生成首条推荐。'
+                  }
+                  action={
+                    hasAnyFilter ? (
+                      <button
+                        type="button"
+                        onClick={resetAllFilters}
+                        className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium"
+                      >
+                        重置筛选
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNewModalOpen(true)}
+                          className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> 新建推进
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('matching')}
+                          className="px-3.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium inline-flex items-center gap-1"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" /> 去人岗匹配
+                        </button>
+                      </div>
+                    )
+                  }
+                />
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto">
+                <table className="w-full min-w-[920px] text-left border-collapse text-xs">
+                  <thead className="sticky top-0 z-20 bg-slate-50/95 backdrop-blur-xs border-b border-slate-200/80 text-[11px] text-slate-500">
+                    <tr>
+                      <th className="py-2 pl-4 pr-2 font-medium w-[195px]">候选人</th>
+                      <th className="py-2 px-2.5 font-medium w-[240px]">目标公司与职位</th>
+                      <th className="py-2 px-2.5 font-medium w-[112px]">当前阶段</th>
+                      <th className="py-2 px-2.5 font-medium w-[84px] text-right">停留天数</th>
+                      <th className="py-2 px-2.5 font-medium w-[116px]">面试时间</th>
+                      <th className="py-2 px-2.5 font-medium">最新反馈</th>
+                      <th className="py-2 pl-2 pr-4 font-medium w-[116px] text-right">快捷操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleBoardColumns.map((col) => {
+                      const colItems = stageItemsMap[col.stage] || [];
+                      if (colItems.length === 0 && !focusedStage) return null;
+                      const isSectionCollapsed = Boolean(collapsedListStages[col.stage]);
+                      const stagnantInSection = colItems.filter((i) => Boolean(getStagnantInfo(i).level)).length;
+
+                      return (
+                        <React.Fragment key={col.stage}>
+                          {/* Collapsible Stage Group Header */}
+                          <tr
+                            onClick={() =>
+                              setCollapsedListStages((prev) => ({
+                                ...prev,
+                                [col.stage]: !prev[col.stage],
+                              }))
+                            }
+                            data-testid={`list-stage-header-${col.stage}`}
+                            className="bg-slate-50/90 hover:bg-slate-100/80 border-y border-slate-200/70 cursor-pointer select-none"
+                          >
+                            <td colSpan={7} className="py-1.5 px-3.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  {isSectionCollapsed ? (
+                                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                                  )}
+                                  <span className={`w-2 h-2 rounded-full ${col.dot}`} />
+                                  <span className="text-xs font-semibold text-slate-800">{col.label}</span>
+                                  <span className="px-1.5 py-0.2 rounded-full bg-white border border-slate-200/80 text-[10.5px] font-semibold text-slate-600 tabular-nums">
+                                    {colItems.length}
+                                  </span>
+                                  {stagnantInSection > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-rose-50 text-rose-700 border border-rose-200/80 text-[10px] font-semibold tabular-nums">
+                                      <AlertTriangle className="w-2.5 h-2.5" />
+                                      超时 {stagnantInSection}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10.5px] text-slate-400">
+                                  {isSectionCollapsed ? '点击展开' : '点击折叠'}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* Stage Rows (~44px single-line high-density) */}
+                          {!isSectionCollapsed &&
+                            colItems.map((item) => {
+                              const stagnant = getStagnantInfo(item);
+                              const coreTag = formatCoreTag(item.candidate_degree, item.candidate_school_tags);
+                              const nextStage = getNextStage(item.stage);
+                              const interviewShort = formatInterviewShort(item.interview_at);
+                              const isSelected = activeDrawerItemId === item.id;
+
+                              return (
+                                <tr
+                                  key={item.id}
+                                  onClick={() => setActiveDrawerItemId(item.id)}
+                                  data-testid={`pipeline-list-row-${item.id}`}
+                                  className={`h-[44px] border-b border-slate-100 cursor-pointer transition-colors ${
+                                    isSelected
+                                      ? 'bg-blue-50/70'
+                                      : stagnant.level === 'critical'
+                                        ? 'bg-rose-50/20 hover:bg-rose-50/45'
+                                        : 'hover:bg-slate-50/90'
+                                  }`}
+                                >
+                                  {/* Candidate */}
+                                  <td className="py-1.5 pl-4 pr-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-semibold text-slate-900 truncate max-w-[95px]">
+                                        {item.candidate_name}
+                                      </span>
+                                      {coreTag ? (
+                                        <span className="px-1.5 py-[1px] rounded bg-slate-100 text-slate-600 text-[10px] font-medium shrink-0">
+                                          {coreTag}
+                                        </span>
+                                      ) : item.candidate_university ? (
+                                        <span className="text-[10.5px] text-slate-400 truncate max-w-[85px]">
+                                          {item.candidate_university}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </td>
+
+                                  {/* Target Company & Demand */}
+                                  <td className="py-1.5 px-2.5">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      {item.demand_priority === '重点关注' && (
+                                        <Star className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0" />
+                                      )}
+                                      {item.demand_is_confidential && (
+                                        <Lock className="w-3 h-3 text-rose-500 shrink-0" />
+                                      )}
+                                      <span
+                                        className="truncate max-w-[205px] text-slate-800 font-medium"
+                                        title={`${item.demand_group_name ? `${item.demand_group_name} · ` : ''}${formatDemandLabel(item)}`}
+                                      >
+                                        {formatDemandLabel(item)}
+                                      </span>
+                                    </div>
+                                  </td>
+
+                                  {/* Inline Stage Selector */}
+                                  <td className="py-1.5 px-2.5" onClick={(e) => e.stopPropagation()}>
+                                    <select
+                                      aria-label={`切换 ${item.candidate_name} 阶段`}
+                                      value={item.stage}
+                                      onChange={(e) => void handleMoveStage(item, e.target.value)}
+                                      className="px-1.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 bg-white hover:border-slate-300 text-slate-700 focus:outline-none focus:border-blue-500"
+                                    >
+                                      {REC_STAGES.map((st) => (
+                                        <option key={st} value={st}>
+                                          {st}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </td>
+
+                                  {/* Days in Stage */}
+                                  <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${
+                                        stagnant.level === 'critical'
+                                          ? 'bg-rose-100 text-rose-700'
+                                          : stagnant.level === 'warn'
+                                            ? 'bg-amber-100 text-amber-800'
+                                            : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {item.days_in_stage}d{stagnant.level ? '+' : ''}
+                                    </span>
+                                  </td>
+
+                                  {/* Interview Time */}
+                                  <td className="py-1.5 px-2.5 whitespace-nowrap">
+                                    {interviewShort ? (
+                                      <span
+                                        title={item.interview_at}
+                                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 tabular-nums"
+                                      >
+                                        <CalendarClock className="w-3 h-3 shrink-0" />
+                                        {interviewShort}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-300">—</span>
+                                    )}
+                                  </td>
+
+                                  {/* Latest Feedback */}
+                                  <td className="py-1.5 px-2.5">
+                                    <div
+                                      className="truncate max-w-[260px] text-[11px] text-slate-600"
+                                      title={item.client_feedback || item.notes || ''}
+                                    >
+                                      {item.client_feedback || item.notes || (
+                                        <span className="text-slate-300">—</span>
+                                      )}
+                                    </div>
+                                  </td>
+
+                                  {/* Quick Advance / Detail */}
+                                  <td
+                                    className="py-1.5 pl-2 pr-4 text-right whitespace-nowrap"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div className="inline-flex items-center gap-1">
+                                      {nextStage && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleMoveStage(item, nextStage)}
+                                          title={`推进至「${nextStage}」`}
+                                          className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-900 text-slate-700 hover:text-white text-[10.5px] font-medium inline-flex items-center gap-0.5 transition-colors"
+                                        >
+                                          推进
+                                          <ArrowRight className="w-2.5 h-2.5" />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveDrawerItemId(item.id)}
+                                        className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:border-blue-400 hover:text-blue-700 text-[10.5px] font-medium text-slate-600 transition-colors"
+                                      >
+                                        详情
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* ================= BOARD VIEW (Viewport-Locked, Independent Scroll Columns) ================= */
+          <div
+            className="flex-1 min-h-0 flex gap-2.5 overflow-x-auto overflow-y-hidden pb-0.5"
+            data-testid="pipeline-board-view"
+          >
+            {visibleBoardColumns.map((col) => {
+              const colItems = stageItemsMap[col.stage] || [];
+              const stagnantInCol = colItems.filter((i) => Boolean(getStagnantInfo(i).level)).length;
+              const isOver = dragOverStage === col.stage;
+              const isFocusedCol = focusedStage === col.stage;
+
+              // Collapsed when: NOT focused AND (manually collapsed OR (collapseEmpty enabled && 0 items && user didn't explicitly uncollapse))
+              const isManuallyCollapsed = manualCollapsedCols[col.stage] === true;
+              const isManuallyUncollapsed = manualCollapsedCols[col.stage] === false;
+              const isAutoEmptyCollapsed =
+                prefs.collapseEmpty && colItems.length === 0 && !isManuallyUncollapsed;
+              const isCollapsed = !isFocusedCol && (isManuallyCollapsed || isAutoEmptyCollapsed);
+
+              const handleDragOver = (e: React.DragEvent) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverStage !== col.stage) setDragOverStage(col.stage);
+              };
+
+              const handleDragLeave = (e: React.DragEvent) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDragOverStage((curr) => (curr === col.stage ? null : curr));
+                }
+              };
+
+              const handleDrop = (e: React.DragEvent) => {
+                e.preventDefault();
+                setDragOverStage(null);
+                const rawId = e.dataTransfer.getData('text/plain');
+                const recId = Number(rawId || draggingId);
+                setDraggingId(null);
+                const dragged = items.find((x) => x.id === recId);
+                if (dragged && dragged.stage !== col.stage) {
+                  void handleMoveStage(dragged, col.stage);
+                }
+              };
+
+              /* --- Collapsed 44px Vertical Strip (Still a live HTML5 Drop Target!) --- */
+              if (isCollapsed) {
+                return (
+                  <div
+                    key={col.stage}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    onClick={() =>
+                      setManualCollapsedCols((prev) => ({
+                        ...prev,
+                        [col.stage]: false,
+                      }))
+                    }
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setManualCollapsedCols((prev) => ({ ...prev, [col.stage]: false }));
+                      }
+                    }}
+                    title={`点击展开「${col.label}」列（当前 ${colItems.length} 条），或直接拖拽卡片至此`}
+                    data-testid={`pipeline-col-collapsed-${col.stage}`}
+                    className={`w-[44px] shrink-0 h-full rounded-2xl border flex flex-col items-center py-3 gap-2.5 cursor-pointer transition-all select-none ${
+                      isOver
+                        ? 'ring-2 ring-blue-500 bg-blue-50/90 border-blue-400 shadow-md scale-[1.01]'
+                        : 'bg-slate-100/75 border-slate-200/80 hover:bg-slate-100 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${col.dot}`} />
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums leading-none ${
+                        isOver
+                          ? 'bg-blue-600 text-white'
+                          : colItems.length > 0
+                            ? 'bg-white text-slate-700 border border-slate-200'
+                            : 'bg-slate-200/70 text-slate-500'
+                      }`}
+                    >
+                      {colItems.length}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold tracking-widest flex-1 flex items-center ${
+                        isOver ? 'text-blue-700' : 'text-slate-500'
+                      }`}
+                      style={{ writingMode: 'vertical-rl' }}
+                    >
+                      {isOver ? `松开移入${col.label}` : col.label}
+                    </span>
+                  </div>
+                );
+              }
+
+              /* --- Expanded Column --- */
+              const currentLimit = colLimits[col.stage] ?? COLUMN_PAGE_SIZE;
+              const visibleItems = colItems.slice(0, currentLimit);
+              const remainingCount = Math.max(0, colItems.length - visibleItems.length);
+
+              // Group visible items by demand when groupByDemand is enabled
+              const demandGroups = prefs.groupByDemand
+                ? (() => {
+                    const gMap = new Map<
+                      number,
+                      {
+                        demandId: number;
+                        title: string;
+                        groupName: string;
+                        priority: string;
+                        confidential: boolean;
+                        items: PipelineItem[];
+                        stagnantCount: number;
+                      }
+                    >();
+                    for (const it of visibleItems) {
+                      let g = gMap.get(it.demand_id);
+                      if (!g) {
+                        g = {
+                          demandId: it.demand_id,
+                          title: formatDemandLabel(it),
+                          groupName: it.demand_group_name,
+                          priority: it.demand_priority,
+                          confidential: it.demand_is_confidential,
+                          items: [],
+                          stagnantCount: 0,
+                        };
+                        gMap.set(it.demand_id, g);
+                      }
+                      g.items.push(it);
+                      if (getStagnantInfo(it).level) g.stagnantCount += 1;
+                    }
+                    return [...gMap.values()];
+                  })()
+                : [];
+
+              return (
+                <div
+                  key={col.stage}
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  onDrop={handleDrop}
+                  data-testid={`pipeline-col-${col.stage}`}
+                  className={`h-full rounded-2xl border transition-all flex flex-col overflow-hidden ${
+                    isFocusedCol ? 'flex-1 min-w-0' : 'min-w-[272px] flex-1 basis-[280px]'
+                  } ${
+                    isOver
+                      ? col.dropRing
+                      : 'bg-slate-100/65 border-slate-200/80'
+                  }`}
+                >
+                  {/* Sticky Column Header */}
+                  <div
+                    className={`px-3 py-2 border-b flex items-center justify-between gap-2 shrink-0 ${col.headerBg}`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${col.dot}`} />
+                      <span className="text-xs font-semibold text-slate-800 truncate">{col.label}</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-white/95 border border-slate-200/80 text-[10.5px] font-semibold text-slate-700 tabular-nums">
+                        {colItems.length}
+                      </span>
+                      {stagnantInCol > 0 && (
+                        <span
+                          title={`本列有 ${stagnantInCol} 条停滞超期`}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-rose-100/90 text-rose-700 text-[10px] font-semibold tabular-nums"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                          {stagnantInCol}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {!isFocusedCol && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setManualCollapsedCols((prev) => ({ ...prev, [col.stage]: true }))
+                          }
+                          title={`折叠「${col.label}」列`}
+                          className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-white/70 transition-colors"
+                        >
+                          <PanelLeftClose className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setFocusedStage(isFocusedCol ? null : col.stage)}
+                        title={isFocusedCol ? '退出单列聚焦' : `单列聚焦放大「${col.label}」`}
+                        data-testid={`col-focus-btn-${col.stage}`}
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-white/70 transition-colors"
+                      >
+                        {isFocusedCol ? (
+                          <Minimize2 className="w-3.5 h-3.5 text-blue-600" />
+                        ) : (
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Independent Scrollable Cards Area */}
+                  <div
+                    className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5"
+                    data-testid={`pipeline-col-scroll-${col.stage}`}
+                  >
+                    {colItems.length === 0 ? (
+                      <div
+                        className={`py-8 px-3 text-center rounded-xl border border-dashed text-[11px] transition-colors ${
+                          isOver
+                            ? 'border-blue-400 bg-white/80 text-blue-700 font-medium'
+                            : 'border-slate-200/90 text-slate-400'
+                        }`}
+                      >
+                        {isOver ? `松开以移入「${col.label}」` : '暂无记录，可拖拽卡片至此'}
+                      </div>
+                    ) : prefs.groupByDemand ? (
+                      /* Grouped by Demand Mode */
+                      <div className="space-y-2" data-testid={`col-grouped-${col.stage}`}>
+                        {demandGroups.map((group) => {
+                          const gKey = `${col.stage}:${group.demandId}`;
+                          const isGCollapsed = Boolean(collapsedDemandGroups[gKey]);
+                          return (
+                            <div
+                              key={gKey}
+                              className="rounded-xl bg-white/65 border border-slate-200/80 overflow-hidden"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCollapsedDemandGroups((prev) => ({
+                                    ...prev,
+                                    [gKey]: !prev[gKey],
+                                  }))
+                                }
+                                data-testid={`demand-group-header-${col.stage}-${group.demandId}`}
+                                className="w-full px-2.5 py-1.5 bg-slate-50/90 hover:bg-slate-100/80 flex items-center justify-between gap-1.5 text-left transition-colors"
+                              >
+                                <div className="flex items-center gap-1 min-w-0 flex-1">
+                                  {isGCollapsed ? (
+                                    <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+                                  )}
+                                  {group.priority === '重点关注' && (
+                                    <Star className="w-2.5 h-2.5 text-amber-500 fill-amber-400 shrink-0" />
+                                  )}
+                                  {group.confidential && (
+                                    <Lock className="w-2.5 h-2.5 text-rose-500 shrink-0" />
+                                  )}
+                                  <span
+                                    className="text-[11px] font-semibold text-slate-800 truncate"
+                                    title={`${group.groupName ? `${group.groupName} · ` : ''}${group.title}`}
+                                  >
+                                    {group.title}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {group.stagnantCount > 0 && (
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                  )}
+                                  <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
+                                    {group.items.length}人
+                                  </span>
+                                </div>
+                              </button>
+
+                              {!isGCollapsed && (
+                                <div
+                                  className={`p-1.5 ${
+                                    isFocusedCol
+                                      ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-1.5'
+                                      : 'space-y-1.5'
+                                  }`}
+                                >
+                                  {group.items.map((item) => renderBoardCard(item, true))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      /* Flat Cards Mode (multi-column grid when single-column focused) */
+                      <div
+                        className={
+                          isFocusedCol
+                            ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2'
+                            : 'space-y-1.5'
+                        }
+                      >
+                        {visibleItems.map((item) => renderBoardCard(item, false))}
+                      </div>
+                    )}
+
+                    {/* Progressive Column Truncation Controls */}
+                    {remainingCount > 0 && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setColLimits((prev) => ({
+                              ...prev,
+                              [col.stage]: (prev[col.stage] ?? COLUMN_PAGE_SIZE) + COLUMN_PAGE_SIZE,
+                            }))
+                          }
+                          data-testid={`expand-remaining-${col.stage}`}
+                          className="flex-1 py-1.5 px-2.5 rounded-xl bg-white hover:bg-blue-50/60 border border-slate-200/90 hover:border-blue-300 text-[11px] font-semibold text-slate-700 hover:text-blue-700 transition-colors tabular-nums"
+                        >
+                          展开剩余 {remainingCount} 条
+                        </button>
+                        {remainingCount > COLUMN_PAGE_SIZE && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setColLimits((prev) => ({
+                                ...prev,
+                                [col.stage]: colItems.length,
+                              }))
+                            }
+                            className="py-1.5 px-2.5 rounded-xl bg-white/80 hover:bg-white border border-slate-200/80 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors whitespace-nowrap"
+                          >
+                            全部
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {remainingCount === 0 && colItems.length > COLUMN_PAGE_SIZE && (
+                      <div className="pt-1 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setColLimits((prev) => ({
+                              ...prev,
+                              [col.stage]: COLUMN_PAGE_SIZE,
+                            }))
+                          }
+                          className="py-1 px-3 rounded-lg text-[11px] text-slate-400 hover:text-slate-700 hover:bg-white/80 transition-colors"
+                        >
+                          收起至前 {COLUMN_PAGE_SIZE} 条
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
-      </Modal>
+      </div>
+
+      {/* Right Slide-Over Detail Drawer */}
+      <PipelineDetailDrawer
+        item={activeDrawerItem}
+        currentIndex={activeDrawerIndex}
+        totalCount={orderedVisibleItems.length}
+        saving={savingDrawer}
+        deleting={deletingRec}
+        onClose={() => setActiveDrawerItemId(null)}
+        onNavigateRelative={handleDrawerNavigateRelative}
+        onSave={handleSaveDrawer}
+        onWithdraw={handleWithdrawRecommendation}
+        onOpenCandidate={onOpenCandidate}
+        onOpenDemand={onOpenDemand}
+      />
+
+      {/* New Pipeline Modal */}
+      <NewPipelineModal
+        open={newModalOpen}
+        candidates={allCandidates}
+        demands={allDemands}
+        loadingRefs={loadingRefs}
+        submitting={creatingRec}
+        onClose={() => setNewModalOpen(false)}
+        onSubmit={handleCreateNewPipeline}
+      />
     </div>
   );
 }
