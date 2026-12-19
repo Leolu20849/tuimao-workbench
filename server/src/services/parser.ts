@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
-import { callLLMJson, ChatMessage } from './llm.js';
+import { callLLMJson, ChatMessage, ChatMessagePart, getActiveProvider } from './llm.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
 
 export function getCurrentYear(now: Date = new Date()): number {
@@ -745,12 +745,16 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
   };
 }
 
-export async function parseWechatUpdateWithAI(input: {
-  candidateName: string;
-  currentStatus: string;
-  text?: string;
-  imageDataUrl?: string;
-}): Promise<{
+export interface CandidateRecommendationContext {
+  id: number;
+  demand_id: number;
+  group_name: string;
+  company_name: string;
+  directions: string;
+  stage: string;
+}
+
+export interface ParsedWechatUpdateResult {
   summary: string;
   suggested_status: string;
   expected_salary_min: number | null;
@@ -758,16 +762,154 @@ export async function parseWechatUpdateWithAI(input: {
   expected_salary_text: string;
   next_action: string;
   suggested_task: SuggestedFollowUpTask | null;
-}> {
+  matched_recommendation_id: number | null;
+  suggested_recommendation_stage: string;
+  recommendation_match_reason: string;
+}
+
+const VALID_REC_STAGES = new Set(['待推荐', '已推荐', '面试中', '谈薪中', 'Offer', '已入职', '已淘汰']);
+
+export function parseWechatUpdateLocally(input: {
+  candidateName: string;
+  currentStatus: string;
+  text?: string;
+  imageCount?: number;
+  recommendations?: CandidateRecommendationContext[];
+}): ParsedWechatUpdateResult {
+  const text = String(input.text || '').trim();
+  const recs = input.recommendations || [];
+
+  let suggested_status = input.currentStatus || '沟通中';
+  let suggested_recommendation_stage = '';
+
+  if (/(已入职|报到完成|入职成功)/.test(text)) {
+    suggested_status = '已入职';
+    suggested_recommendation_stage = '已入职';
+  } else if (/(发Offer|拿到Offer|已发offer|口头offer|Offer沟通)/i.test(text)) {
+    suggested_status = 'Offer';
+    suggested_recommendation_stage = 'Offer';
+  } else if (/(谈薪|定薪|审批薪资|薪资沟通)/.test(text)) {
+    suggested_status = '谈薪中';
+    suggested_recommendation_stage = '谈薪中';
+  } else if (/(面试|约面|初面|复面|终面|一面|二面|三面|技术面)/.test(text)) {
+    suggested_status = '面试中';
+    suggested_recommendation_stage = '面试中';
+  } else if (/(淘汰|挂了|不合适|未通过|放弃该岗位|婉拒)/.test(text)) {
+    suggested_recommendation_stage = '已淘汰';
+  } else if (/(暂不考虑|目前不看|不看机会)/.test(text)) {
+    suggested_status = '暂不考虑';
+  } else if (/(已推|推荐给|简历已发客户)/.test(text)) {
+    suggested_status = '已推荐';
+    suggested_recommendation_stage = '已推荐';
+  } else if (text.length > 0 && ['新入库', '已触达'].includes(suggested_status)) {
+    suggested_status = '沟通中';
+  }
+
+  let expected_salary_min: number | null = null;
+  let expected_salary_max: number | null = null;
+  let expected_salary_text = '';
+  const salMatch = text.match(/(\d{2,3})\s*[-~至到]\s*(\d{2,3})\s*[万wW]/);
+  if (salMatch) {
+    expected_salary_min = parseInt(salMatch[1], 10);
+    expected_salary_max = parseInt(salMatch[2], 10);
+    expected_salary_text = `${expected_salary_min}-${expected_salary_max}万/年`;
+  }
+
+  // Match mentioned recommendation by company_name / group_name / direction keywords
+  let matched_recommendation_id: number | null = null;
+  let recommendation_match_reason = '';
+  if (text && recs.length > 0) {
+    for (const r of recs) {
+      const comp = String(r.company_name || '').trim();
+      const grp = String(r.group_name || '').trim();
+      if (comp && text.includes(comp)) {
+        matched_recommendation_id = r.id;
+        recommendation_match_reason = `聊天记录提及客户「${comp}」`;
+        break;
+      }
+      if (grp && grp.length >= 2 && text.includes(grp)) {
+        matched_recommendation_id = r.id;
+        recommendation_match_reason = `聊天记录提及集团「${grp}」`;
+        break;
+      }
+      // Short stem match (e.g. 南网科研院 -> 南网)
+      const shortComp = comp.replace(/(研究院|科研院|有限公司|集团|中心|实验室)$/g, '').trim();
+      if (shortComp.length >= 2 && text.includes(shortComp)) {
+        matched_recommendation_id = r.id;
+        recommendation_match_reason = `聊天记录提及「${shortComp}」对应客户「${comp}」`;
+        break;
+      }
+    }
+  }
+
+  const nextActionMatch = text.match(/(?:下一步|明天|后天|下周|周[一二三四五六日天]|需要|待办|跟进|约面|催)[^。！？\n]{2,45}/);
+  const next_action = nextActionMatch ? nextActionMatch[0].trim() : '';
+  const summary = text
+    ? text.slice(0, 180)
+    : `已存档 ${input.imageCount || 1} 张微信沟通截图（配置多模态视觉模型 API Key 后可自动识别聊天文字与推进阶段）`;
+
+  return {
+    summary,
+    suggested_status,
+    expected_salary_min,
+    expected_salary_max,
+    expected_salary_text,
+    next_action,
+    suggested_task: buildSuggestedTaskFromAction(next_action, input.candidateName),
+    matched_recommendation_id,
+    suggested_recommendation_stage: matched_recommendation_id ? suggested_recommendation_stage : '',
+    recommendation_match_reason,
+  };
+}
+
+export async function parseWechatUpdateWithAI(input: {
+  candidateName: string;
+  currentStatus: string;
+  text?: string;
+  imageDataUrl?: string;
+  imageDataUrls?: string[];
+  recommendations?: CandidateRecommendationContext[];
+}): Promise<ParsedWechatUpdateResult> {
+  const images = Array.isArray(input.imageDataUrls) && input.imageDataUrls.length > 0
+    ? input.imageDataUrls.filter(Boolean).slice(0, 6)
+    : input.imageDataUrl
+      ? [input.imageDataUrl]
+      : [];
+  const recs = input.recommendations || [];
+
+  const provider = getActiveProvider(images.length > 0 ? 'vision' : 'text');
+  if (!provider) {
+    return parseWechatUpdateLocally({
+      candidateName: input.candidateName,
+      currentStatus: input.currentStatus,
+      text: input.text,
+      imageCount: images.length,
+      recommendations: recs,
+    });
+  }
+
   const todayStr = formatLocalDateTime(new Date()).slice(0, 10);
-  const systemPrompt = `你是猎头跟进助手。当前日期：${todayStr}。请阅读候选人「${input.candidateName}」（当前状态：${input.currentStatus}）的最新微信沟通记录或截图，提取最新进展，严格返回 JSON：
+  const recContextBlock =
+    recs.length > 0
+      ? `\n该候选人当前关联的客户推荐岗位列表（请结合聊天内容判断是否正在推进其中某个客户岗位）：\n${recs
+          .map(
+            (r) =>
+              `- recommendation_id=${r.id} | 客户：${r.group_name ? r.group_name + '-' : ''}${r.company_name} | 方向：${r.directions.slice(0, 50)} | 当前阶段：${r.stage}`
+          )
+          .join('\n')}\n`
+      : '';
+
+  const systemPrompt = `你是猎头跟进助手。当前日期：${todayStr}。请按时间顺序综合阅读候选人「${input.candidateName}」（当前状态：${input.currentStatus}）的最新微信沟通记录或多张连续聊天截图，提取最新进展与关联客户推进阶段，严格返回 JSON：
 {
-  "summary": "简明扼要的跟进纪要（时间点、核心意向、顾虑、反馈结论）",
+  "summary": "简明扼要的跟进纪要（按时间轴梳理核心意向、顾虑、面试/谈薪结论）",
   "suggested_status": "从以下状态中选最准确的一个：新入库 | 已触达 | 沟通中 | 已推荐 | 面试中 | 谈薪中 | Offer | 已入职 | 暂不考虑",
   "expected_salary_min": 数字或null（单位万/年，如聊到了薪资则填，否则null）,
   "expected_salary_max": 数字或null,
   "expected_salary_text": "如聊到薪资则写，否则空字符串",
   "next_action": "建议下一步动作（如：明天跟进确认面试时间 / 催客户初面反馈）",
+  "matched_recommendation_id": 数字或null（如果聊天明确涉及下方关联推荐列表中的某个客户岗位，填入其 recommendation_id，否则 null）,
+  "suggested_recommendation_stage": "若命中关联客户岗位且阶段需更新，从以下选其一：待推荐 | 已推荐 | 面试中 | 谈薪中 | Offer | 已入职 | 已淘汰；否则空字符串",
+  "recommendation_match_reason": "命中该客户岗位的简短依据，未命中填空字符串",
   "suggested_task": {
     "title": "待办标题（简短可执行）",
     "task_type": "follow_up | client_nudge | interview_prep | guarantee_check | custom",
@@ -775,17 +917,18 @@ export async function parseWechatUpdateWithAI(input: {
     "priority": "high | normal | low",
     "note": "待办备注"
   }
-}`;
+}${recContextBlock}`;
 
   const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
-  if (input.imageDataUrl) {
-    messages.push({
-      role: 'user',
-      content: [
-        { type: 'text', text: '请识别这张微信沟通截图并提取跟进状态 JSON：' },
-        { type: 'image_url', image_url: { url: input.imageDataUrl } },
-      ],
-    });
+  if (images.length > 0) {
+    const parts: ChatMessagePart[] = [
+      {
+        type: 'text',
+        text: `请按顺序综合识别这 ${images.length} 张微信沟通截图${input.text ? `及补充文字（${input.text.slice(0, 2000)}）` : ''}，提取完整时间轴纪要、状态与关联客户推进阶段 JSON：`,
+      },
+      ...images.map((url): ChatMessagePart => ({ type: 'image_url', image_url: { url } })),
+    ];
+    messages.push({ role: 'user', content: parts });
   } else {
     messages.push({
       role: 'user',
@@ -795,7 +938,7 @@ export async function parseWechatUpdateWithAI(input: {
 
   const { data } = await callLLMJson<any>({
     messages,
-    mode: input.imageDataUrl ? 'vision' : 'text',
+    mode: images.length > 0 ? 'vision' : 'text',
     temperature: 0.1,
   });
 
@@ -816,6 +959,12 @@ export async function parseWechatUpdateWithAI(input: {
     };
   }
 
+  const validRecIds = new Set(recs.map((r) => r.id));
+  const rawMatchedId = Number(data.matched_recommendation_id);
+  const matchedRecId = Number.isFinite(rawMatchedId) && validRecIds.has(rawMatchedId) ? rawMatchedId : null;
+  const rawRecStage = String(data.suggested_recommendation_stage || '').trim();
+  const suggestedRecStage = matchedRecId && VALID_REC_STAGES.has(rawRecStage) ? rawRecStage : '';
+
   return {
     summary: String(data.summary || '已记录沟通进展').trim(),
     suggested_status: String(data.suggested_status || input.currentStatus).trim(),
@@ -824,5 +973,8 @@ export async function parseWechatUpdateWithAI(input: {
     expected_salary_text: String(data.expected_salary_text || '').trim(),
     next_action: nextAction,
     suggested_task: suggestedTask,
+    matched_recommendation_id: matchedRecId,
+    suggested_recommendation_stage: suggestedRecStage,
+    recommendation_match_reason: matchedRecId ? String(data.recommendation_match_reason || '').trim() : '',
   };
 }

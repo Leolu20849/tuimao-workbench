@@ -8,6 +8,7 @@ import {
   rebuildAllIndexesAndEmbeddings,
   testEmbeddingConnection,
 } from '../services/search.js';
+import { detectAsrEnvironment, getAsrConfig } from '../services/audio.js';
 
 export const settingsRouter = Router();
 
@@ -32,6 +33,7 @@ settingsRouter.get('/', (_req, res) => {
   } catch {}
 
   const embCfg = getEmbeddingConfig();
+  const asrCfg = getAsrConfig();
   const embCountRow = db
     .prepare('SELECT COUNT(*) as c FROM embeddings')
     .get() as { c: number };
@@ -51,6 +53,13 @@ settingsRouter.get('/', (_req, res) => {
       has_embedding_api_key: Boolean(embCfg.api_key),
       embedding_api_key_masked: maskKey(embCfg.api_key),
       embedding_vector_count: embCountRow?.c || 0,
+      asr_provider: asrCfg.asr_provider,
+      asr_local_bin: asrCfg.asr_local_bin,
+      asr_local_model: asrCfg.asr_local_model,
+      asr_base_url: asrCfg.asr_base_url,
+      asr_model: asrCfg.asr_model,
+      has_asr_api_key: Boolean(asrCfg.asr_api_key),
+      asr_api_key_masked: maskKey(asrCfg.asr_api_key),
     },
     backup: getBackupStatus(),
   });
@@ -156,6 +165,12 @@ settingsRouter.put('/app', (req, res) => {
     embedding_base_url,
     embedding_api_key,
     embedding_model,
+    asr_provider,
+    asr_local_bin,
+    asr_local_model,
+    asr_base_url,
+    asr_api_key,
+    asr_model,
   } = req.body;
   if (daily_outreach_target !== undefined) setSetting('daily_outreach_target', String(daily_outreach_target));
   if (reminder_enabled !== undefined) setSetting('reminder_enabled', String(Boolean(reminder_enabled)));
@@ -171,7 +186,21 @@ settingsRouter.put('/app', (req, res) => {
   } else if (embedding_api_key === null) {
     setSetting('embedding_api_key', '');
   }
-  res.json({ ok: true, backup: getBackupStatus() });
+  if (asr_provider !== undefined) setSetting('asr_provider', String(asr_provider).trim() || 'auto');
+  if (asr_local_bin !== undefined) setSetting('asr_local_bin', String(asr_local_bin).trim());
+  if (asr_local_model !== undefined) setSetting('asr_local_model', String(asr_local_model).trim() || 'small');
+  if (asr_base_url !== undefined) setSetting('asr_base_url', String(asr_base_url).trim());
+  if (asr_model !== undefined) setSetting('asr_model', String(asr_model).trim() || 'whisper-1');
+  if (typeof asr_api_key === 'string' && asr_api_key.trim() !== '') {
+    setSetting('asr_api_key', asr_api_key.trim());
+  } else if (asr_api_key === null) {
+    setSetting('asr_api_key', '');
+  }
+  res.json({ ok: true, backup: getBackupStatus(), asr: detectAsrEnvironment() });
+});
+
+settingsRouter.get('/asr-status', (_req, res) => {
+  res.json(detectAsrEnvironment());
 });
 
 settingsRouter.post('/embedding/test', async (req, res) => {
