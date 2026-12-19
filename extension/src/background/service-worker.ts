@@ -4,6 +4,7 @@ import type {
   BackgroundMessage,
   BackgroundResponse,
   ExtractedCandidate,
+  PageProfileChangedEvent,
 } from '../shared/types.ts';
 import { apiCapture, apiOutreach, apiPing, apiRadar } from './api.ts';
 import { loadConfig, saveConfig } from './storage.ts';
@@ -30,6 +31,15 @@ configureSidePanelBehavior();
 // Debounced active tab notification (500ms) so open Side Panel refreshes radar cleanly
 const TAB_DEBOUNCE_MS = 500;
 let tabNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingNotifyTabId: number | null = null;
+
+function cancelPendingTabNotify(tabId?: number): void {
+  if (tabNotifyTimer === null) return;
+  if (tabId !== undefined && pendingNotifyTabId !== tabId) return;
+  clearTimeout(tabNotifyTimer);
+  tabNotifyTimer = null;
+  pendingNotifyTabId = null;
+}
 
 function scheduleActiveTabNotify(tab: chrome.tabs.Tab | undefined): void {
   if (!tab?.id) return;
@@ -40,16 +50,44 @@ function scheduleActiveTabNotify(tab: chrome.tabs.Tab | undefined): void {
     title: tab.title || '',
   };
 
-  if (tabNotifyTimer !== null) {
-    clearTimeout(tabNotifyTimer);
-  }
+  cancelPendingTabNotify();
+  pendingNotifyTabId = tab.id;
 
   tabNotifyTimer = setTimeout(() => {
     tabNotifyTimer = null;
+    pendingNotifyTabId = null;
     chrome.runtime.sendMessage(event).catch(() => {
       // Side Panel is not currently open — ignore cleanly
     });
   }, TAB_DEBOUNCE_MS);
+}
+
+async function relayPageProfileChanged(
+  event: PageProfileChangedEvent,
+  sender: chrome.runtime.MessageSender
+): Promise<void> {
+  const senderTab = sender.tab;
+  if (!senderTab?.id) return;
+
+  // Only forward SPA profile changes from the currently active tab
+  if (!senderTab.active) {
+    const activeTab = await getActiveTab();
+    if (!activeTab?.id || activeTab.id !== senderTab.id) {
+      return;
+    }
+  }
+
+  // Suppress redundant pending ACTIVE_TAB_CHANGED for the same tab
+  cancelPendingTabNotify(senderTab.id);
+
+  const enriched: PageProfileChangedEvent = {
+    ...event,
+    tabId: senderTab.id,
+  };
+
+  chrome.runtime.sendMessage(enriched).catch(() => {
+    // Side Panel is not currently open — ignore cleanly
+  });
 }
 
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
@@ -196,32 +234,42 @@ async function handleMessage(message: BackgroundMessage): Promise<BackgroundResp
   }
 }
 
-chrome.runtime.onMessage.addListener((message: BackgroundMessage, _sender, sendResponse) => {
-  if (!message || typeof message !== 'object' || !('type' in message)) {
-    return false;
+chrome.runtime.onMessage.addListener(
+  (message: BackgroundMessage | PageProfileChangedEvent, sender, sendResponse) => {
+    if (!message || typeof message !== 'object' || !('type' in message)) {
+      return false;
+    }
+
+    if (message.type === 'PAGE_PROFILE_CHANGED') {
+      // Only relay messages originating from a content script tab (not our own re-broadcast)
+      if (sender.tab?.id) {
+        void relayPageProfileChanged(message, sender);
+      }
+      return false;
+    }
+
+    // Only handle messages directed to background
+    const handledTypes = new Set<string>([
+      'GET_CONFIG',
+      'SAVE_CONFIG',
+      'API_PING',
+      'API_RADAR',
+      'API_CAPTURE',
+      'API_OUTREACH',
+      'EXTRACT_ACTIVE_TAB',
+      'CAPTURE_SCREENSHOT',
+    ]);
+    if (!handledTypes.has(message.type)) {
+      return false;
+    }
+
+    handleMessage(message)
+      .then((result) => sendResponse(result))
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : '后台服务异常';
+        sendResponse({ ok: false, code: 'UNKNOWN', error: msg });
+      });
+
+    return true; // keep async message channel open
   }
-
-  // Only handle messages directed to background
-  const handledTypes = new Set<string>([
-    'GET_CONFIG',
-    'SAVE_CONFIG',
-    'API_PING',
-    'API_RADAR',
-    'API_CAPTURE',
-    'API_OUTREACH',
-    'EXTRACT_ACTIVE_TAB',
-    'CAPTURE_SCREENSHOT',
-  ]);
-  if (!handledTypes.has(message.type)) {
-    return false;
-  }
-
-  handleMessage(message)
-    .then((result) => sendResponse(result))
-    .catch((err) => {
-      const msg = err instanceof Error ? err.message : '后台服务异常';
-      sendResponse({ ok: false, code: 'UNKNOWN', error: msg });
-    });
-
-  return true; // keep async message channel open
-});
+);
