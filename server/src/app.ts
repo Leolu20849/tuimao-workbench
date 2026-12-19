@@ -9,6 +9,7 @@ import { matchingRouter } from './routes/matching.js';
 import { settingsRouter } from './routes/settings.js';
 import { tasksRouter } from './routes/tasks.js';
 import { extensionRouter } from './routes/extension.js';
+import { reportsRouter } from './routes/reports.js';
 
 const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost)(:\d+)?$/i;
 const CHROME_EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-z0-9_-]+$/i;
@@ -128,6 +129,7 @@ export function createApp(port = Number(process.env.PORT) || 3888) {
   app.use('/api/settings', settingsRouter);
   app.use('/api/tasks', tasksRouter);
   app.use('/api/extension', extensionRouter);
+  app.use('/api/reports', reportsRouter);
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', time: new Date().toISOString() });

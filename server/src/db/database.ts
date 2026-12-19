@@ -14,12 +14,16 @@ export const DATA_DIR = process.env.WORKBENCH_DATA_DIR
   : path.join(ROOT_DIR, 'data');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const SCREENSHOTS_DIR = path.join(UPLOADS_DIR, 'screenshots');
+export const TEMPLATES_DIR = path.join(UPLOADS_DIR, 'templates');
+export const AUDIO_DIR = path.join(UPLOADS_DIR, 'audio');
 export const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 export const DB_PATH = path.join(DATA_DIR, 'workbench.db');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+fs.mkdirSync(TEMPLATES_DIR, { recursive: true });
+fs.mkdirSync(AUDIO_DIR, { recursive: true });
 fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);
@@ -337,6 +341,10 @@ export function initDatabase(): void {
   ensureColumn('candidates', 'deleted_at', 'TEXT DEFAULT NULL');
   ensureColumn('daily_checkins', 'maimai_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('daily_checkins', 'wechat_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('candidate_activities', 'audio_path', "TEXT DEFAULT ''");
+  ensureColumn('candidate_activities', 'transcript', "TEXT DEFAULT ''");
+  ensureColumn('candidate_activities', 'structured_summary', "TEXT DEFAULT ''");
+  ensureColumn('candidate_activities', 'screenshots_json', "TEXT DEFAULT '[]'");
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_demands_deleted_at ON demands(deleted_at);
@@ -419,10 +427,23 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_match_alerts_unread ON match_alerts(is_read, created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_follow_up_tasks_source_key ON follow_up_tasks(source_key) WHERE source_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_follow_up_tasks_status_due ON follow_up_tasks(status, due_at);
+
+    -- Phase 2C: Word Recommendation Report Templates table
+    CREATE TABLE IF NOT EXISTS report_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      template_type TEXT NOT NULL, -- 'builtin_soe' | 'builtin_blind' | 'builtin_exec' | 'custom_docx'
+      description TEXT DEFAULT '',
+      file_path TEXT DEFAULT '',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   refreshHistoricalSchoolTags();
   seedDefaultProvidersAndSettings();
+  seedDefaultReportTemplates();
   ensureSearchIndexesSynced();
 }
 
@@ -565,6 +586,12 @@ function seedDefaultProvidersAndSettings(): void {
     ['embedding_base_url', ''],
     ['embedding_api_key', ''],
     ['embedding_model', 'bge-m3'],
+    ['asr_provider', 'auto'],
+    ['asr_local_bin', ''],
+    ['asr_local_model', 'small'],
+    ['asr_base_url', ''],
+    ['asr_api_key', ''],
+    ['asr_model', 'whisper-1'],
   ];
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)');
@@ -577,6 +604,48 @@ function seedDefaultProvidersAndSettings(): void {
   if (!existingToken) {
     const token = crypto.randomBytes(32).toString('hex');
     setSetting('extension_token', token);
+  }
+}
+
+function seedDefaultReportTemplates(): void {
+  const builtins: Array<{
+    name: string;
+    template_type: 'builtin_soe' | 'builtin_blind' | 'builtin_exec';
+    description: string;
+    is_default: number;
+  }> = [
+    {
+      name: '央国企高层次 / 海外引才专项标准推荐表',
+      template_type: 'builtin_soe',
+      description:
+        '突出基本信息、本硕博教育经历、QS/985/211 院校属性、海外经历年限、代表性成果、人岗契合度及候选人原始自评专区（严格遵循评述禁 AI 红线）',
+      is_default: 1,
+    },
+    {
+      name: '高管/核心社招精简盲推版',
+      template_type: 'builtin_blind',
+      description: '默认开启一键脱敏盲推，自动隐去姓名/联系方式/现公司名，紧凑排布突出核心履历与量化业绩',
+      is_default: 0,
+    },
+    {
+      name: '通用猎头专业推荐报告',
+      template_type: 'builtin_exec',
+      description: '标准中高端社招交付版式，完整覆盖候选人画像、岗位匹配分析、核心项目业绩与顾问评述',
+      is_default: 0,
+    },
+  ];
+
+  const existsStmt = db.prepare('SELECT id FROM report_templates WHERE template_type = ? LIMIT 1');
+  const insertStmt = db.prepare(`
+    INSERT INTO report_templates (name, template_type, description, file_path, is_default)
+    VALUES (?, ?, ?, '', ?)
+  `);
+
+  for (const tpl of builtins) {
+    const found = existsStmt.get(tpl.template_type);
+    if (!found) {
+      insertStmt.run(tpl.name, tpl.template_type, tpl.description, tpl.is_default);
+    }
   }
 }
 

@@ -11,10 +11,13 @@
   },
   "dependencies": {
     "cors": "^2.8.5",
+    "docx": "^9.18.0",
+    "docxtemplater": "^3.71.3",
     "express": "^5.1.0",
     "mammoth": "^1.9.0",
     "multer": "^2.0.1",
     "pdf-parse": "^1.1.1",
+    "pizzip": "^3.3.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
