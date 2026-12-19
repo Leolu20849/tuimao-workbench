@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 21:04
+> 最后更新：2026-12-19 21:25
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -31,7 +31,7 @@
   - `server/src/routes/extension.ts`：Chrome 伴侣插件后端契约（`X-Workbench-Token` 鉴权、`/ping`、`/radar` 毫秒级查重/防撞单/Top 3 岗位雷达、`/capture` 三模式采集与自动打卡 `+1`、`/outreach` 保密脱敏破冰话术）
   - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
   - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
-  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C、后端极致打磨及 AI 匹配真取消与信号透传回归测试套件（`npm test`，共 32 项全部通过）
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C、后端极致打磨、AI 匹配真取消及推进看板未绑定在途候选人回归测试套件（`npm test`，共 34 项全部通过）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
   - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
@@ -102,6 +102,13 @@
   - **前端全局任务中心与零隐式 Token 铁律**：新增全局 `client/src/components/MatchingContext.tsx` 挂载于 `App.tsx` 顶层，彻底隔离 `candidate` 与 `demand` 两套任务/选中目标/结果/元信息/筛选/展开卡片状态，内置 `${mode}:${targetId}` 会话内存缓存（命中即零 Token 展示「缓存结果 · HH:MM 生成」+「重新 AI 匹配」按钮）、单飞锁防重、基于真实 `Date.now()` 时间戳的连续计时、以及左侧菜单栏「AI 人岗匹配」实时运行转圈秒数与后台完成绿点「结果就绪」提示；彻底移除所有 `useEffect` 自动匹配逻辑，点「库内捞人」或「一鱼多吃」仅 0-Token 预选并展示目标摘要卡与本地预检，需手动点击「开始 AI 匹配」才调用大模型。
   - **构建与真机 Headless Chrome CDP 验收**：`server` (`tsc` + 32/32 测试全绿)、`client` (`tsc --noEmit` + Vite 零警告构建)；在独立临时端口 `3898`（隔离数据库 + 4.5s Mock LLM）经 Headless Chrome CDP 网络拦截实测证明：① 点「库内捞人」跳转匹配页 AI 匹配请求严格为 `0` 次且正确预选；② 手动点击「开始 AI 匹配」后切去「人才库」停留 2s 再切回，AI 匹配请求总数严格为 `1` 次、耗时由 `1s → 3s` 连续递增不归零并完整展示结果；③ 「岗找人 → 人找岗 → 岗找人」切换 100% 保留结果与元信息；④ 复访已匹配职位命中会话缓存（0 额外请求）、点「取消匹配」上游 LLM 立即中止（`mockLlmAborts=1`）、后台跑完侧边栏亮起「结果就绪」，全程 0 console error / 0 uncaught exception。
   - **本地 `main` 快进合并与生产发布（2026-12-19）**：已将 `Leolu20849/fix-matching-ux` 快进合入本地 `main`（严格未执行 `git push`）；重编 `server` (`tsc`) 与 `client` (`tsc --noEmit` + Vite 零错误零警告)，`server` 32/32 `node:test` 全绿；已优雅停止旧服务并以独立会话（`PPID=1`）重启本地生产服务 `http://127.0.0.1:3888`，`/`、`/api/health`、`/api/demands`、`/api/matching/pipeline` 均返回 HTTP 200 且日志零报错。
+- **推进看板大数量可读性与顶级交互重构（分支 `Leolu20849/polish-pipeline-ux`，2026-12-19）**：
+  - **后端联动增强（`server/src/routes/matching.ts`）**：`GET /api/matching/pipeline` 在 100% 兼容原有 `{ items, total, stageCounts }` 契约基础上新增 `unlinkedCandidates`，自动识别 `deleted_at IS NULL`、处于在途状态（`已推荐`/`面试中`/`谈薪中`/`Offer`/`已入职`）且当前无任何未淘汰活跃推荐的候选人；新增 `server/tests/pipeline-unlinked.test.mjs`（2 项回归测试，全套服务端单测扩展至 34/34 全绿）。
+  - **前端 Linear / Raycast / Vincere 级看板与高密度列表重构（`client/src/pages/PipelinePage.tsx` + `client/src/components/pipeline/`）**：
+    - **双行极简指挥栏 + 视口锁定**：主界面采用 `h-screen flex flex-col overflow-hidden` 锁定视口，将 85%+ 视口空间归还给数据区；第一行提供可点击阶段快览药丸（单列聚焦/取消聚焦）、「已淘汰」归档开关、持久化到 `localStorage` 的视图切换（看板/列表）、卡片密度（紧凑/标准）、列内分组（平铺/按职位分组）、折叠空列开关及「+ 新建推进」弹窗（含 180 天防撞单 409 预警确认）；第二行提供 300ms 防抖搜索、支持按集团/职位双维度检索的 `SearchableSelect` 筛选、智能排序（默认停滞超时优先，兼支持重点关注优先/最新动态/预约面试临近）及停滞超时/重点关注/保密职位快捷胶囊。
+    - **看板大数量保护与极简卡片**：0 卡空列自动折叠为 `44px` 竖排窄条且依然保留 HTML5 拖拽高亮落点；单列独立纵向滚动、吸顶列头（含超时红点、单列折叠与聚焦放大）；默认紧凑模式 2 行卡（实测 ~52px，单屏一列可读 10+ 条），移除卡片内嵌下拉框，改为悬停浮现「推进 →」一键推进；单列超出 15 条默认渐进截断并展示「展开剩余 N 条 / 全部 / 收起」；开启「按职位分组」后列内按 `demand_id` 自动折叠归组。
+    - **高密度列表视图 & 右侧滑出详情抽屉 & 未绑定在途提醒**：列表视图按阶段可折叠分块，单行 44px `tabular-nums` 对齐并支持行内改阶段与快捷推进；以右侧滑出详情抽屉（`PipelineDetailDrawer.tsx`）替代居中弹窗，支持阶段步进条、`datetime-local` 预约面试时间、客户反馈/淘汰原因高亮、推荐报告直达、撤回确认，并支持键盘 `↑ / ↓` 与顶部按钮连续快速过单及 `Esc` 关闭；当存在 `unlinkedCandidates` 时在顶部展示可折叠浅琥珀色提示条，支持直接选职位一键「绑定上看板」。
+  - **38 卡片大数量 Headless Chrome CDP 压力实测**：`server`（`tsc` + 34/34 测试全绿）与 `client`（`tsc --noEmit` + Vite 零错误零警告）；在独立临时端口 `3897` + 临时隔离 SQLite 库注入 38 条推进记录（其中「已推荐」26 条含 6~12 天超期卡、3 个空列为 0）+ 2 位未绑定在途候选人实测验证：视口锁定 `scrollHeight === innerHeight (900px)`、3 个空列均折为 `44px`、「已推荐」首屏截断 15 条并出现「展开剩余 11 条」、超时卡片按 12d→10d→9d 置顶、按职位分组与 44px 列表视图无溢出、右侧抽屉 `↑/↓` 切换与阶段推进保存正常，全程 **0 console error、0 uncaught exception、0 4xx/5xx 失败请求**，测试后已清理临时端口与临时库。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
