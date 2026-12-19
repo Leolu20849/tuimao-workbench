@@ -37,6 +37,12 @@ import {
   ChevronUp,
   Briefcase,
   Volume2,
+  SlidersHorizontal,
+  FileSpreadsheet,
+  CheckCircle2,
+  XCircle,
+  ScanEye,
+  RotateCw,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { openPrintableReportWindow } from '../lib/reportPrint';
@@ -48,6 +54,7 @@ import {
   TALENT_TYPE_OPTIONS,
   type AsrStatus,
   type Candidate,
+  type CandidateFilterParams,
   type ConflictItem,
   type Demand,
   type DuplicateMatch,
@@ -57,17 +64,43 @@ import {
   type NLSearchResponse,
   type PendingDuplicateResume,
   type ReportTemplate,
+  type ResumeParseSseDone,
   type SuggestedFollowUpTask,
 } from '../types';
-import { Modal, SchoolTag, SlideOver, StatusBadge } from '../components/ui';
+import {
+  EmptyState,
+  Modal,
+  SchoolTag,
+  SlideOver,
+  StatusBadge,
+  TableSkeleton,
+  useToast,
+} from '../components/ui';
+
+interface ResumeFileProgressItem {
+  index: number;
+  filename: string;
+  status: 'pending' | 'parsed' | 'duplicate' | 'error';
+  action?: 'created' | 'merged' | 'skipped';
+  ocrFallback?: boolean;
+  candidateName?: string;
+  error?: string;
+}
 
 export function CandidatesPage({
   onOpenMatchCandidate,
-  toast,
+  initialCandidateId,
+  initialOpenUpload,
+  onConsumedQuickAction,
+  onSelectCandidateId,
 }: {
   onOpenMatchCandidate: (candidateId: number) => void;
-  toast: (type: 'success' | 'error' | 'info', msg: string) => void;
+  initialCandidateId?: number | null;
+  initialOpenUpload?: boolean;
+  onConsumedQuickAction?: () => void;
+  onSelectCandidateId?: (id: number | null) => void;
 }) {
+  const { toast, confirm } = useToast();
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [demands, setDemands] = useState<Demand[]>([]);
   const [loading, setLoading] = useState(true);
@@ -75,6 +108,35 @@ export function CandidatesPage({
   const [degreeFilter, setDegreeFilter] = useState('all');
   const [schoolTagFilter, setSchoolTagFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+
+  // Multi-dimensional advanced filters
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advFilters, setAdvFilters] = useState({
+    minAge: '',
+    maxAge: '',
+    minWorkYears: '',
+    minOverseasYears: '',
+    maxSalary: '',
+    location: '',
+    talentType: 'all',
+    minDegree: 'all',
+    sortBy: 'updated_at',
+    sortOrder: 'desc' as 'asc' | 'desc',
+  });
+  const [debouncedLocation, setDebouncedLocation] = useState('');
+
+  // Batch selection & status update + Excel export
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [batchStatus, setBatchStatus] = useState<string>('已触达');
+  const [batchNote, setBatchNote] = useState('');
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [creatingCandidate, setCreatingCandidate] = useState(false);
+
+  // SSE Batch Resume Parse progress state
+  const [sseProgressList, setSseProgressList] = useState<ResumeFileProgressItem[]>([]);
+  const [sseDoneSummary, setSseDoneSummary] = useState<ResumeParseSseDone | null>(null);
 
   // AI Natural Language Search state
   const [nlQuery, setNlQuery] = useState('');
@@ -212,16 +274,91 @@ export function CandidatesPage({
   };
   const [form, setForm] = useState<Partial<Candidate>>(emptyForm);
 
+  // 300ms debounced search & location filter (immediate refresh when cleared)
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    const trimmed = advFilters.location.trim();
+    if (!trimmed) {
+      setDebouncedLocation('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedLocation(trimmed), 300);
+    return () => window.clearTimeout(timer);
+  }, [advFilters.location]);
+
+  const buildCurrentFilters = (): CandidateFilterParams => ({
+    status: statusFilter,
+    degree: degreeFilter,
+    minDegree: advFilters.minDegree,
+    universityTag: schoolTagFilter,
+    search: debouncedQuery,
+    minAge: advFilters.minAge,
+    maxAge: advFilters.maxAge,
+    minWorkYears: advFilters.minWorkYears,
+    minOverseasYears: advFilters.minOverseasYears,
+    maxSalary: advFilters.maxSalary,
+    location: debouncedLocation,
+    talentType: advFilters.talentType,
+    sortBy: advFilters.sortBy,
+    sortOrder: advFilters.sortOrder,
+  });
+
+  const activeAdvancedCount = [
+    advFilters.minAge,
+    advFilters.maxAge,
+    advFilters.minWorkYears,
+    advFilters.minOverseasYears,
+    advFilters.maxSalary,
+    advFilters.location.trim(),
+    advFilters.talentType !== 'all' ? advFilters.talentType : '',
+    advFilters.minDegree !== 'all' ? advFilters.minDegree : '',
+  ].filter(Boolean).length;
+
+  const totalActiveFilterCount =
+    activeAdvancedCount +
+    (statusFilter !== 'all' ? 1 : 0) +
+    (degreeFilter !== 'all' ? 1 : 0) +
+    (schoolTagFilter !== 'all' ? 1 : 0) +
+    (query.trim() ? 1 : 0);
+
+  const clearAllFilters = () => {
+    setStatusFilter('all');
+    setDegreeFilter('all');
+    setSchoolTagFilter('all');
+    setQuery('');
+    setDebouncedQuery('');
+    setAdvFilters({
+      minAge: '',
+      maxAge: '',
+      minWorkYears: '',
+      minOverseasYears: '',
+      maxSalary: '',
+      location: '',
+      talentType: 'all',
+      minDegree: 'all',
+      sortBy: 'updated_at',
+      sortOrder: 'desc',
+    });
+    setDebouncedLocation('');
+    setNlResult(null);
+    setNlQuery('');
+  };
+
   const load = async () => {
     setLoading(true);
     try {
-      const list = await api.getCandidates({
-        status: statusFilter,
-        degree: degreeFilter,
-        school_tag: schoolTagFilter,
-        q: query,
-      });
+      const list = await api.getCandidates(buildCurrentFilters());
       setCandidates(list);
+      setSelectedIds((prev) => prev.filter((id) => list.some((c) => c.id === id)));
     } catch (e: any) {
       toast('error', e.message);
     } finally {
@@ -230,8 +367,40 @@ export function CandidatesPage({
   };
 
   useEffect(() => {
+    if (nlResult) return;
     void load();
-  }, [statusFilter, degreeFilter, schoolTagFilter]);
+  }, [
+    statusFilter,
+    degreeFilter,
+    schoolTagFilter,
+    debouncedQuery,
+    advFilters.minAge,
+    advFilters.maxAge,
+    advFilters.minWorkYears,
+    advFilters.minOverseasYears,
+    advFilters.maxSalary,
+    debouncedLocation,
+    advFilters.talentType,
+    advFilters.minDegree,
+    advFilters.sortBy,
+    advFilters.sortOrder,
+  ]);
+
+  // Deep link: auto-open candidate drawer when initialCandidateId is provided
+  useEffect(() => {
+    if (initialCandidateId && selected?.id !== initialCandidateId) {
+      void openDetail(initialCandidateId, false);
+    }
+  }, [initialCandidateId]);
+
+  useEffect(() => {
+    if (initialOpenUpload) {
+      setSseProgressList([]);
+      setSseDoneSummary(null);
+      setUploadModalOpen(true);
+      onConsumedQuickAction?.();
+    }
+  }, [initialOpenUpload]);
 
   useEffect(() => {
     api.getDemands().then((d) => setDemands(d.filter((x) => x.priority !== '已停止'))).catch(() => {});
@@ -254,7 +423,7 @@ export function CandidatesPage({
     toast('success', `已复制${label}`);
   };
 
-  const openDetail = async (id: number) => {
+  const openDetail = async (id: number, syncHash = true) => {
     try {
       const detail = await api.getCandidateDetail(id);
       setSelected(detail);
@@ -266,8 +435,66 @@ export function CandidatesPage({
       setInterviewDraft(null);
       setAudioTranscriptInput('');
       setCandidateSelfComment('');
+      if (syncHash) onSelectCandidateId?.(id);
     } catch (e: any) {
       toast('error', e.message);
+    }
+  };
+
+  const closeDetail = () => {
+    setSelected(null);
+    setIsEditing(false);
+    onSelectCandidateId?.(null);
+  };
+
+  const handleToggleSelectAll = () => {
+    if (candidates.length === 0) return;
+    if (selectedIds.length === candidates.length) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(candidates.map((c) => c.id));
+    }
+  };
+
+  const handleToggleSelectOne = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBatchStatusUpdate = async () => {
+    if (selectedIds.length === 0 || batchUpdating) return;
+    setBatchUpdating(true);
+    try {
+      const res = await api.batchUpdateCandidateStatus({
+        ids: selectedIds,
+        status: batchStatus,
+        note: batchNote.trim() || undefined,
+      });
+      toast(
+        'success',
+        `已批量将 ${res.updatedCount} 位候选人更新为「${res.status}」${
+          res.skippedCount > 0 ? `（${res.skippedCount} 位原状态一致已跳过）` : ''
+        }`
+      );
+      setSelectedIds([]);
+      setBatchNote('');
+      await load();
+    } catch (e: any) {
+      toast('error', e.message || '批量更新状态失败');
+    } finally {
+      setBatchUpdating(false);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      const res = await api.exportCandidatesExcel(buildCurrentFilters());
+      toast('success', `已导出筛选结果：${res.fileName}`);
+    } catch (e: any) {
+      toast('error', e.message || '导出 Excel 失败');
+    } finally {
+      setExportingExcel(false);
     }
   };
 
@@ -345,17 +572,50 @@ export function CandidatesPage({
 
   const handleResumeFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    const fileArr = Array.from(files);
     setParsingResumes(true);
+    setSseDoneSummary(null);
+    setSseProgressList(
+      fileArr.map((f, idx) => ({
+        index: idx,
+        filename: f.name,
+        status: 'pending',
+      }))
+    );
+
     try {
-      const res = await api.parseResumes({ files: Array.from(files), onDuplicate: 'warn' });
+      const res = await api.parseResumesStream(
+        { files: fileArr, onDuplicate: 'warn' },
+        (ev) => {
+          setSseProgressList((prev) =>
+            prev.map((item) =>
+              item.index === ev.index
+                ? {
+                    ...item,
+                    filename: ev.filename || item.filename,
+                    status: ev.status,
+                    action: ev.action,
+                    ocrFallback: Boolean(ev.ocrFallback),
+                    candidateName: ev.candidate?.name,
+                    error: ev.error,
+                  }
+                : item
+            )
+          );
+        }
+      );
+
+      setSseDoneSummary(res);
       const msgs: string[] = [];
       if (res.created.length > 0) msgs.push(`新增 ${res.created.length} 份`);
       if (res.merged.length > 0) msgs.push(`合并 ${res.merged.length} 份`);
       if (res.duplicates.length > 0) msgs.push(`${res.duplicates.length} 份命中查重待确认`);
       if (res.errors.length > 0) msgs.push(`${res.errors.length} 份失败`);
-      toast('success', `简历处理结果：${msgs.join('，') || '完成'}`);
+      if ((res.ocrFallbackFiles || []).length > 0) {
+        msgs.push(`${res.ocrFallbackFiles.length} 份触发扫描 PDF 视觉识别`);
+      }
+      toast('success', `简历解析完成：${msgs.join('，') || '完成'}`);
 
-      setUploadModalOpen(false);
       await load();
 
       if (res.duplicates.length > 0) {
@@ -367,7 +627,8 @@ export function CandidatesPage({
             matches: d.matches,
           }))
         );
-      } else if (res.created.length === 1) {
+      } else if (res.created.length === 1 && fileArr.length === 1 && res.errors.length === 0) {
+        setUploadModalOpen(false);
         await openDetail(res.created[0].id);
       }
     } catch (e: any) {
@@ -409,6 +670,8 @@ export function CandidatesPage({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingCandidate) return;
+    setCreatingCandidate(true);
     try {
       const created = await api.createCandidate({ ...form, onDuplicate: 'warn' });
       setCreateModalOpen(false);
@@ -428,6 +691,8 @@ export function CandidatesPage({
       } else {
         toast('error', err.message);
       }
+    } finally {
+      setCreatingCandidate(false);
     }
   };
 
@@ -1016,7 +1281,21 @@ export function CandidatesPage({
             多因子查重防重复入库 · 全字段可编辑 · 微信截图自动落盘预览 · 推荐报告存库归档与防撞单预警
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportingExcel}
+            onClick={() => void handleExportExcel()}
+            className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
+            title="导出当前筛选条件下的人才台账为 Excel (.xlsx)"
+          >
+            {exportingExcel ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+            ) : (
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            )}
+            导出 Excel
+          </button>
           <button
             onClick={openTrash}
             className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 flex items-center gap-1.5 transition-colors"
@@ -1025,7 +1304,11 @@ export function CandidatesPage({
             回收站
           </button>
           <button
-            onClick={() => setUploadModalOpen(true)}
+            onClick={() => {
+              setSseProgressList([]);
+              setSseDoneSummary(null);
+              setUploadModalOpen(true);
+            }}
             className="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 flex items-center gap-1.5 transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -1213,85 +1496,314 @@ export function CandidatesPage({
         )}
       </div>
 
-      {/* Filters */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white text-slate-700"
-          >
-            <option value="all">全部跟进状态</option>
-            {CANDIDATE_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
+      {/* Filters + Collapsible Multi-dimensional Advanced Filter Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white text-slate-700"
+            >
+              <option value="all">全部跟进状态</option>
+              {CANDIDATE_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
 
-          <select
-            value={degreeFilter}
-            onChange={(e) => setDegreeFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white text-slate-700"
-          >
-            <option value="all">全部最高学历</option>
-            {DEGREES.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
+            <select
+              value={degreeFilter}
+              onChange={(e) => setDegreeFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white text-slate-700"
+            >
+              <option value="all">全部最高学历</option>
+              {DEGREES.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
 
-          <div className="flex items-center gap-1">
-            {(['all', 'QS50', 'QS100', '985', '211', '海外高校'] as const).map((tag) => (
+            <div className="flex flex-wrap items-center gap-1">
+              {(['all', 'QS50', 'QS100', '985', '211', '海外高校'] as const).map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setSchoolTagFilter(tag)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                    schoolTagFilter === tag
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {tag === 'all' ? '不限院校' : tag}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 transition-colors ${
+                advancedOpen || activeAdvancedCount > 0
+                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              多维筛选
+              {activeAdvancedCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px] font-bold tabular-nums">
+                  {activeAdvancedCount}
+                </span>
+              )}
+              {advancedOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+
+            {totalActiveFilterCount > 0 && (
               <button
-                key={tag}
-                onClick={() => setSchoolTagFilter(tag)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
-                  schoolTagFilter === tag
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                }`}
+                type="button"
+                onClick={clearAllFilters}
+                className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium text-rose-600 hover:bg-rose-50 inline-flex items-center gap-1 transition-colors"
               >
-                {tag === 'all' ? '不限院校' : tag}
+                <RotateCw className="w-3 h-3" />
+                一键清空（{totalActiveFilterCount}）
               </button>
-            ))}
+            )}
+          </div>
+
+          <div className="relative min-w-[240px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="实时搜姓名、院校、技术方向、公司、城市..."
+              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="清空搜索"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void load();
-          }}
-          className="relative min-w-[230px]"
-        >
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜姓名、院校、技术方向、公司、城市..."
-            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
-          />
-        </form>
+        {/* Collapsible Advanced Filter Panel */}
+        {advancedOpen && (
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs animate-fade-in-scale">
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">年龄上限（≤岁）</label>
+              <input
+                type="number"
+                min={18}
+                max={75}
+                value={advFilters.maxAge}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, maxAge: e.target.value }))}
+                placeholder="如 40"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 tabular-nums focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">最低工作年限（≥年）</label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                step="0.5"
+                value={advFilters.minWorkYears}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, minWorkYears: e.target.value }))}
+                placeholder="如 3"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 tabular-nums focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">最低海外年限（≥年）</label>
+              <input
+                type="number"
+                min={0}
+                max={40}
+                step="0.5"
+                value={advFilters.minOverseasYears}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, minOverseasYears: e.target.value }))}
+                placeholder="如 2"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 tabular-nums focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">期望薪酬上限（≤万/年）</label>
+              <input
+                type="number"
+                min={0}
+                value={advFilters.maxSalary}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, maxSalary: e.target.value }))}
+                placeholder="如 80"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 tabular-nums focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">所在 / 意向城市</label>
+              <input
+                type="text"
+                value={advFilters.location}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, location: e.target.value }))}
+                placeholder="如 北京 / 深圳"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">专项类型</label>
+              <select
+                value={advFilters.talentType}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, talentType: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="all">全部专项</option>
+                {TALENT_TYPE_OPTIONS.map((tp) => (
+                  <option key={tp} value={tp}>
+                    {tp}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">年龄下限（≥岁）</label>
+              <input
+                type="number"
+                min={18}
+                max={75}
+                value={advFilters.minAge}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, minAge: e.target.value }))}
+                placeholder="不限"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 tabular-nums focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">最低学历门槛（≥）</label>
+              <select
+                value={advFilters.minDegree}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, minDegree: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="all">不限最低学历</option>
+                <option value="本科">本科及以上</option>
+                <option value="硕士">硕士及以上</option>
+                <option value="博士">博士及以上</option>
+                <option value="博士后">博士后</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">院校标签（含 C9/QS200）</label>
+              <select
+                value={schoolTagFilter}
+                onChange={(e) => setSchoolTagFilter(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="all">全部院校</option>
+                {SCHOOL_TAG_OPTIONS.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {tag}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">排序字段</label>
+              <select
+                value={advFilters.sortBy}
+                onChange={(e) => setAdvFilters((prev) => ({ ...prev, sortBy: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="updated_at">最近更新</option>
+                <option value="created_at">入库时间</option>
+                <option value="age">年龄</option>
+                <option value="work_years">工作年限</option>
+                <option value="overseas_years">海外年限</option>
+                <option value="expected_salary_min">期望薪酬</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">排序方向</label>
+              <select
+                value={advFilters.sortOrder}
+                onChange={(e) =>
+                  setAdvFilters((prev) => ({ ...prev, sortOrder: e.target.value as 'asc' | 'desc' }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="desc">降序（高到低 / 最新）</option>
+                <option value="asc">升序（低到高 / 最早）</option>
+              </select>
+            </div>
+            <div className="flex items-end">
+              <div className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/70 text-[11px] text-slate-500 tabular-nums text-center">
+                当前命中 <strong className="text-slate-900">{candidates.length}</strong> 人
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Table with all 8 core fields */}
+      {/* Table with all 8 core fields + batch selection */}
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-xs text-slate-400">加载人才库中...</div>
+          <TableSkeleton rows={6} />
         ) : candidates.length === 0 ? (
-          <div className="p-14 text-center">
-            <Upload className="w-9 h-9 text-slate-300 mx-auto mb-2.5" />
-            <p className="text-sm font-medium text-slate-700">人才库暂无匹配人选</p>
-            <p className="text-xs text-slate-400 mt-1">支持批量拖入 PDF / Word / 图片简历，AI 自动提取 8 大核心字段并打标 QS/985/211</p>
-          </div>
+          <EmptyState
+            icon={<Upload className="w-5 h-5" />}
+            title="人才库暂无匹配人选"
+            description="支持批量拖入 PDF / Word (.docx/.doc) / 图片简历，实时 SSE 解析 8 大核心字段并自动打标 QS/985/211。"
+            action={
+              totalActiveFilterCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+                >
+                  清空全部筛选条件
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSseProgressList([]);
+                    setSseDoneSummary(null);
+                    setUploadModalOpen(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  批量上传简历
+                </button>
+              )
+            }
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
-                  <th className="py-3 px-4">候选人 / 现职</th>
+                  <th className="py-3 pl-4 pr-2 w-9">
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前列表候选人"
+                      checked={candidates.length > 0 && selectedIds.length === candidates.length}
+                      ref={(el) => {
+                        if (el) {
+                          el.indeterminate = selectedIds.length > 0 && selectedIds.length < candidates.length;
+                        }
+                      }}
+                      onChange={handleToggleSelectAll}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                  </th>
+                  <th className="py-3 px-3">候选人 / 现职</th>
                   <th className="py-3 px-3">跟进状态</th>
                   <th className="py-3 px-3">最高学历</th>
                   <th className="py-3 px-3">毕业院校 & 院校属性</th>
@@ -1302,13 +1814,26 @@ export function CandidatesPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {candidates.map((c) => (
+                {candidates.map((c) => {
+                  const checked = selectedIds.includes(c.id);
+                  return (
                   <tr
                     key={c.id}
                     onClick={() => openDetail(c.id)}
-                    className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                    className={`cursor-pointer transition-colors ${
+                      checked ? 'bg-blue-50/45 hover:bg-blue-50/70' : 'hover:bg-slate-50/80'
+                    }`}
                   >
-                    <td className="py-3 px-4">
+                    <td className="py-3 pl-4 pr-2" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${c.name}`}
+                        checked={checked}
+                        onChange={() => handleToggleSelectOne(c.id)}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                    </td>
+                    <td className="py-3 px-3">
                       <div className="font-semibold text-slate-900 flex items-center gap-1.5">
                         {c.name}
                         {nlResult && typeof c.search_score === 'number' && c.search_score > 0 && (
@@ -1386,26 +1911,77 @@ export function CandidatesPage({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
 
-      {/* Batch Upload Resume Modal */}
+      {/* Floating Batch Action Bar */}
+      {selectedIds.length > 0 && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-2rem)] max-w-2xl bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3 animate-fade-in-scale">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white font-bold tabular-nums">
+              {selectedIds.length}
+            </span>
+            <span className="font-medium">位候选人已勾选</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-[11px] text-slate-400 hover:text-white underline ml-1"
+            >
+              取消全选
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="批量修改目标状态"
+              value={batchStatus}
+              onChange={(e) => setBatchStatus(e.target.value)}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white focus:outline-none focus:border-blue-500"
+            >
+              {CANDIDATE_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  状态 → {s}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={batchNote}
+              onChange={(e) => setBatchNote(e.target.value)}
+              placeholder="变更备注（选填）"
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white placeholder:text-slate-400 w-36 focus:outline-none focus:border-blue-500"
+            />
+            <button
+              type="button"
+              disabled={batchUpdating}
+              onClick={() => void handleBatchStatusUpdate()}
+              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
+            >
+              {batchUpdating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              批量改状态
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Upload Resume Modal (Real-time SSE Streaming Progress + OCR Fallback Badge) */}
       <Modal
         open={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
+        onClose={() => !parsingResumes && setUploadModalOpen(false)}
         title="批量上传与 AI 多模态解析简历"
-        subtitle="支持 PDF、Word (.docx)、图片简历（最多一次 20 份），入库前自动多因子查重"
+        subtitle="支持 PDF（含扫描 PDF 自动视觉 OCR）、Word (.docx / .doc)、图片简历，并发 3 实时推送进度并自动查重"
+        maxWidth="max-w-2xl"
       >
         <div className="space-y-5">
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
+            accept=".pdf,.docx,.doc,.txt,.png,.jpg,.jpeg,.webp"
             onChange={(e) => handleResumeFiles(e.target.files)}
             className="hidden"
           />
@@ -1416,21 +1992,139 @@ export function CandidatesPage({
               e.preventDefault();
               if (!parsingResumes) void handleResumeFiles(e.dataTransfer.files);
             }}
-            className="border-2 border-dashed border-slate-300 hover:border-blue-400 bg-slate-50/70 hover:bg-blue-50/30 rounded-2xl p-8 text-center cursor-pointer transition-all"
+            className={`border-2 border-dashed rounded-2xl p-7 text-center transition-all ${
+              parsingResumes
+                ? 'border-blue-300 bg-blue-50/30 cursor-wait'
+                : 'border-slate-300 hover:border-blue-400 bg-slate-50/70 hover:bg-blue-50/30 cursor-pointer'
+            }`}
           >
             {parsingResumes ? (
               <div className="flex flex-col items-center gap-2">
                 <Loader2 className="w-7 h-7 text-blue-600 animate-spin" />
-                <p className="text-xs font-medium text-slate-700">正在提取简历内容、查重并识别院校属性，请稍候...</p>
+                <p className="text-xs font-semibold text-slate-800">
+                  正在并发解析简历（支持扫描件视觉 OCR 与多因子查重）...
+                </p>
+                {sseProgressList.length > 0 && (
+                  <p className="text-[11px] text-blue-700 tabular-nums font-medium">
+                    已完成 {sseProgressList.filter((i) => i.status !== 'pending').length} / {sseProgressList.length} 份
+                  </p>
+                )}
               </div>
             ) : (
               <div className="flex flex-col items-center gap-2">
                 <Upload className="w-7 h-7 text-slate-400" />
-                <p className="text-xs font-semibold text-slate-800">点击选择或拖拽简历文件到此处（支持批量）</p>
-                <p className="text-[11px] text-slate-400">支持 .pdf / .docx / .png / .jpg / .txt</p>
+                <p className="text-xs font-semibold text-slate-800">点击选择或拖拽简历文件到此处（最多一次 20 份）</p>
+                <p className="text-[11px] text-slate-400">支持 .pdf / .docx / .doc / .png / .jpg / .txt</p>
               </div>
             )}
           </div>
+
+          {/* Live Per-File SSE Progress List */}
+          {sseProgressList.length > 0 && (
+            <div className="space-y-2.5">
+              {(() => {
+                const doneCount = sseProgressList.filter((x) => x.status !== 'pending').length;
+                const pct = Math.round((doneCount / Math.max(1, sseProgressList.length)) * 100);
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700">实时解析进度</span>
+                      <span className="text-slate-500 tabular-nums">
+                        {doneCount} / {sseProgressList.length}（{pct}%）
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          pct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200/80 divide-y divide-slate-100 text-xs">
+                {sseProgressList.map((item) => (
+                  <div key={item.index} className="px-3 py-2 flex items-center justify-between gap-2 bg-white">
+                    <div className="min-w-0 flex items-center gap-2 flex-1">
+                      {item.status === 'pending' && <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />}
+                      {item.status === 'parsed' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+                      {item.status === 'duplicate' && <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
+                      {item.status === 'error' && <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium text-slate-800 truncate">{item.filename}</div>
+                        {item.candidateName && (
+                          <div className="text-[10px] text-emerald-700 truncate">候选人：{item.candidateName}</div>
+                        )}
+                        {item.error && (
+                          <div className="text-[10px] text-rose-600 truncate">{item.error}</div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {item.ocrFallback && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-medium">
+                          <ScanEye className="w-3 h-3" /> 扫描视觉OCR
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                          item.status === 'pending'
+                            ? 'bg-slate-100 text-slate-500'
+                            : item.status === 'parsed'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : item.status === 'duplicate'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-rose-50 text-rose-700 border border-rose-200'
+                        }`}
+                      >
+                        {item.status === 'pending'
+                          ? '解析中'
+                          : item.status === 'parsed'
+                            ? item.action === 'merged'
+                              ? '已合并'
+                              : '已新增'
+                            : item.status === 'duplicate'
+                              ? '命中重复'
+                              : '失败'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {sseDoneSummary && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                    <span className="font-semibold text-emerald-700">新增 {sseDoneSummary.created.length}</span>
+                    {sseDoneSummary.merged.length > 0 && (
+                      <span className="font-semibold text-blue-700">合并 {sseDoneSummary.merged.length}</span>
+                    )}
+                    {sseDoneSummary.duplicates.length > 0 && (
+                      <span className="font-semibold text-amber-700">待确认重复 {sseDoneSummary.duplicates.length}</span>
+                    )}
+                    {sseDoneSummary.errors.length > 0 && (
+                      <span className="font-semibold text-rose-700">失败 {sseDoneSummary.errors.length}</span>
+                    )}
+                    {(sseDoneSummary.ocrFallbackFiles || []).length > 0 && (
+                      <span className="text-indigo-700">
+                        视觉 OCR {sseDoneSummary.ocrFallbackFiles.length} 份
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUploadModalOpen(false)}
+                    className="px-3 py-1 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800"
+                  >
+                    完成并关闭
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="relative flex items-center justify-center">
             <div className="border-t border-slate-200 w-full" />
@@ -1686,8 +2380,10 @@ export function CandidatesPage({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+              disabled={creatingCandidate}
+              className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5"
             >
+              {creatingCandidate && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               保存建档
             </button>
           </div>
@@ -1697,10 +2393,7 @@ export function CandidatesPage({
       {/* Candidate Detail SlideOver */}
       <SlideOver
         open={Boolean(selected)}
-        onClose={() => {
-          setSelected(null);
-          setIsEditing(false);
-        }}
+        onClose={closeDetail}
         width="max-w-3xl"
         title={selected ? `${selected.name} · ${selected.highest_degree || '学历待补'}` : ''}
         subtitle={
@@ -1731,9 +2424,15 @@ export function CandidatesPage({
               </button>
               <button
                 onClick={async () => {
-                  if (!confirm(`确定将候选人「${selected.name}」移入回收站吗？（可在回收站恢复）`)) return;
+                  const ok = await confirm({
+                    title: `将候选人「${selected.name}」移入回收站？`,
+                    description: '移入后该候选人将暂不参与匹配与列表展示，可在右上角「回收站」随时恢复。',
+                    confirmLabel: '移入回收站',
+                    danger: true,
+                  });
+                  if (!ok) return;
                   await api.deleteCandidate(selected.id);
-                  setSelected(null);
+                  closeDetail();
                   toast('info', '候选人已移入回收站');
                   await load();
                 }}
@@ -3493,7 +4192,13 @@ export function CandidatesPage({
                   </button>
                   <button
                     onClick={async () => {
-                      if (!confirm(`确定彻底清除「${c.name}」及其所有简历、截图与跟进记录？此操作不可恢复！`)) return;
+                      const ok = await confirm({
+                        title: `彻底清除「${c.name}」？`,
+                        description: '将永久删除该候选人及其简历原件、微信沟通截图、电话录音与全部跟进记录，此操作不可恢复。',
+                        confirmLabel: '确认彻底清除',
+                        danger: true,
+                      });
+                      if (!ok) return;
                       await api.permanentDeleteCandidate(c.id);
                       toast('info', '已彻底清理该候选人');
                       setTrashList((prev) => prev.filter((x) => x.id !== c.id));

@@ -17,25 +17,36 @@ import {
   Printer,
   Save,
   EyeOff,
+  BookmarkPlus,
+  MessageSquare,
+  ExternalLink,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { openPrintableReportWindow } from '../lib/reportPrint';
 import type { Candidate, ConflictItem, Demand, MatchAlert, MatchResultItem, ReportTemplate } from '../types';
-import { Modal, PriorityBadge, SchoolTag, StatusBadge } from '../components/ui';
+import { Modal, PriorityBadge, SchoolTag, StatusBadge, useToast } from '../components/ui';
+import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 
 export function MatchingPage({
   initialMode = 'candidate',
   initialCandidateId,
   initialDemandId,
   onAlertsChanged,
-  toast,
+  onPipelineChanged,
+  onOpenCandidate,
+  onOpenDemand,
 }: {
   initialMode?: 'candidate' | 'demand';
   initialCandidateId?: number | null;
   initialDemandId?: number | null;
   onAlertsChanged?: () => void;
-  toast: (type: 'success' | 'error' | 'info', msg: string) => void;
+  onPipelineChanged?: () => void;
+  onOpenCandidate?: (candidateId: number) => void;
+  onOpenDemand?: (demandId: number) => void;
 }) {
+  const { toast } = useToast();
   const [mode, setMode] = useState<'candidate' | 'demand'>(initialMode);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [demands, setDemands] = useState<Demand[]>([]);
@@ -54,15 +65,26 @@ export function MatchingPage({
     excludedCount?: number;
   } | null>(null);
   const [results, setResults] = useState<MatchResultItem[]>([]);
-  const [recommendedKeys, setRecommendedKeys] = useState<Record<string, boolean>>({});
+  const [recommendedStages, setRecommendedStages] = useState<Record<string, string>>({});
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<MatchAlert[]>([]);
 
   // Anti-collision warning modal state
   const [conflictModal, setConflictModal] = useState<{
     item: MatchResultItem;
+    stage: '待推荐' | '已推荐';
     conflicts: ConflictItem[];
   } | null>(null);
   const [forcingRecommend, setForcingRecommend] = useState(false);
+
+  // Outreach Modal state
+  const [outreachModal, setOutreachModal] = useState<{
+    item: MatchResultItem;
+    loading: boolean;
+    content: string;
+    confidentialMasked: boolean;
+    copied: boolean;
+  } | null>(null);
 
   // Report Delivery Modal state (Phase 2C: Word .docx export + blind push + no_ai_comment)
   const [reportTemplates, setReportTemplates] = useState<ReportTemplate[]>([]);
@@ -167,44 +189,97 @@ export function MatchingPage({
     }
   };
 
-  const submitRecommend = async (item: MatchResultItem, force = false) => {
+  const submitRecommend = async (item: MatchResultItem, stage: '待推荐' | '已推荐' = '已推荐', force = false) => {
     const key = `${item.candidate_id}-${item.demand_id}`;
+    setBusyActionKey(`${key}-${stage}`);
     try {
       await api.createRecommendation({
         candidate_id: item.candidate_id,
         demand_id: item.demand_id,
-        stage: '已推荐',
+        stage,
         match_score: item.score,
         match_reason: item.reason,
         risk_notes: item.risks.join('；'),
         force,
       });
-      setRecommendedKeys((prev) => ({ ...prev, [key]: true }));
+      setRecommendedStages((prev) => ({ ...prev, [key]: stage }));
       setConflictModal(null);
       void loadAlerts();
-      toast('success', `已将「${item.candidate_name}」标记推荐至「${item.company_name}」`);
+      onPipelineChanged?.();
+      toast(
+        'success',
+        stage === '待推荐'
+          ? `已将「${item.candidate_name} → ${item.company_name}」加入待推荐（Shortlist）`
+          : `已将「${item.candidate_name}」标记推荐至「${item.company_name}」`
+      );
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 409 && e.data?.conflictWarning) {
-        setConflictModal({ item, conflicts: e.data.conflicts || [] });
+        setConflictModal({ item, stage, conflicts: e.data.conflicts || [] });
       } else {
         toast('error', e.message);
       }
+    } finally {
+      setBusyActionKey(null);
     }
   };
 
-  const handleRecommend = async (item: MatchResultItem) => {
-    await submitRecommend(item, false);
+  const handleRecommend = async (item: MatchResultItem, stage: '待推荐' | '已推荐' = '已推荐') => {
+    await submitRecommend(item, stage, false);
   };
 
   const handleForceRecommend = async () => {
     if (!conflictModal) return;
     setForcingRecommend(true);
     try {
-      await submitRecommend(conflictModal.item, true);
+      await submitRecommend(conflictModal.item, conflictModal.stage, true);
     } finally {
       setForcingRecommend(false);
     }
   };
+
+  const handleOpenOutreach = async (item: MatchResultItem) => {
+    setOutreachModal({
+      item,
+      loading: true,
+      content: '',
+      confidentialMasked: Boolean(item.confidential_alert),
+      copied: false,
+    });
+    try {
+      const res = await api.generateOutreach(item.candidate_id, item.demand_id);
+      setOutreachModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              loading: false,
+              content: res.content,
+              confidentialMasked: res.confidentialMasked,
+            }
+          : prev
+      );
+    } catch (e: any) {
+      toast('error', e.message || '生成破冰话术失败');
+      setOutreachModal(null);
+    }
+  };
+
+  const candidateOptions: SearchableOption[] = candidates.map((c) => ({
+    value: c.id,
+    label: c.name,
+    badge: c.highest_degree || undefined,
+    tags: c.school_tags || [],
+    sublabel: [c.university, c.current_company, c.current_title, c.location].filter(Boolean).join(' · '),
+    keywords: [c.summary, ...(c.skills || []), ...(c.talent_types || []), c.status].join(' '),
+  }));
+
+  const demandOptions: SearchableOption[] = demands.map((d) => ({
+    value: d.id,
+    label: `${d.group_name ? `${d.group_name} · ` : ''}${d.company_name}`,
+    badge: d.priority,
+    tags: [d.category === 'special' ? '新专项' : '非专项', ...(d.location ? [d.location] : [])],
+    sublabel: d.directions || d.requirements || '暂无方向描述',
+    keywords: [d.requirements, d.contact_person, d.school_requirement, d.notes].join(' '),
+  }));
 
   const openReportModal = (item: MatchResultItem) => {
     const defaultTpl =
@@ -424,36 +499,26 @@ export function MatchingPage({
         </div>
       )}
 
-      {/* Selector Bar */}
+      {/* Selector Bar (Searchable Combobox) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-wrap items-center gap-3">
         {mode === 'candidate' ? (
-          <select
+          <SearchableSelect
+            className="flex-1 min-w-[280px]"
+            options={candidateOptions}
             value={selectedCandidateId}
-            onChange={(e) => setSelectedCandidateId(e.target.value ? Number(e.target.value) : '')}
-            className="flex-1 min-w-[280px] px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:border-blue-500"
-          >
-            <option value="">选择一位候选人，扫描全库在招客户需求...</option>
-            {candidates.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} · {c.highest_degree || '学历未知'} · {c.university || '院校未知'}{' '}
-                {c.school_tags.length > 0 ? `[${c.school_tags.join('/')}]` : ''} · {c.current_title || c.summary.slice(0, 20)}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setSelectedCandidateId(val ? Number(val) : '')}
+            placeholder="搜索并选择一位候选人（支持姓名 / 院校 / 公司 / 标签）..."
+            emptyText="未找到匹配的候选人"
+          />
         ) : (
-          <select
+          <SearchableSelect
+            className="flex-1 min-w-[280px]"
+            options={demandOptions}
             value={selectedDemandId}
-            onChange={(e) => setSelectedDemandId(e.target.value ? Number(e.target.value) : '')}
-            className="flex-1 min-w-[280px] px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:border-blue-500"
-          >
-            <option value="">选择一个在招客户需求，从存量人才库捞出最匹配人选...</option>
-            {demands.map((d) => (
-              <option key={d.id} value={d.id}>
-                [{d.priority}] {d.group_name ? `${d.group_name}-` : ''}
-                {d.company_name}（{d.category === 'special' ? '新专项' : '非专项'}）· {d.directions.slice(0, 35)}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setSelectedDemandId(val ? Number(val) : '')}
+            placeholder="搜索并选择一个在招客户需求（支持集团 / 公司 / 方向 / 地点）..."
+            emptyText="未找到匹配的客户需求"
+          />
         )}
 
         <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 select-none cursor-pointer px-2">
@@ -546,7 +611,9 @@ export function MatchingPage({
         <div className="space-y-3.5">
           {results.map((item, idx) => {
             const key = `${item.candidate_id}-${item.demand_id}`;
-            const isRec = recommendedKeys[key];
+            const activeRecStage = recommendedStages[key] || item.existing_recommendation_stage || null;
+            const isShortlisted = activeRecStage === '待推荐';
+            const isAdvancedRec = Boolean(activeRecStage && activeRecStage !== '待推荐');
             const scoreColor =
               item.score >= 85
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -580,8 +647,11 @@ export function MatchingPage({
                           <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-600">
                             {item.category === 'special' ? '新专项' : '非专项'}
                           </span>
-                          {item.existing_recommendation_stage && (
-                            <StatusBadge status={item.existing_recommendation_stage} />
+                          {activeRecStage && (
+                            <span className="inline-flex items-center gap-1">
+                              <StatusBadge status={activeRecStage} />
+                              <span className="text-[10px] text-slate-400">已有推荐记录</span>
+                            </span>
                           )}
                           {item.location && <span className="text-xs text-slate-400">{item.location}</span>}
                         </div>
@@ -594,8 +664,11 @@ export function MatchingPage({
                           {item.candidate_school_tags.map((t) => (
                             <SchoolTag key={t} tag={t} />
                           ))}
-                          {item.existing_recommendation_stage && (
-                            <StatusBadge status={item.existing_recommendation_stage} />
+                          {activeRecStage && (
+                            <span className="inline-flex items-center gap-1">
+                              <StatusBadge status={activeRecStage} />
+                              <span className="text-[10px] text-slate-400">已有推荐记录</span>
+                            </span>
                           )}
                         </div>
                       )}
@@ -665,26 +738,71 @@ export function MatchingPage({
                   </div>
 
                   {/* Action buttons */}
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 lg:justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        mode === 'candidate'
+                          ? onOpenDemand?.(item.demand_id)
+                          : onOpenCandidate?.(item.candidate_id)
+                      }
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-blue-700 hover:border-blue-300 text-xs font-medium inline-flex items-center gap-1 transition-colors"
+                      title={mode === 'candidate' ? '打开该客户需求详情抽屉' : '打开该候选人详情抽屉'}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      详情
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenOutreach(item)}
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 text-indigo-600" />
+                      破冰话术
+                    </button>
                     <button
                       type="button"
                       onClick={() => openReportModal(item)}
-                      className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                     >
-                      <FileText className="w-3.5 h-3.5" />
-                      导出 Word 报告
+                      <FileText className="w-3.5 h-3.5 text-slate-500" />
+                      Word 报告
                     </button>
                     <button
-                      disabled={isRec}
-                      onClick={() => handleRecommend(item)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-                        isRec
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-blue-600 text-white hover:bg-blue-700'
+                      type="button"
+                      disabled={isShortlisted || isAdvancedRec || busyActionKey === `${key}-待推荐`}
+                      onClick={() => void handleRecommend(item, '待推荐')}
+                      className={`px-2.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors border ${
+                        isShortlisted
+                          ? 'bg-slate-100 text-slate-600 border-slate-200'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 disabled:opacity-45'
                       }`}
                     >
-                      {isRec ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-                      {isRec ? '已加入推荐' : '标记已推荐'}
+                      {busyActionKey === `${key}-待推荐` ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                      )}
+                      {isShortlisted ? '已在待推荐' : '加入待推荐'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAdvancedRec || busyActionKey === `${key}-已推荐`}
+                      onClick={() => void handleRecommend(item, '已推荐')}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                        isAdvancedRec
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50'
+                      }`}
+                    >
+                      {busyActionKey === `${key}-已推荐` ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : isAdvancedRec ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      {isAdvancedRec ? `已推进（${activeRecStage}）` : '标记已推荐'}
                     </button>
                   </div>
                 </div>
@@ -853,6 +971,85 @@ export function MatchingPage({
                 </button>
               </div>
             </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Outreach Message Modal */}
+      <Modal
+        open={Boolean(outreachModal)}
+        onClose={() => setOutreachModal(null)}
+        title="AI 破冰话术生成"
+        subtitle={
+          outreachModal
+            ? `候选人「${outreachModal.item.candidate_name}」 × 「${outreachModal.item.group_name ? outreachModal.item.group_name + ' · ' : ''}${outreachModal.item.company_name}」`
+            : ''
+        }
+        maxWidth="max-w-2xl"
+      >
+        {outreachModal && (
+          <div className="space-y-4 text-xs">
+            {outreachModal.confidentialMasked && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                已触发保密红线保护：破冰话术已自动脱敏隐藏客户真实公司名称，请放心用于初步触达。
+              </div>
+            )}
+            {outreachModal.loading ? (
+              <div className="py-12 flex flex-col items-center gap-2 text-slate-500">
+                <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
+                <span>正在结合候选人背景与岗位亮点撰写高回复率破冰话术...</span>
+              </div>
+            ) : (
+              <>
+                <textarea
+                  rows={9}
+                  value={outreachModal.content}
+                  onChange={(e) =>
+                    setOutreachModal((prev) => (prev ? { ...prev, content: e.target.value } : prev))
+                  }
+                  className="w-full p-3.5 rounded-xl border border-slate-200 bg-slate-50/40 focus:bg-white focus:outline-none focus:border-blue-500 leading-relaxed"
+                />
+                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenOutreach(outreachModal.item)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    重新生成
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOutreachModal(null)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-medium"
+                    >
+                      关闭
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(outreachModal.content);
+                        setOutreachModal((prev) => (prev ? { ...prev, copied: true } : prev));
+                        toast('success', '破冰话术已复制到剪贴板');
+                        setTimeout(() => {
+                          setOutreachModal((prev) => (prev ? { ...prev, copied: false } : prev));
+                        }, 1800);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-slate-900 text-white font-medium hover:bg-slate-800 inline-flex items-center gap-1.5"
+                    >
+                      {outreachModal.copied ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      {outreachModal.copied ? '已复制' : '一键复制话术'}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         )}
       </Modal>

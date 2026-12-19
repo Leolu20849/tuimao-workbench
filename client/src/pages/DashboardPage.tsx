@@ -22,18 +22,21 @@ import {
   X,
   BellRing,
   UserPlus,
+  Kanban,
+  Loader2,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import type {
   Candidate,
   DashboardData,
+  DashboardPeriod,
   Demand,
   FollowUpTask,
   MatchAlert,
   PageKey,
   TaskType,
 } from '../types';
-import { Modal, PriorityBadge } from '../components/ui';
+import { Modal, PriorityBadge, SkeletonBlock, useToast } from '../components/ui';
 
 const TASK_TYPE_META: Record<TaskType, { label: string; cls: string }> = {
   client_nudge: { label: '催客户反馈', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
@@ -52,22 +55,39 @@ function defaultDueInputValue(): string {
   return `${y}-${m}-${d}T18:00`;
 }
 
+const PERIOD_OPTIONS: Array<{ key: DashboardPeriod; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: '7d', label: '近 7 天' },
+  { key: '30d', label: '近 30 天' },
+  { key: '90d', label: '近 90 天' },
+];
+
 export function DashboardPage({
   onNavigate,
   onOpenMatchDemand,
   onOpenMatchCandidate,
+  onOpenCandidate,
+  onOpenDemand,
   onAlertsChanged,
-  toast,
+  initialOpenNewTask,
+  onConsumedQuickAction,
 }: {
   onNavigate: (page: PageKey) => void;
   onOpenMatchDemand: (demandId: number) => void;
   onOpenMatchCandidate?: (candidateId: number) => void;
+  onOpenCandidate?: (candidateId: number) => void;
+  onOpenDemand?: (demandId: number) => void;
   onAlertsChanged?: () => void;
-  toast: (type: 'success' | 'error' | 'info', msg: string) => void;
+  initialOpenNewTask?: boolean;
+  onConsumedQuickAction?: () => void;
 }) {
+  const { toast } = useToast();
   const [data, setData] = useState<DashboardData | null>(null);
+  const [period, setPeriod] = useState<DashboardPeriod>('all');
+  const [periodLoading, setPeriodLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
+  const [creatingTask, setCreatingTask] = useState(false);
 
   // Call List Tasks state
   const [tasks, setTasks] = useState<FollowUpTask[]>([]);
@@ -97,10 +117,11 @@ export function DashboardPage({
   // Unread pre-match alerts
   const [alerts, setAlerts] = useState<MatchAlert[]>([]);
 
-  const load = async () => {
+  const load = async (targetPeriod: DashboardPeriod = period, isPeriodSwitch = false) => {
+    if (isPeriodSwitch) setPeriodLoading(true);
     try {
       const [dashRes, tasksRes, alertsRes] = await Promise.all([
-        api.getDashboard(),
+        api.getDashboard(targetPeriod),
         api.getTasks({ status: 'active' }),
         api.getMatchAlerts(true),
       ]);
@@ -112,12 +133,34 @@ export function DashboardPage({
       toast('error', e.message);
     } finally {
       setLoading(false);
+      setPeriodLoading(false);
     }
   };
 
   useEffect(() => {
-    void load();
+    void load('all', false);
   }, []);
+
+  useEffect(() => {
+    if (initialOpenNewTask) {
+      void openNewTaskModal();
+      onConsumedQuickAction?.();
+    }
+  }, [initialOpenNewTask]);
+
+  const handlePeriodChange = async (nextPeriod: DashboardPeriod) => {
+    if (nextPeriod === period) return;
+    setPeriod(nextPeriod);
+    setPeriodLoading(true);
+    try {
+      const dashRes = await api.getDashboard(nextPeriod);
+      setData(dashRes);
+    } catch (e: any) {
+      toast('error', e.message);
+    } finally {
+      setPeriodLoading(false);
+    }
+  };
 
   const openNewTaskModal = async () => {
     setNewTask({
@@ -143,7 +186,8 @@ export function DashboardPage({
 
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTask.title.trim()) return;
+    if (!newTask.title.trim() || creatingTask) return;
+    setCreatingTask(true);
     try {
       await api.createTask({
         title: newTask.title.trim(),
@@ -159,6 +203,8 @@ export function DashboardPage({
       await load();
     } catch (err: any) {
       toast('error', err.message);
+    } finally {
+      setCreatingTask(false);
     }
   };
 
@@ -240,20 +286,36 @@ export function DashboardPage({
   const handleDelta = async (channel: 'boss' | 'liepin' | 'linkedin' | 'maimai' | 'wechat', delta: number) => {
     setBusyChannel(channel);
     try {
+      const prevTotal = data?.today.total || 0;
       const updated = await api.updateCheckin({ channel, delta });
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              today: updated,
-              funnel: {
-                ...prev.funnel,
-                outreach_total: Math.max(0, prev.funnel.outreach_total + delta),
-              },
-            }
-          : prev
-      );
-      if (delta > 0 && updated.total >= updated.target_count && (data?.today.total || 0) < updated.target_count) {
+      const actualDelta = updated.total - prevTotal;
+      setData((prev) => {
+        if (!prev) return prev;
+        const entry = {
+          checkin_date: updated.checkin_date,
+          boss_count: updated.boss_count,
+          liepin_count: updated.liepin_count,
+          linkedin_count: updated.linkedin_count,
+          maimai_count: updated.maimai_count || 0,
+          wechat_count: updated.wechat_count || 0,
+          target_count: updated.target_count,
+          total: updated.total,
+        };
+        const exists = prev.checkinHistory.some((h) => h.checkin_date === updated.checkin_date);
+        const nextHistory = exists
+          ? prev.checkinHistory.map((h) => (h.checkin_date === updated.checkin_date ? entry : h))
+          : [...prev.checkinHistory.slice(-13), entry];
+        return {
+          ...prev,
+          today: updated,
+          checkinHistory: nextHistory,
+          funnel: {
+            ...prev.funnel,
+            outreach_total: Math.max(0, prev.funnel.outreach_total + actualDelta),
+          },
+        };
+      });
+      if (delta > 0 && updated.total >= updated.target_count && prevTotal < updated.target_count) {
         toast('success', `今日 ${updated.target_count} 条触达目标已达成！`);
       }
     } catch (e: any) {
@@ -265,11 +327,39 @@ export function DashboardPage({
 
   if (loading || !data) {
     return (
-      <div className="p-8 space-y-6 animate-pulse">
-        <div className="h-8 w-52 bg-slate-200 rounded-lg" />
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          <div className="h-52 bg-white rounded-2xl border border-slate-200/80" />
-          <div className="h-52 lg:col-span-2 bg-white rounded-2xl border border-slate-200/80" />
+      <div className="p-6 lg:p-8 max-w-[1440px] mx-auto space-y-6">
+        <div className="flex items-center justify-between">
+          <div className="space-y-2">
+            <SkeletonBlock className="h-7 w-44" />
+            <SkeletonBlock className="h-3.5 w-80" />
+          </div>
+          <div className="flex gap-2">
+            <SkeletonBlock className="h-9 w-24" />
+            <SkeletonBlock className="h-9 w-28" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+          {Array.from({ length: 7 }).map((_, i) => (
+            <div key={i} className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
+              <SkeletonBlock className="h-3.5 w-16" />
+              <SkeletonBlock className="h-7 w-12" />
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 h-80 bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+            <SkeletonBlock className="h-5 w-40" />
+            <SkeletonBlock className="h-3 w-full" />
+            <SkeletonBlock className="h-10 w-full" />
+            <SkeletonBlock className="h-10 w-full" />
+            <SkeletonBlock className="h-10 w-full" />
+          </div>
+          <div className="lg:col-span-7 h-80 bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+            <SkeletonBlock className="h-5 w-52" />
+            <SkeletonBlock className="h-16 w-full" />
+            <SkeletonBlock className="h-16 w-full" />
+            <SkeletonBlock className="h-16 w-full" />
+          </div>
         </div>
       </div>
     );
@@ -312,13 +402,20 @@ export function DashboardPage({
             {today.checkin_date} · Call List 每日动作流 · 高匹配预判预警 · 缺口岗位与 5 渠道寻访闭环
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={openNewTaskModal}
             className="px-3.5 py-2 text-xs font-medium rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />
             新建待办
+          </button>
+          <button
+            onClick={() => onNavigate('pipeline')}
+            className="px-3.5 py-2 text-xs font-medium rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors flex items-center gap-1.5"
+          >
+            <Kanban className="w-3.5 h-3.5 text-blue-600" />
+            推进看板
           </button>
           <button
             onClick={() => onNavigate('candidates')}
@@ -636,25 +733,54 @@ export function DashboardPage({
         )}
       </div>
 
-      {/* Funnel metrics row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-        {funnelCards.map((item) => {
-          const Icon = item.icon;
-          return (
-            <div
-              key={item.label}
-              className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col justify-between hover:border-slate-300 transition-colors"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-slate-500">{item.label}</span>
-                <span className={`w-7 h-7 rounded-lg flex items-center justify-center ${item.color}`}>
-                  <Icon className="w-3.5 h-3.5" />
-                </span>
+      {/* Funnel metrics section with period switcher */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-semibold text-slate-700 uppercase tracking-wider">业务转化漏斗</h2>
+            {periodLoading && <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin" />}
+          </div>
+          <div className="inline-flex p-0.5 rounded-xl bg-slate-200/75 text-[11px] font-medium">
+            {PERIOD_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => void handlePeriodChange(opt.key)}
+                className={`px-3 py-1 rounded-lg transition-all ${
+                  period === opt.key
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div
+          className={`grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 transition-opacity ${
+            periodLoading ? 'opacity-65' : 'opacity-100'
+          }`}
+        >
+          {funnelCards.map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.label}
+                className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col justify-between hover:border-slate-300 transition-colors"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-500">{item.label}</span>
+                  <span className={`w-7 h-7 rounded-lg flex items-center justify-center ${item.color}`}>
+                    <Icon className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+                <div className="text-2xl font-semibold text-slate-900 tabular-nums mt-3">{item.value}</div>
               </div>
-              <div className="text-2xl font-semibold text-slate-900 tabular-nums mt-3">{item.value}</div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
 
       {/* Main 2-column grid */}
@@ -840,10 +966,14 @@ export function DashboardPage({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-slate-900">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDemand?.(d.id)}
+                          className="text-xs font-semibold text-slate-900 hover:text-blue-600 transition-colors text-left"
+                        >
                           {d.group_name ? `${d.group_name} · ` : ''}
                           {d.company_name}
-                        </span>
+                        </button>
                         <PriorityBadge priority={d.priority} />
                         {d.category === 'special' && (
                           <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">
@@ -915,7 +1045,13 @@ export function DashboardPage({
                     {act.channel}
                   </span>
                   <div className="min-w-0">
-                    <span className="font-semibold text-slate-800 mr-2">{act.candidate_name}</span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCandidate?.(act.candidate_id)}
+                      className="font-semibold text-slate-800 hover:text-blue-600 mr-2 transition-colors"
+                    >
+                      {act.candidate_name}
+                    </button>
                     <span className="text-slate-600">{act.content}</span>
                   </div>
                 </div>
@@ -1035,8 +1171,10 @@ export function DashboardPage({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-slate-900 text-white font-medium hover:bg-slate-800"
+              disabled={creatingTask}
+              className="px-4 py-2 rounded-xl bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5"
             >
+              {creatingTask && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               创建待办
             </button>
           </div>

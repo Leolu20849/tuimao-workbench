@@ -22,18 +22,51 @@ import {
   FileText,
   Upload,
   Terminal,
+  BarChart3,
+  Activity,
+  Eraser,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type {
   AsrStatus,
   BackupStatus,
   ExtensionTokenInfo,
+  HealthStatus,
+  LlmUsageResponse,
   ModelProvider,
   RebuildSearchIndexResult,
   ReportPlaceholderDoc,
   ReportTemplate,
 } from '../types';
-import { Modal } from '../components/ui';
+import { Modal, SkeletonBlock, useToast } from '../components/ui';
+
+const LLM_SCENE_LABELS: Record<string, string> = {
+  resume_parse: '简历多模态解析',
+  demand_parse: '客户需求 AI 提炼',
+  demand_attachment: '需求附件提炼',
+  match_candidate: '人找岗（一鱼多吃）',
+  match_demand: '岗找人（库内捞人）',
+  outreach: '破冰话术生成',
+  report: '推荐报告生成',
+  wechat_update: '微信跟进解析',
+  interview_summary: '电话访谈 6 维纪要',
+  nl_search: '自然语言搜人',
+  provider_test: '模型连通性测试',
+  general: '通用推理调用',
+};
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toLocaleString('zh-CN');
+}
+
+function formatUptime(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${sec % 60}s`;
+}
 
 const VENDOR_MODEL_HINTS: Record<string, string[]> = {
   minimax: ['MiniMax-M4', 'MiniMax-M2.5', 'MiniMax-M2.5-highspeed', 'MiniMax-Text-01'],
@@ -50,12 +83,15 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function SettingsPage({
-  toast,
-}: {
-  toast: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+export function SettingsPage() {
+  const { toast, confirm } = useToast();
   const [providers, setProviders] = useState<ModelProvider[]>([]);
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [usageDays, setUsageDays] = useState<7 | 30 | 90>(30);
+  const [llmUsage, setLlmUsage] = useState<LlmUsageResponse | null>(null);
+  const [loadingUsage, setLoadingUsage] = useState(false);
+  const [savingApp, setSavingApp] = useState(false);
+  const [savingProviderId, setSavingProviderId] = useState<string | null>(null);
   const [appSettings, setAppSettings] = useState({
     daily_outreach_target: 50,
     reminder_enabled: true,
@@ -122,13 +158,27 @@ export function SettingsPage({
   });
   const [newTimeInput, setNewTimeInput] = useState('');
 
+  const loadUsage = async (days: 7 | 30 | 90 = usageDays) => {
+    setLoadingUsage(true);
+    try {
+      const res = await api.getLlmUsage(days);
+      setLlmUsage(res);
+    } catch {
+      // non-fatal
+    } finally {
+      setLoadingUsage(false);
+    }
+  };
+
   const load = async () => {
     try {
-      const [res, tokenRes, asrRes, tplRes] = await Promise.all([
+      const [res, tokenRes, asrRes, tplRes, healthRes, usageRes] = await Promise.all([
         api.getSettings(),
         api.getExtensionToken(),
         api.getAsrStatus(),
         api.getReportTemplates(),
+        api.getHealth().catch(() => null),
+        api.getLlmUsage(usageDays).catch(() => null),
       ]);
       setProviders(res.providers);
       setAppSettings(res.app);
@@ -137,6 +187,8 @@ export function SettingsPage({
       setAsrStatus(asrRes);
       setReportTemplates(tplRes.templates || []);
       setReportPlaceholders(tplRes.placeholders || []);
+      if (healthRes) setHealth(healthRes);
+      if (usageRes) setLlmUsage(usageRes);
       const nextDrafts: Record<string, { api_key: string; base_url: string; model_name: string }> = {};
       for (const p of res.providers) {
         nextDrafts[p.id] = { api_key: '', base_url: p.base_url, model_name: p.model_name };
@@ -153,17 +205,54 @@ export function SettingsPage({
     void load();
   }, []);
 
-  const handleSaveProvider = async (p: ModelProvider, extra?: Partial<ModelProvider>) => {
+  const handleSaveProvider = async (
+    p: ModelProvider,
+    extra?: Partial<ModelProvider> & { clear_api_key?: boolean }
+  ) => {
     const d = drafts[p.id];
+    setSavingProviderId(p.id);
     try {
       await api.updateProvider(p.id, {
         base_url: d?.base_url ?? p.base_url,
         model_name: d?.model_name ?? p.model_name,
-        api_key: d?.api_key || undefined,
+        api_key: extra?.clear_api_key ? undefined : d?.api_key.trim() || undefined,
         enabled: extra?.enabled !== undefined ? extra.enabled : d?.api_key ? 1 : p.enabled,
         ...extra,
       });
-      toast('success', `已保存「${p.name}」配置`);
+      toast('success', extra?.clear_api_key ? `已清除「${p.name}」的 API Key` : `已保存「${p.name}」配置`);
+      await load();
+    } catch (e: any) {
+      toast('error', e.message);
+    } finally {
+      setSavingProviderId(null);
+    }
+  };
+
+  const handleClearProviderKey = async (p: ModelProvider) => {
+    const ok = await confirm({
+      title: `清除「${p.name}」已配置的 API Key？`,
+      description: '清除后该模型厂商将恢复为未配置状态，需重新填写密钥后方可继续调用。',
+      confirmLabel: '确认清除密钥',
+      danger: true,
+    });
+    if (!ok) return;
+    await handleSaveProvider(p, { clear_api_key: true });
+  };
+
+  const handleClearAppSecret = async (target: 'embedding' | 'asr') => {
+    const label = target === 'embedding' ? 'Embedding 向量接口' : '云端 ASR 语音转写';
+    const ok = await confirm({
+      title: `清除「${label}」已配置的 API Key？`,
+      description: '清除后该密钥将从本机 SQLite 彻底移除。',
+      confirmLabel: '确认清除',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.updateAppSettings(
+        target === 'embedding' ? { clear_embedding_api_key: true } : { clear_asr_api_key: true }
+      );
+      toast('info', `已清除${label} API Key`);
       await load();
     } catch (e: any) {
       toast('error', e.message);
@@ -212,6 +301,7 @@ export function SettingsPage({
   };
 
   const handleSaveAppSettings = async () => {
+    setSavingApp(true);
     try {
       const res = await api.updateAppSettings({
         daily_outreach_target: appSettings.daily_outreach_target,
@@ -239,6 +329,8 @@ export function SettingsPage({
       await load();
     } catch (e: any) {
       toast('error', e.message);
+    } finally {
+      setSavingApp(false);
     }
   };
 
@@ -282,7 +374,13 @@ export function SettingsPage({
   };
 
   const handleDeleteTemplate = async (tpl: ReportTemplate) => {
-    if (!window.confirm(`确定删除自定义模板「${tpl.name}」吗？`)) return;
+    const ok = await confirm({
+      title: `删除自定义模板「${tpl.name}」？`,
+      description: '删除后该 .docx 模板文件将从本机移除，已导出的报告不受影响。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteReportTemplate(tpl.id);
       toast('info', `已删除模板「${tpl.name}」`);
@@ -345,7 +443,13 @@ export function SettingsPage({
   };
 
   const handleRegenerateToken = async () => {
-    if (!window.confirm('重新生成后，旧的 Chrome 插件配对 Token 将立即失效，确定重新生成吗？')) return;
+    const ok = await confirm({
+      title: '重新生成 Chrome 伴侣插件配对 Token？',
+      description: '重新生成后，旧的配对 Token 将立即失效，需要在浏览器伴侣插件设置页更新新 Token。',
+      confirmLabel: '重新生成',
+      danger: true,
+    });
+    if (!ok) return;
     setRegeneratingToken(true);
     try {
       const next = await api.regenerateExtensionToken();
@@ -386,7 +490,31 @@ export function SettingsPage({
     }
   };
 
-  if (loading) return <div className="p-8 text-xs text-slate-400">加载配置中...</div>;
+  if (loading) {
+    return (
+      <div className="p-6 lg:p-8 max-w-[1200px] mx-auto space-y-6">
+        <div className="flex items-center justify-between">
+          <div className="space-y-2">
+            <SkeletonBlock className="h-7 w-56" />
+            <SkeletonBlock className="h-3.5 w-96" />
+          </div>
+          <SkeletonBlock className="h-9 w-36" />
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+              <SkeletonBlock className="h-5 w-40" />
+              <SkeletonBlock className="h-9 w-full" />
+              <div className="grid grid-cols-2 gap-2.5">
+                <SkeletonBlock className="h-8 w-full" />
+                <SkeletonBlock className="h-8 w-full" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-6 lg:p-8 max-w-[1200px] mx-auto space-y-6">
@@ -394,16 +522,31 @@ export function SettingsPage({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">模型厂商与系统配置</h1>
           <p className="text-xs text-slate-500 mt-1">
-            支持多厂商并行配置与分场景路由（文本推理 / 多模态看图），API Key 仅保存在本机 SQLite 数据库中
+            支持多厂商并行配置与分场景路由（文本推理 / 多模态看图），API Key 脱敏存储于本机 SQLite
           </p>
         </div>
-        <button
-          onClick={() => setAddModalOpen(true)}
-          className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors flex items-center gap-1.5"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          添加自定义厂商 / 中转
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {health && (
+            <div className="px-3 py-1.5 rounded-xl bg-white border border-slate-200/80 text-[11px] text-slate-600 flex items-center gap-2 tabular-nums">
+              <span className={`w-2 h-2 rounded-full ${health.ok ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+              <Activity className="w-3.5 h-3.5 text-slate-400" />
+              <span>v{health.version}</span>
+              <span className="text-slate-300">·</span>
+              <span>DB {health.dbOk ? '正常' : '异常'}</span>
+              <span className="text-slate-300">·</span>
+              <span>FTS5 {health.fts5Ok ? '就绪' : '降级'}</span>
+              <span className="text-slate-300">·</span>
+              <span>运行 {formatUptime(health.uptimeSec)}</span>
+            </div>
+          )}
+          <button
+            onClick={() => setAddModalOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors flex items-center gap-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            添加自定义厂商 / 中转
+          </button>
+        </div>
       </div>
 
       {/* Model Providers Grid */}
@@ -433,8 +576,8 @@ export function SettingsPage({
                       </span>
                     )}
                     {p.has_api_key ? (
-                      <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        已填 Key
+                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        已配置
                       </span>
                     ) : (
                       <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-500">
@@ -472,9 +615,24 @@ export function SettingsPage({
 
               <div className="mt-4 space-y-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    API Key {p.has_api_key && <span className="text-slate-400">（当前：{p.api_key_masked}，留空保持不变）</span>}
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[11px] font-medium text-slate-500">
+                      API Key{' '}
+                      {p.has_api_key && (
+                        <span className="text-slate-400 font-mono">（{p.api_key_masked} · 留空保持原密钥）</span>
+                      )}
+                    </label>
+                    {p.has_api_key && (
+                      <button
+                        type="button"
+                        disabled={savingProviderId === p.id}
+                        onClick={() => handleClearProviderKey(p)}
+                        className="text-[10px] font-medium text-rose-600 hover:text-rose-700 hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <Eraser className="w-3 h-3" /> 清除密钥
+                      </button>
+                    )}
+                  </div>
                   <div className="relative">
                     <input
                       type={showKey[p.id] ? 'text' : 'password'}
@@ -482,7 +640,11 @@ export function SettingsPage({
                       onChange={(e) =>
                         setDrafts((prev) => ({ ...prev, [p.id]: { ...d, api_key: e.target.value } }))
                       }
-                      placeholder={p.has_api_key ? '输入新 Key 以覆盖，或留空' : '粘贴你的 API Key...'}
+                      placeholder={
+                        p.has_api_key
+                          ? `${p.api_key_masked || '已配置'}（留空不覆盖，输入新 Key 即替换）`
+                          : '粘贴你的 API Key...'
+                      }
                       className="w-full px-3 py-2 pr-9 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500 bg-slate-50/50 focus:bg-white font-mono"
                     />
                     <button
@@ -603,6 +765,173 @@ export function SettingsPage({
             </div>
           );
         })}
+      </div>
+
+      {/* LLM Calls & Token Usage Analytics Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+              <BarChart3 className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">LLM 调用与 Token 用量统计</h2>
+              <p className="text-[11px] text-slate-500">
+                自动记录本地全部模型调用成功率、Token 消耗与响应耗时，按模型与业务场景精准洞察成本
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex p-0.5 rounded-xl bg-slate-100 text-[11px] font-medium">
+              {([7, 30, 90] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => {
+                    setUsageDays(d);
+                    void loadUsage(d);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg transition-all tabular-nums ${
+                    usageDays === d ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  近 {d} 天
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={loadingUsage}
+              onClick={() => void loadUsage(usageDays)}
+              className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              title="刷新统计"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingUsage ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* 4 Summary KPIs */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70">
+            <div className="text-[11px] text-slate-500">总调用次数</div>
+            <div className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+              {(llmUsage?.summary.totalCalls ?? 0).toLocaleString('zh-CN')}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5 tabular-nums">
+              成功 {llmUsage?.summary.successCalls ?? 0} · 失败 {llmUsage?.summary.errorCalls ?? 0}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70">
+            <div className="text-[11px] text-slate-500">调用成功率</div>
+            <div
+              className={`text-xl font-bold tabular-nums mt-1 ${
+                (llmUsage?.summary.successRate ?? 100) >= 95
+                  ? 'text-emerald-600'
+                  : (llmUsage?.summary.successRate ?? 100) >= 80
+                    ? 'text-amber-600'
+                    : 'text-rose-600'
+              }`}
+            >
+              {(llmUsage?.summary.successRate ?? 100).toFixed(1)}%
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">含指数退避自动重试保护</div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70">
+            <div className="text-[11px] text-slate-500">累计 Token 消耗</div>
+            <div className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+              {formatCompactTokens(llmUsage?.summary.totalTokens ?? 0)}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5 tabular-nums">
+              输入 {formatCompactTokens(llmUsage?.summary.totalPromptTokens ?? 0)} / 输出{' '}
+              {formatCompactTokens(llmUsage?.summary.totalCompletionTokens ?? 0)}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70">
+            <div className="text-[11px] text-slate-500">平均响应耗时</div>
+            <div className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+              {((llmUsage?.summary.avgDurationMs ?? 0) / 1000).toFixed(2)}s
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5 tabular-nums">
+              {(llmUsage?.summary.avgDurationMs ?? 0).toLocaleString('zh-CN')} ms / 次
+            </div>
+          </div>
+        </div>
+
+        {/* Distribution Bar Charts: By Model & By Scene */}
+        {!llmUsage || llmUsage.summary.totalCalls === 0 ? (
+          <div className="py-7 text-center rounded-xl bg-slate-50/70 border border-dashed border-slate-200 text-xs text-slate-400">
+            近 {usageDays} 天暂无大模型调用记录；配置上方任意模型 Key 并执行简历解析、匹配或连通测试后将自动统计
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* By Model */}
+            <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/70 space-y-3">
+              <div className="text-xs font-semibold text-slate-800">按模型分布（Token / 调用次数）</div>
+              <div className="space-y-2.5">
+                {(() => {
+                  const maxVal = Math.max(
+                    1,
+                    ...llmUsage.byModel.map((m) => Math.max(m.total_tokens, m.calls))
+                  );
+                  return llmUsage.byModel.slice(0, 6).map((m, idx) => {
+                    const metric = m.total_tokens > 0 ? m.total_tokens : m.calls;
+                    const pct = Math.max(6, Math.round((metric / maxVal) * 100));
+                    return (
+                      <div key={`${m.provider_name}-${m.model}-${idx}`} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-medium text-slate-700 truncate">
+                            {m.provider_name || '未知厂商'} · <code className="text-slate-500">{m.model}</code>
+                          </span>
+                          <span className="text-slate-500 tabular-nums shrink-0">
+                            {m.calls}次 · {formatCompactTokens(m.total_tokens)} tok · {m.avg_duration_ms}ms
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-200/80 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-blue-600 transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+
+            {/* By Scene */}
+            <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/70 space-y-3">
+              <div className="text-xs font-semibold text-slate-800">按业务场景分布</div>
+              <div className="space-y-2.5">
+                {(() => {
+                  const maxCalls = Math.max(1, ...llmUsage.byScene.map((s) => s.calls));
+                  return llmUsage.byScene.slice(0, 6).map((s) => {
+                    const pct = Math.max(6, Math.round((s.calls / maxCalls) * 100));
+                    return (
+                      <div key={s.scene} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-medium text-slate-700 truncate">
+                            {LLM_SCENE_LABELS[s.scene] || s.scene || '其他场景'}
+                          </span>
+                          <span className="text-slate-500 tabular-nums shrink-0">
+                            {s.calls}次 · {formatCompactTokens(s.total_tokens)} tok · {s.avg_duration_ms}ms
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-200/80 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-indigo-500 transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Daily Reminder & macOS Notification Settings */}
@@ -748,10 +1077,11 @@ export function SettingsPage({
 
         <div className="mt-4 pt-4 border-t border-slate-100 flex justify-end">
           <button
+            disabled={savingApp}
             onClick={handleSaveAppSettings}
-            className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors"
+            className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
           >
-            保存系统设置
+            {savingApp ? '保存中...' : '保存系统设置'}
           </button>
         </div>
       </div>
@@ -862,20 +1192,37 @@ export function SettingsPage({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              API Key{' '}
-              {appSettings.has_embedding_api_key ? (
-                <span className="text-slate-400">（当前：{appSettings.embedding_api_key_masked}）</span>
-              ) : (
-                <span className="text-slate-400">（本地 Ollama 可留空）</span>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
+                API Key
+                {appSettings.has_embedding_api_key ? (
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    已配置
+                  </span>
+                ) : (
+                  <span className="text-slate-400 font-normal">（本地 Ollama 可留空）</span>
+                )}
+              </label>
+              {appSettings.has_embedding_api_key && (
+                <button
+                  type="button"
+                  onClick={() => handleClearAppSecret('embedding')}
+                  className="text-[10px] font-medium text-rose-600 hover:underline inline-flex items-center gap-0.5"
+                >
+                  <Eraser className="w-3 h-3" /> 清除密钥
+                </button>
               )}
-            </label>
+            </div>
             <div className="relative">
               <input
                 type={showEmbeddingKey ? 'text' : 'password'}
                 value={embeddingApiKeyInput}
                 onChange={(e) => setEmbeddingApiKeyInput(e.target.value)}
-                placeholder={appSettings.has_embedding_api_key ? '输入新 Key 覆盖或留空' : 'sk-...（本地 Ollama 可不填）'}
+                placeholder={
+                  appSettings.has_embedding_api_key
+                    ? `${appSettings.embedding_api_key_masked}（留空保持不变）`
+                    : 'sk-...（本地 Ollama 可不填）'
+                }
                 className="w-full px-3 py-2 pr-9 text-xs rounded-xl border border-slate-200 font-mono"
               />
               <button
@@ -1247,18 +1594,35 @@ export function SettingsPage({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700 mb-1.5">
-              云端 ASR API Key{' '}
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="font-medium text-slate-700 flex items-center gap-1.5">
+                云端 ASR API Key
+                {appSettings.has_asr_api_key && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    已配置
+                  </span>
+                )}
+              </label>
               {appSettings.has_asr_api_key && (
-                <span className="text-slate-400">（当前：{appSettings.asr_api_key_masked}）</span>
+                <button
+                  type="button"
+                  onClick={() => handleClearAppSecret('asr')}
+                  className="text-[10px] font-medium text-rose-600 hover:underline inline-flex items-center gap-0.5"
+                >
+                  <Eraser className="w-3 h-3" /> 清除密钥
+                </button>
               )}
-            </label>
+            </div>
             <div className="relative">
               <input
                 type={showAsrKey ? 'text' : 'password'}
                 value={asrApiKeyInput}
                 onChange={(e) => setAsrApiKeyInput(e.target.value)}
-                placeholder={appSettings.has_asr_api_key ? '输入新 Key 覆盖或留空' : 'sk-...'}
+                placeholder={
+                  appSettings.has_asr_api_key
+                    ? `${appSettings.asr_api_key_masked}（留空保持不变）`
+                    : 'sk-...'
+                }
                 className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 font-mono"
               />
               <button

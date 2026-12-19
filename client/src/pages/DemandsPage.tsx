@@ -18,10 +18,34 @@ import {
   Save,
   RotateCcw,
   Archive,
+  X,
+  FileSpreadsheet,
+  CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { DEGREES, PRIORITIES, REC_STAGES, type Demand } from '../types';
-import { Modal, PriorityBadge, SlideOver } from '../components/ui';
+import { DEGREES, PRIORITIES, REC_STAGES, type Demand, type DemandImportPreview } from '../types';
+import {
+  CardListSkeleton,
+  EmptyState,
+  Modal,
+  PriorityBadge,
+  SlideOver,
+  useToast,
+} from '../components/ui';
+
+const DEMAND_FIELD_LABELS: Record<string, string> = {
+  start_time: '启动时间',
+  group_name: '所属集团',
+  priority: '优先级',
+  requirements: '硬性要求',
+  location: '地点',
+  contact_person: '对接人',
+  notes: '备注',
+  talent_cc: 'CC',
+  talent_bsh: 'BSH',
+  talent_phd: '应届博士',
+};
 
 function getCurrentYearMonth(): string {
   const now = new Date();
@@ -30,16 +54,24 @@ function getCurrentYearMonth(): string {
 
 export function DemandsPage({
   onOpenMatchDemand,
-  toast,
+  initialDemandId,
+  initialOpenImport,
+  onConsumedQuickAction,
+  onSelectDemandId,
 }: {
   onOpenMatchDemand: (demandId: number) => void;
-  toast: (type: 'success' | 'error' | 'info', msg: string) => void;
+  initialDemandId?: number | null;
+  initialOpenImport?: boolean;
+  onConsumedQuickAction?: () => void;
+  onSelectDemandId?: (id: number | null) => void;
 }) {
+  const { toast, confirm } = useToast();
   const [demands, setDemands] = useState<Demand[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'all' | 'non_special' | 'special' | 'gap'>('all');
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
 
   // Modals & SlideOver
   const [selectedDemand, setSelectedDemand] = useState<Demand | null>(null);
@@ -47,8 +79,17 @@ export function DemandsPage({
   const [editForm, setEditForm] = useState<Partial<Demand>>({});
   const [savingEdit, setSavingEdit] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [creatingDemand, setCreatingDemand] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+
+  // Two-step Excel Import Modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [importPreview, setImportPreview] = useState<DemandImportPreview | null>(null);
+  const [importMode, setImportMode] = useState<'skip' | 'upsert'>('upsert');
   const [importingExcel, setImportingExcel] = useState(false);
+
   const [uploadingAtt, setUploadingAtt] = useState(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
   const attInputRef = useRef<HTMLInputElement>(null);
@@ -90,13 +131,24 @@ export function DemandsPage({
   });
   const [form, setForm] = useState<Partial<Demand>>(makeEmptyForm);
 
+  // 300ms debounce search (immediate refresh when cleared)
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
   const load = async () => {
     setLoading(true);
     try {
       const list = await api.getDemands({
         category: tab === 'non_special' || tab === 'special' ? tab : 'all',
         priority: priorityFilter,
-        q: query,
+        q: debouncedQuery,
         only_gap: tab === 'gap',
       });
       setDemands(list);
@@ -109,16 +161,39 @@ export function DemandsPage({
 
   useEffect(() => {
     void load();
-  }, [tab, priorityFilter]);
+  }, [tab, priorityFilter, debouncedQuery]);
 
-  const openDetail = async (id: number) => {
+  // Deep link: auto-open demand drawer when initialDemandId changes
+  useEffect(() => {
+    if (initialDemandId && selectedDemand?.id !== initialDemandId) {
+      void openDetail(initialDemandId, false);
+    }
+  }, [initialDemandId]);
+
+  useEffect(() => {
+    if (initialOpenImport) {
+      setImportFile(null);
+      setImportPreview(null);
+      setImportModalOpen(true);
+      onConsumedQuickAction?.();
+    }
+  }, [initialOpenImport]);
+
+  const openDetail = async (id: number, syncHash = true) => {
     try {
       const detail = await api.getDemandDetail(id);
       setSelectedDemand(detail);
       setIsEditing(false);
+      if (syncHash) onSelectDemandId?.(id);
     } catch (e: any) {
       toast('error', e.message);
     }
+  };
+
+  const closeDetail = () => {
+    setSelectedDemand(null);
+    setIsEditing(false);
+    onSelectDemandId?.(null);
   };
 
   const openTrash = async () => {
@@ -184,19 +259,45 @@ export function DemandsPage({
     }
   };
 
-  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleSelectExcelForPreview = async (file: File | null) => {
     if (!file) return;
+    setImportFile(file);
+    setImportPreview(null);
+    setPreviewLoading(true);
+    try {
+      const preview = await api.previewDemandsImport(file);
+      setImportPreview(preview);
+      setImportMode(preview.toUpdate.length > 0 ? 'upsert' : 'skip');
+    } catch (err: any) {
+      toast('error', err.message || 'Excel 预览解析失败');
+      setImportFile(null);
+    } finally {
+      setPreviewLoading(false);
+      if (excelInputRef.current) excelInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!importFile || importingExcel) return;
     setImportingExcel(true);
     try {
-      const res = await api.importDemandsExcel(file);
-      toast('success', `台账导入完成：解析 ${res.totalParsed} 条，新增 ${res.inserted} 条，跳过重复 ${res.skipped} 条`);
+      const res = await api.importDemandsExcel(importFile, importMode);
+      const parts = [
+        `解析 ${res.totalParsed} 条`,
+        `新增 ${res.inserted} 条`,
+        res.updated > 0 ? `增量更新 ${res.updated} 条` : '',
+        res.skipped > 0 ? `跳过重复 ${res.skipped} 条` : '',
+        res.unchanged > 0 ? `无变更 ${res.unchanged} 条` : '',
+      ].filter(Boolean);
+      toast('success', `台账导入完成：${parts.join('，')}`);
+      setImportModalOpen(false);
+      setImportFile(null);
+      setImportPreview(null);
       await load();
     } catch (err: any) {
-      toast('error', err.message);
+      toast('error', err.message || 'Excel 导入失败');
     } finally {
       setImportingExcel(false);
-      if (excelInputRef.current) excelInputRef.current.value = '';
     }
   };
 
@@ -243,6 +344,8 @@ export function DemandsPage({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingDemand) return;
+    setCreatingDemand(true);
     try {
       await api.createDemand(form);
       setCreateModalOpen(false);
@@ -251,6 +354,8 @@ export function DemandsPage({
       await load();
     } catch (err: any) {
       toast('error', err.message);
+    } finally {
+      setCreatingDemand(false);
     }
   };
 
@@ -298,13 +403,6 @@ export function DemandsPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={excelInputRef}
-            type="file"
-            accept=".xlsx,.xls,.csv"
-            onChange={handleExcelUpload}
-            className="hidden"
-          />
           <button
             onClick={openTrash}
             className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 flex items-center gap-1.5 transition-colors"
@@ -313,11 +411,14 @@ export function DemandsPage({
             回收站
           </button>
           <button
-            disabled={importingExcel}
-            onClick={() => excelInputRef.current?.click()}
+            onClick={() => {
+              setImportFile(null);
+              setImportPreview(null);
+              setImportModalOpen(true);
+            }}
             className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 transition-colors"
           >
-            {importingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
             导入 Excel 台账
           </button>
           <button
@@ -377,36 +478,52 @@ export function DemandsPage({
             ))}
           </select>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void load();
-            }}
-            className="relative min-w-[220px]"
-          >
+          <div className="relative min-w-[240px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜集团、公司、技术方向、对接人..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
+              placeholder="实时搜集团、公司、技术方向、对接人..."
+              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
             />
-          </form>
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="清空搜索"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Demands List */}
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-xs text-slate-400">正在加载台账数据...</div>
+          <CardListSkeleton rows={5} />
         ) : demands.length === 0 ? (
-          <div className="p-14 text-center">
-            <FileText className="w-9 h-9 text-slate-300 mx-auto mb-2.5" />
-            <p className="text-sm font-medium text-slate-700">当前筛选条件下暂无需求</p>
-            <p className="text-xs text-slate-400 mt-1">
-              点击右上角「导入 Excel 台账」可直接导入你的《非专项》《新专项》表格
-            </p>
-          </div>
+          <EmptyState
+            icon={<FileText className="w-5 h-5" />}
+            title="当前筛选条件下暂无需求"
+            description="点击「导入 Excel 台账」可直接导入《非专项》《新专项》表格并自动识别表头与硬门槛。"
+            action={
+              <button
+                type="button"
+                onClick={() => {
+                  setImportFile(null);
+                  setImportPreview(null);
+                  setImportModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 inline-flex items-center gap-1.5"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                导入 Excel 台账
+              </button>
+            }
+          />
         ) : (
           <div className="divide-y divide-slate-100">
             {demands.map((d) => (
@@ -739,21 +856,251 @@ export function DemandsPage({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+              disabled={creatingDemand}
+              className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5"
             >
+              {creatingDemand && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               保存入库
             </button>
           </div>
         </form>
       </Modal>
 
+      {/* Two-Step Excel Ledger Import Preview Modal */}
+      <Modal
+        open={importModalOpen}
+        onClose={() => !importingExcel && !previewLoading && setImportModalOpen(false)}
+        title="导入 Excel 客户需求台账（预览与增量确认）"
+        subtitle="支持动态表头识别与合并单元格展开，先预览新增/更新明细再确认落库"
+        maxWidth="max-w-3xl"
+      >
+        <div className="space-y-4 text-xs">
+          <input
+            ref={excelInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={(e) => void handleSelectExcelForPreview(e.target.files?.[0] || null)}
+            className="hidden"
+          />
+
+          {/* Step 1: File Picker / Dropzone */}
+          {!importPreview ? (
+            <div
+              onClick={() => !previewLoading && excelInputRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (!previewLoading) {
+                  void handleSelectExcelForPreview(e.dataTransfer.files?.[0] || null);
+                }
+              }}
+              className="border-2 border-dashed border-slate-300 hover:border-blue-400 bg-slate-50/70 hover:bg-blue-50/30 rounded-2xl p-10 text-center cursor-pointer transition-all"
+            >
+              {previewLoading ? (
+                <div className="flex flex-col items-center gap-2.5">
+                  <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+                  <p className="text-xs font-semibold text-slate-800">
+                    正在解析工作表结构并比对现有台账差异...
+                  </p>
+                  <p className="text-[11px] text-slate-400">{importFile?.name}</p>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-2">
+                  <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
+                  <p className="text-xs font-semibold text-slate-800">
+                    点击选择或拖拽 Excel 台账文件（.xlsx / .xls）
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    自动识别《非专项》《新专项》表头与 CC/BSH/应届博士复选框，导入前可完整核对差异
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Step 2: Preview Summary & Mode Confirmation */
+            <div className="space-y-4">
+              {/* File header & re-select */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-semibold text-slate-900 truncate">{importFile?.name}</span>
+                  <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                    共解析 {importPreview.totalParsed} 条
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={importingExcel}
+                  onClick={() => {
+                    setImportPreview(null);
+                    setImportFile(null);
+                  }}
+                  className="text-[11px] text-blue-600 hover:underline font-medium"
+                >
+                  重新选择文件
+                </button>
+              </div>
+
+              {/* Detected Sheets Meta */}
+              {importPreview.sheets.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-600">识别到的工作表与表头映射</div>
+                  <div className="flex flex-wrap gap-2">
+                    {importPreview.sheets.map((sh) => (
+                      <div
+                        key={sh.sheetName}
+                        className="px-3 py-1.5 rounded-xl bg-white border border-slate-200/90 text-[11px] flex items-center gap-2"
+                      >
+                        <span className="font-semibold text-slate-800">{sh.sheetName}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-medium">
+                          {sh.category === 'special' ? '新专项' : '非专项'}
+                        </span>
+                        <span className="text-slate-400 tabular-nums">
+                          {sh.parsedCount} 行 · {Object.keys(sh.mappedColumns || {}).length} 列匹配
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Diff Summary Cards */}
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                  <div className="text-[11px] text-emerald-700 font-medium">将新增需求</div>
+                  <div className="text-2xl font-bold text-emerald-800 tabular-nums mt-1">
+                    {importPreview.toCreate.length}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200/80">
+                  <div className="text-[11px] text-blue-700 font-medium">存在字段变更（可更新）</div>
+                  <div className="text-2xl font-bold text-blue-800 tabular-nums mt-1">
+                    {importPreview.toUpdate.length}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] text-slate-500 font-medium">与库内完全一致（无变更）</div>
+                  <div className="text-2xl font-bold text-slate-700 tabular-nums mt-1">
+                    {importPreview.unchanged.length}
+                  </div>
+                </div>
+              </div>
+
+              {/* Warnings */}
+              {importPreview.warnings.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900 space-y-1 max-h-28 overflow-y-auto">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    解析提示（{importPreview.warnings.length}）
+                  </div>
+                  {importPreview.warnings.map((w, idx) => (
+                    <div key={idx} className="text-amber-800">
+                      • {w}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Preview Changes Table */}
+              {(importPreview.toCreate.length > 0 || importPreview.toUpdate.length > 0) && (
+                <div className="rounded-xl border border-slate-200/80 overflow-hidden max-h-56 overflow-y-auto divide-y divide-slate-100">
+                  {importPreview.toCreate.slice(0, 12).map((row, idx) => (
+                    <div key={`create-${idx}`} className="px-3.5 py-2 flex items-center justify-between gap-3 bg-white">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">
+                          {row.group_name ? `${row.group_name} · ` : ''}
+                          {row.company_name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">{row.directions || '—'}</div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold shrink-0">
+                        新增
+                      </span>
+                    </div>
+                  ))}
+                  {importPreview.toUpdate.slice(0, 12).map((u) => (
+                    <div key={`upd-${u.existingId}`} className="px-3.5 py-2 flex items-center justify-between gap-3 bg-blue-50/25">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">{u.company_name}</div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          变更字段：{u.changedFields.map((f) => DEMAND_FIELD_LABELS[f] || f).join('、')}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold shrink-0">
+                        {importMode === 'upsert' ? '增量更新' : '将跳过'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Import Mode Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setImportMode('upsert')}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    importMode === 'upsert'
+                      ? 'bg-blue-50/70 border-blue-400 ring-1 ring-blue-200'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-900">增量更新（Upsert · 推荐）</span>
+                    {importMode === 'upsert' && <CheckCircle2 className="w-4 h-4 text-blue-600" />}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    新增 {importPreview.toCreate.length} 条，并同步更新 {importPreview.toUpdate.length} 条已有需求的最新优先级、要求与对接人
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportMode('skip')}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    importMode === 'skip'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">跳过重复（仅新增）</span>
+                    {importMode === 'skip' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+                  </div>
+                  <p className={`text-[11px] mt-1 ${importMode === 'skip' ? 'text-slate-300' : 'text-slate-500'}`}>
+                    仅导入 {importPreview.toCreate.length} 条全新需求，已存在记录全部保持库内现状不变
+                  </p>
+                </button>
+              </div>
+
+              {/* Confirm Actions */}
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={importingExcel}
+                  onClick={() => setImportModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-medium hover:bg-slate-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={importingExcel || importPreview.totalParsed === 0}
+                  onClick={handleConfirmExcelImport}
+                  className="px-4 py-2 rounded-xl bg-blue-600 text-white font-medium hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  {importingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                  {importingExcel ? '正在事务落库...' : '确认提交导入'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
       {/* Demand Detail SlideOver */}
       <SlideOver
         open={Boolean(selectedDemand)}
-        onClose={() => {
-          setSelectedDemand(null);
-          setIsEditing(false);
-        }}
+        onClose={closeDetail}
         title={
           selectedDemand
             ? `${selectedDemand.group_name ? selectedDemand.group_name + ' · ' : ''}${selectedDemand.company_name}`
@@ -788,9 +1135,15 @@ export function DemandsPage({
                   </button>
                   <button
                     onClick={async () => {
-                      if (!confirm(`确定将「${selectedDemand.company_name}」移入回收站吗？（可在回收站随时恢复）`)) return;
+                      const ok = await confirm({
+                        title: `将「${selectedDemand.company_name}」移入回收站？`,
+                        description: '移入回收站后该需求将暂不参与匹配，可在右上角「回收站」随时恢复。',
+                        confirmLabel: '移入回收站',
+                        danger: true,
+                      });
+                      if (!ok) return;
                       await api.deleteDemand(selectedDemand.id);
-                      setSelectedDemand(null);
+                      closeDetail();
                       toast('info', '需求已移入回收站');
                       await load();
                     }}
@@ -1418,7 +1771,13 @@ export function DemandsPage({
                   </button>
                   <button
                     onClick={async () => {
-                      if (!confirm(`确定彻底清除「${d.company_name}」及其所有附件？此操作不可恢复！`)) return;
+                      const ok = await confirm({
+                        title: `彻底清除「${d.company_name}」？`,
+                        description: '将同时永久删除其全部附件文件与关联记录，此操作不可恢复。',
+                        confirmLabel: '确认彻底清除',
+                        danger: true,
+                      });
+                      if (!ok) return;
                       await api.permanentDeleteDemand(d.id);
                       toast('info', '已彻底清理该需求');
                       setTrashList((prev) => prev.filter((x) => x.id !== d.id));
