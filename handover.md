@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 15:40
+> 最后更新：2026-12-19 16:25
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -20,11 +20,15 @@
   - `start.command`：Mac 双击启动器（自动启动并打开浏览器 `http://127.0.0.1:3888`）
   - `data/workbench.db`：本地 SQLite 数据库（已加入 `.gitignore`，100% 本地存储）
   - `data/uploads/`：原始简历、客户 JD 附件与微信截图存档
-  - `server/src/db/database.ts`：Schema 初始化、向后兼容列迁移（`min_overseas_years` / `birth_year` / `education_history` / `deleted_at`）、历史院校标签刷新与默认模型预设
-  - `server/src/app.ts`：Express 应用工厂与本地白名单 CORS / `Origin` / `Referer` / `Sec-Fetch-Site` 跨站安全护栏
+  - `server/src/db/database.ts`：Schema 初始化、向后兼容列迁移（`min_overseas_years` / `birth_year` / `education_history` / `deleted_at` / `maimai_count` / `wechat_count`）、FTS5 虚拟表（`candidates_fts` / `demands_fts` 中文 2-gram 预处理同步）、`embeddings` / `match_alerts` / `follow_up_tasks` 建表、历史院校标签刷新与 `extension_token` 自动初始化
+  - `server/src/app.ts`：Express 应用工厂、本地白名单 CORS 跨站护栏与 `/api/extension/*` 受控 `chrome-extension://*` 放行策略
+  - `server/src/services/search.ts`：SQLite FTS5 中文 2-gram 全文检索 + OpenAI/Ollama 兼容 Embedding 向量余弦相似度混合检索引擎、自然语言搜人解析（LLM + 本地正则降级）与一键索引重建
+  - `server/src/services/taskEngine.ts`：猎头每日动作规则引擎（已推荐超期自动催反馈 `client_nudge`、重点需求停滞告警 `stale_demand`、高优到期任务 macOS 通知联动）
+  - `server/src/routes/tasks.ts`：`follow_up_tasks` 完整 REST API（含完成自动写跟进记录、一键延后与分桶查询）
+  - `server/src/routes/extension.ts`：Chrome 伴侣插件后端契约（`X-Workbench-Token` 鉴权、`/ping`、`/radar` 毫秒级查重/防撞单/Top 3 岗位雷达、`/capture` 三模式采集与自动打卡 `+1`、`/outreach` 保密脱敏破冰话术）
   - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
   - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
-  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试与 API 集成测试套件（`npm test`）
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0 API 集成测试与 Phase 2A 全链路测试套件（`npm test`）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
   - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
@@ -58,7 +62,11 @@
   - **P0-3 院校打标与硬门槛**：`universities.ts` 按分隔符逐段独立判定国内 C9/985/211 与 `海外高校`，英文短缩写改为词边界正则防误伤 `Smith`/`Summit`/`南通大学`，补充国内简称；`evaluateHardRules` 拆开院校 `if/else if` 短路链并新增 `overseas_years` 与 `location` 校验；消除 `parser.ts` 年份硬编码，新增 `birth_year` 与 `education_history`。
   - **P0-4 编辑闭环与报告留档**：需求和候选人详情抽屉均补全编辑/保存/取消闭环，候选人抽屉补齐联系方式（一键复制）、城市、技能、专项类型、本硕博教育经历、出生年份与顾问备注；推荐报告支持在线编辑并持久化写入 `recommendations.report_content`。
   - **P0-5 安全与数据一致性**：收紧 CORS 白名单并为 `/api` 和 `/uploads` 增加跨站拦截；修复 `PUT /api/demands/:id` 切换优先级覆写人工硬规则；删除附件立即重算 `doc_summary`；微信 `imageDataUrl` 落盘至 `data/uploads/screenshots/` 并在时间轴支持缩略图与大图预览；需求与候选人支持软删除与回收站恢复；新增每日 SQLite `VACUUM INTO` 自动热备份与设置页一键快照。
+- **Phase 2A 核心能力落地（分支 `Leolu20849/phase2a-core`）**：
+  - **混合检索引擎 & 自然语言搜人 & 后台预匹配**：新增 `candidates_fts` / `demands_fts`（中文 2-gram + 英文词项预处理，增删改/软删除/恢复自动同步）、`embeddings`（`Float32Array` BLOB 存储，支持本地 Ollama `bge-m3` / OpenAI 兼容接口，未配置或异常时优雅降级为 FTS5 本地混合打分）与 `match_alerts`；升级 `matcher.ts` 召回池融合 FTS5 + 向量相似度 + 硬门槛；新增 `POST /api/candidates/nl-search` 与 `CandidatesPage` AI 自然语言搜人栏（支持可微调解析条件标签）；候选人建档/重点需求创建异步写入 `>=80` 分 Top 3 预警并在侧边栏/作战台/匹配页展示未读红点。
+  - **猎头每日动作引擎（Call List）**：新增 `follow_up_tasks` 与 `/api/tasks` REST API，作战台新增「今日待办动作流（Call List）」卡片（已逾期/今日必做/即将到期、一键完成记跟进/延后/忽略/新建）；服务端自动扫描「已推荐超 3 天催反馈」与「重点关注需求超 `stale_demand_days` 天停滞告警」（`source_key` 防重复），高优到期任务联动 macOS 系统通知并加固 `osascript` AppleScript 字符串转义；微信 AI 解析新增 `suggested_task` 与确认框一键勾选创建待办；打卡渠道扩展支持脉脉与微信/转介绍。
+  - **Chrome 伴侣插件后端契约**：`app_settings` 首次启动自动生成 32 字节 hex `extension_token`，设置页新增「Chrome 伴侣插件配对」卡片（遮罩展示/一键复制/重新生成）；`app.ts` 仅对 `/api/extension/*` 放行 `chrome-extension://*` CORS 预检与请求，仍严格 403 拒绝恶意外部网页 Origin 与插件越权访问其他 `/api/*`；实现 `/api/extension/ping`、`/radar`（绿/黄/红灯 + 180 天撞单 + `<100ms` 零 LLM Top 3 岗位匹配）、`/capture`（`structured`/`text`/`screenshot` + P0 查重合并 + 自动打卡 `+1` + 可选话术生成）、`/outreach`（自动保密脱敏）。
 
 ## 5. 下一步待办 / 可选扩展
-- 主人审阅 `Leolu20849/p0-fixes` 分支改动后决定合并与发布。
-- 后续按审查报告 P1 推进：全局 Pipeline 推荐看板、实时防抖与多维高级筛选、扫描 PDF 转图 / `.doc` 解析及 Word `.docx` 定制模板导出。
+- 将 `Leolu20849/phase2a-core` 与并行开发的 `Leolu20849/phase2b-extension`（Chrome MV3 伴侣插件）联调测试并合并发布。
+- 后续按审查报告推进：全局 Pipeline 推荐看板、扫描 PDF 转图 / `.doc` 解析及 Word `.docx` 定制模板导出。
