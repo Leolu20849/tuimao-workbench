@@ -2,22 +2,31 @@ import type {
   AsrStatus,
   BackupStatus,
   Candidate,
+  CandidateFilterParams,
   ConflictItem,
   DashboardData,
+  DashboardPeriod,
   DedupCheckResult,
   Demand,
+  DemandImportPreview,
+  DemandImportResult,
   ExtensionTokenInfo,
   FollowUpTask,
+  HealthStatus,
   InterviewSummary6D,
+  LlmUsageResponse,
   MatchAlert,
   MatchResultItem,
   ModelProvider,
   NLHardFilters,
   NLSearchResponse,
   PendingDuplicateResume,
+  PipelineResponse,
   RebuildSearchIndexResult,
   ReportPlaceholderDoc,
   ReportTemplate,
+  ResumeParseSseDone,
+  ResumeParseSseProgress,
   SuggestedFollowUpTask,
 } from '../types';
 
@@ -44,9 +53,37 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function buildCandidateQueryParams(params?: CandidateFilterParams): string {
+  const sp = new URLSearchParams();
+  if (!params) return '';
+  if (params.status && params.status !== 'all') sp.set('status', params.status);
+  if (params.degree && params.degree !== 'all') sp.set('degree', params.degree);
+  if (params.minDegree && params.minDegree !== 'all') sp.set('minDegree', params.minDegree);
+  if (params.universityTag && params.universityTag !== 'all') sp.set('universityTag', params.universityTag);
+  else if (params.school_tag && params.school_tag !== 'all') sp.set('school_tag', params.school_tag);
+  if (params.search && params.search.trim()) sp.set('search', params.search.trim());
+  else if (params.q && params.q.trim()) sp.set('q', params.q.trim());
+  if (params.minAge !== undefined && params.minAge !== '') sp.set('minAge', String(params.minAge));
+  if (params.maxAge !== undefined && params.maxAge !== '') sp.set('maxAge', String(params.maxAge));
+  if (params.minWorkYears !== undefined && params.minWorkYears !== '') sp.set('minWorkYears', String(params.minWorkYears));
+  if (params.minOverseasYears !== undefined && params.minOverseasYears !== '') {
+    sp.set('minOverseasYears', String(params.minOverseasYears));
+  }
+  if (params.maxSalary !== undefined && params.maxSalary !== '') sp.set('maxSalary', String(params.maxSalary));
+  if (params.location && params.location.trim()) sp.set('location', params.location.trim());
+  if (params.talentType && params.talentType !== 'all') sp.set('talentType', params.talentType);
+  if (params.sortBy) sp.set('sortBy', params.sortBy);
+  if (params.sortOrder) sp.set('sortOrder', params.sortOrder);
+  return sp.toString();
+}
+
 export const api = {
+  // Health
+  getHealth: () => request<HealthStatus>('/api/health'),
+
   // Dashboard
-  getDashboard: () => request<DashboardData>('/api/dashboard'),
+  getDashboard: (period: DashboardPeriod = 'all') =>
+    request<DashboardData>(`/api/dashboard?period=${encodeURIComponent(period)}`),
   updateCheckin: (payload: {
     channel?: 'boss' | 'liepin' | 'linkedin' | 'maimai' | 'wechat';
     delta?: number;
@@ -91,10 +128,19 @@ export const api = {
   restoreDemand: (id: number) => request<{ ok: boolean; demand: Demand }>(`/api/demands/${id}/restore`, { method: 'POST' }),
   permanentDeleteDemand: (id: number) =>
     request<{ ok: boolean; permanent?: boolean }>(`/api/demands/${id}/permanent`, { method: 'DELETE' }),
-  importDemandsExcel: (file: File) => {
+  previewDemandsImport: (file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    return request<{ totalParsed: number; inserted: number; skipped: number }>('/api/demands/import-excel', {
+    return request<DemandImportPreview>('/api/demands/import/preview', {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  importDemandsExcel: (file: File, mode: 'skip' | 'upsert' = 'skip') => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('mode', mode);
+    return request<DemandImportResult>(`/api/demands/import?mode=${mode}`, {
       method: 'POST',
       body: fd,
     });
@@ -121,14 +167,46 @@ export const api = {
     request<{ ok: boolean; doc_summary?: string }>(`/api/demands/${demandId}/attachments/${attId}`, { method: 'DELETE' }),
 
   // Candidates
-  getCandidates: (params?: { status?: string; degree?: string; school_tag?: string; q?: string }) => {
-    const sp = new URLSearchParams();
-    if (params?.status) sp.set('status', params.status);
-    if (params?.degree) sp.set('degree', params.degree);
-    if (params?.school_tag) sp.set('school_tag', params.school_tag);
-    if (params?.q) sp.set('q', params.q);
-    const qs = sp.toString();
+  getCandidates: (params?: CandidateFilterParams) => {
+    const qs = buildCandidateQueryParams(params);
     return request<Candidate[]>(`/api/candidates${qs ? `?${qs}` : ''}`);
+  },
+  batchUpdateCandidateStatus: (payload: { ids: number[]; status: string; note?: string }) =>
+    request<{ ok: boolean; status: string; updatedCount: number; skippedCount: number; ids: number[] }>(
+      '/api/candidates/batch-status',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  exportCandidatesExcel: async (params?: CandidateFilterParams): Promise<{ fileName: string }> => {
+    const qs = buildCandidateQueryParams(params);
+    const res = await fetch(`/api/candidates/export${qs ? `?${qs}` : ''}`, {
+      headers: { 'X-Workbench-Client': 'local-ui' },
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new ApiError(errData.error || `导出 Excel 失败 (${res.status})`, res.status, errData);
+    }
+    const blob = await res.blob();
+    let fileName = `腿毛工作台-人才台账-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const cd = res.headers.get('Content-Disposition') || '';
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    if (m?.[1]) {
+      try {
+        fileName = decodeURIComponent(m[1]);
+      } catch {}
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return { fileName };
   },
   getCandidatesTrash: () => request<Candidate[]>('/api/candidates/trash'),
   getCandidateDetail: (id: number) => request<Candidate>(`/api/candidates/${id}`),
@@ -186,6 +264,92 @@ export const api = {
     request<{ ok: boolean; candidate: Candidate }>(`/api/candidates/${id}/restore`, { method: 'POST' }),
   permanentDeleteCandidate: (id: number) =>
     request<{ ok: boolean; permanent?: boolean }>(`/api/candidates/${id}/permanent`, { method: 'DELETE' }),
+  parseResumesStream: async (
+    payload: {
+      files?: File[];
+      text?: string;
+      onDuplicate?: 'warn' | 'merge' | 'skip' | 'create';
+    },
+    onProgress?: (ev: ResumeParseSseProgress) => void
+  ): Promise<ResumeParseSseDone> => {
+    let body: BodyInit;
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+      'X-Workbench-Client': 'local-ui',
+    };
+    if (payload.files && payload.files.length > 0) {
+      const fd = new FormData();
+      payload.files.forEach((f) => fd.append('files', f));
+      if (payload.onDuplicate) fd.append('onDuplicate', payload.onDuplicate);
+      body = fd;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify({ text: payload.text, onDuplicate: payload.onDuplicate || 'warn' });
+    }
+
+    const res = await fetch('/api/candidates/parse-resume?stream=1', {
+      method: 'POST',
+      headers,
+      body,
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new ApiError(errData.error || `简历解析失败 (${res.status})`, res.status, errData);
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('text/event-stream') || !res.body) {
+      const data = await res.json();
+      return { type: 'done', ocrFallbackFiles: [], ...data };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let donePayload: ResumeParseSseDone | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() || '';
+      for (const block of blocks) {
+        const lines = block.split('\n');
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue;
+          try {
+            const parsed = JSON.parse(jsonStr);
+            if (parsed.type === 'done') {
+              donePayload = parsed as ResumeParseSseDone;
+            } else if (parsed.type === 'error' && parsed.error) {
+              throw new ApiError(parsed.error, 500, parsed);
+            } else {
+              onProgress?.(parsed as ResumeParseSseProgress);
+            }
+          } catch (err) {
+            if (err instanceof ApiError) throw err;
+          }
+        }
+      }
+    }
+
+    if (!donePayload) {
+      return {
+        type: 'done',
+        created: [],
+        merged: [],
+        skipped: [],
+        duplicates: [],
+        errors: [],
+        usedAI: false,
+        ocrFallbackFiles: [],
+      };
+    }
+    return donePayload;
+  },
   parseResumes: (payload: {
     files?: File[];
     text?: string;
@@ -400,9 +564,54 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  // Pipeline Kanban & Recommendation CRUD
+  getPipeline: (params?: {
+    stage?: string;
+    priority?: string;
+    search?: string;
+    demandId?: number;
+    candidateId?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.stage && params.stage !== 'all') sp.set('stage', params.stage);
+    if (params?.priority && params.priority !== 'all') sp.set('priority', params.priority);
+    if (params?.search && params.search.trim()) sp.set('search', params.search.trim());
+    if (params?.demandId) sp.set('demandId', String(params.demandId));
+    if (params?.candidateId) sp.set('candidateId', String(params.candidateId));
+    const qs = sp.toString();
+    return request<PipelineResponse>(`/api/matching/pipeline${qs ? `?${qs}` : ''}`);
+  },
+  updateRecommendation: (
+    recId: number,
+    payload: {
+      stage?: string;
+      notes?: string;
+      risk_notes?: string;
+      report_content?: string;
+      interview_at?: string;
+      client_feedback?: string;
+      reject_reason?: string;
+      log_note?: string;
+    }
+  ) =>
+    request<any>(`/api/matching/recommendations/${recId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteRecommendation: (recId: number) =>
+    request<{
+      ok: boolean;
+      id: number;
+      candidate_id: number;
+      demand_id: number;
+      candidate_status: string | null;
+    }>(`/api/matching/recommendations/${recId}`, {
+      method: 'DELETE',
+    }),
   updateRecommendationStage: (recId: number, stage: string) =>
     request<any>(`/api/matching/recommendations/${recId}`, {
-      method: 'PATCH',
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stage }),
     }),
@@ -569,7 +778,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  updateProvider: (id: string, payload: Partial<ModelProvider>) =>
+  updateProvider: (id: string, payload: Partial<ModelProvider> & { clear_api_key?: boolean }) =>
     request<{ ok: boolean }>(`/api/settings/providers/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -596,12 +805,14 @@ export const api = {
     backup_keep_days?: number;
     embedding_base_url?: string;
     embedding_api_key?: string | null;
+    clear_embedding_api_key?: boolean;
     embedding_model?: string;
     asr_provider?: string;
     asr_local_bin?: string;
     asr_local_model?: string;
     asr_base_url?: string;
     asr_api_key?: string | null;
+    clear_asr_api_key?: boolean;
     asr_model?: string;
   }) =>
     request<{ ok: boolean; backup?: BackupStatus; asr?: AsrStatus }>('/api/settings/app', {
@@ -609,6 +820,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  getLlmUsage: (days = 30) =>
+    request<LlmUsageResponse>(`/api/settings/llm-usage?days=${encodeURIComponent(String(days))}`),
   testEmbedding: (overrides?: {
     embedding_base_url?: string;
     embedding_api_key?: string;

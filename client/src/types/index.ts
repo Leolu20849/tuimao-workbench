@@ -289,7 +289,10 @@ export interface BackupStatus {
   backups: BackupFileInfo[];
 }
 
+export type DashboardPeriod = 'all' | '7d' | '30d' | '90d';
+
 export interface DashboardData {
+  period?: DashboardPeriod;
   today: {
     checkin_date: string;
     boss_count: number;
@@ -435,7 +438,188 @@ export interface RebuildSearchIndexResult {
   durationMs: number;
 }
 
-export type PageKey = 'dashboard' | 'demands' | 'candidates' | 'matching' | 'settings';
+export interface HealthStatus {
+  ok: boolean;
+  status: string;
+  time: string;
+  uptimeSec: number;
+  dbOk: boolean;
+  fts5Ok: boolean;
+  version: string;
+  nodeVersion: string;
+}
+
+export interface LlmUsageSummary {
+  totalCalls: number;
+  successCalls: number;
+  errorCalls: number;
+  successRate: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalTokens: number;
+  avgDurationMs: number;
+}
+
+export interface LlmUsageByModel {
+  provider_name: string;
+  model: string;
+  calls: number;
+  success_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  avg_duration_ms: number;
+}
+
+export interface LlmUsageByScene {
+  scene: string;
+  calls: number;
+  success_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  avg_duration_ms: number;
+}
+
+export interface LlmUsageDaily {
+  date: string;
+  calls: number;
+  success_calls: number;
+  total_tokens: number;
+}
+
+export interface LlmUsageResponse {
+  days: number;
+  summary: LlmUsageSummary;
+  byModel: LlmUsageByModel[];
+  byScene: LlmUsageByScene[];
+  daily: LlmUsageDaily[];
+}
+
+export interface PipelineItem {
+  id: number;
+  candidate_id: number;
+  demand_id: number;
+  stage: string;
+  match_score: number | null;
+  match_reason: string;
+  risk_notes: string;
+  report_content: string;
+  has_report: boolean;
+  notes: string;
+  interview_at: string;
+  client_feedback: string;
+  reject_reason: string;
+  stage_changed_at: string | null;
+  days_in_stage: number;
+  created_at: string;
+  updated_at: string;
+  candidate_name: string;
+  candidate_university: string;
+  candidate_degree: string;
+  candidate_school_tags: string[];
+  candidate_company: string;
+  candidate_title: string;
+  candidate_status: string;
+  demand_group_name: string;
+  demand_company_name: string;
+  demand_directions: string;
+  demand_priority: string;
+  demand_location: string;
+  demand_is_confidential: boolean;
+  demand_confidential_note: string;
+  demand_no_ai_comment: boolean;
+}
+
+export interface PipelineResponse {
+  items: PipelineItem[];
+  total: number;
+  stageCounts: Record<string, number>;
+}
+
+export interface CandidateFilterParams {
+  status?: string;
+  degree?: string;
+  minDegree?: string;
+  school_tag?: string;
+  universityTag?: string;
+  q?: string;
+  search?: string;
+  minAge?: number | string;
+  maxAge?: number | string;
+  minWorkYears?: number | string;
+  minOverseasYears?: number | string;
+  maxSalary?: number | string;
+  location?: string;
+  talentType?: string;
+  sortBy?: string;
+  sortOrder?: 'asc' | 'desc';
+}
+
+export interface ResumeParseSseProgress {
+  index: number;
+  total: number;
+  filename: string;
+  status: 'parsed' | 'duplicate' | 'error';
+  ocrFallback?: boolean;
+  action?: 'created' | 'merged' | 'skipped';
+  candidate?: Candidate;
+  dedup?: PendingDuplicateResume | { reason?: string; matches?: DuplicateMatch[] };
+  error?: string;
+}
+
+export interface ResumeParseSseDone {
+  type: 'done';
+  created: Candidate[];
+  merged: Candidate[];
+  skipped: Array<{ file: string; reason: string }>;
+  duplicates: PendingDuplicateResume[];
+  errors: Array<{ file: string; error: string }>;
+  usedAI: boolean;
+  ocrFallbackFiles: string[];
+}
+
+export interface ExcelSheetParseMeta {
+  sheetName: string;
+  mode: 'dynamic' | 'fixed_fallback';
+  category: 'non_special' | 'special';
+  headerRowIndex: number | null;
+  mappedColumns: Record<string, number>;
+  parsedCount: number;
+}
+
+export interface DemandImportPreview {
+  totalParsed: number;
+  toCreate: Array<Partial<Demand>>;
+  toUpdate: Array<{
+    existingId: number;
+    company_name: string;
+    directions: string;
+    changedFields: string[];
+    existing: Record<string, any>;
+    incoming: Partial<Demand>;
+  }>;
+  unchanged: Array<{
+    existingId: number;
+    company_name: string;
+    directions: string;
+  }>;
+  warnings: string[];
+  sheets: ExcelSheetParseMeta[];
+}
+
+export interface DemandImportResult {
+  totalParsed: number;
+  inserted: number;
+  updated: number;
+  skipped: number;
+  unchanged: number;
+  mode: 'skip' | 'upsert';
+  warnings: string[];
+  sheets: ExcelSheetParseMeta[];
+}
+
+export type PageKey = 'dashboard' | 'pipeline' | 'demands' | 'candidates' | 'matching' | 'settings';
 
 export const CANDIDATE_STATUSES = [
   '新入库',

@@ -1,9 +1,24 @@
 {
-  "name": "腿毛工作台",
+  "name": "腿毛工作台 · 猎头智能寻访中枢",
   "short_name": "腿毛工作台",
   "description": "央国企高层次人才猎头本地化 AI 工作台",
-  "start_url": "/",
+  "start_url": "/#/dashboard",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#F8F9FB",
-  "theme_color": "#0F172A"
+  "background_color": "#F7F8FA",
+  "theme_color": "#0F172A",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }
