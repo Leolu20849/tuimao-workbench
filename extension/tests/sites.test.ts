@@ -26,6 +26,19 @@ test('detectSiteFromUrl identifies recruiting platforms and channels accurately'
   const linkedin = detectSiteFromUrl('https://www.linkedin.com/in/jane-doe-phd/');
   assert.equal(linkedin.siteId, 'linkedin');
   assert.equal(linkedin.channel, 'linkedin');
+
+  const localMock = detectSiteFromUrl('http://127.0.0.1:3888/mock-linkedin.html?profile=new');
+  assert.equal(localMock.siteId, 'linkedin');
+  assert.equal(localMock.channel, 'linkedin');
+  assert.equal(localMock.label, '领英 LinkedIn');
+
+  const localDatasetMock = detectSiteFromUrl('http://localhost:3888/custom-demo.html', 'linkedin');
+  assert.equal(localDatasetMock.siteId, 'linkedin');
+  assert.equal(localDatasetMock.channel, 'linkedin');
+
+  // External origins must NOT be allowed to spoof mockSite
+  const externalSpoof = detectSiteFromUrl('https://evil.example.com/mock-linkedin.html', 'linkedin');
+  assert.equal(externalSpoof.siteId, 'generic');
 });
 
 test('detectSiteFromUrl identifies academic / scholar pages and maps to channel other', () => {

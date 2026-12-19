@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 16:36
+> 最后更新：2026-12-19 19:10
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -39,7 +39,8 @@
   - `server/src/services/matcher.ts`：双层人岗匹配引擎 + 破冰话术 + 推荐报告生成器
   - `server/src/services/notifier.ts`：macOS `osascript` 原生系统定时提醒服务
   - `client/src/pages/`：5 大核心页面（`DashboardPage`、`DemandsPage`、`CandidatesPage`、`MatchingPage`、`SettingsPage`）
-  - `extension/`：Chrome MV3 伴侣雷达插件（React 19 + TypeScript + Vite 6 + Tailwind v4，支持 BOSS直聘 / 猎聘 / 脉脉 / LinkedIn / Google Scholar 及通用网页采集、实时红黄绿撞单雷达与一键入库/打卡，`extension/dist` 为可直接加载产物，含 16 项 `node:test` 测试）
+  - `client/public/mock-linkedin.html`：零外链高仿真 LinkedIn 静态人才信息测试页（部署后直接通过 `http://127.0.0.1:3888/mock-linkedin.html` 访问，内置 `?profile=new|existing|exec` 3 套测试场景一键切换，开箱验收 Chrome 伴侣插件全链路能力）
+  - `extension/`：Chrome MV3 伴侣雷达插件（React 19 + TypeScript + Vite 6 + Tailwind v4，支持 BOSS直聘 / 猎聘 / 脉脉 / LinkedIn / Google Scholar / 本地 `mock-linkedin.html` 仿真测试页及通用网页采集、实时红黄绿撞单雷达与一键入库/打卡，`extension/dist` 为可直接加载产物，含 17 项 `node:test` 测试）
 
 ## 3. 运行与使用方式
 1. **一键启动（推荐）**：在 Finder 中双击 `start.command`，或在终端执行：
@@ -81,6 +82,10 @@
   - 已将 `Leolu20849/phase2c-docx-whisper`（含 2A + 2C）与 `Leolu20849/phase2b-extension` 零冲突合并至本地 `main`（未推送远程）；
   - 完成 `server` / `client` / `extension` 三端依赖安装与生产构建，全量测试 `22 + 16 = 38` 项全绿；
   - 已重启本地生产服务 `http://127.0.0.1:3888` 并通过 HTTP 联调（首页、Dashboard、Extension Token 配对与 `/ping`、3 套内置 Word 模板、SQLite FTS5/迁移/热备份均正常）；本机 Mac Mini 当前已装 `ffmpeg`，尚未安装 `mlx_whisper` / `whisper-cpp` / `whisper`。
+- **高仿真 LinkedIn 本地测试页与伴侣插件联调优化（2026-12-19）**：
+  - 新增零外链自包含静态测试页 `client/public/mock-linkedin.html`（构建后通过 `http://127.0.0.1:3888/mock-linkedin.html` 访问），严格命中 `linkedin.ts` 全部 DOM 选择器，内置 3 个一键切换场景：`?profile=new`（沈明轩，Stanford PhD + 清华本科 + NVIDIA，🟢绿灯高分匹配央国企专项）、`?profile=existing`（林致远，对齐库内「林致远（示例）」，🟡黄灯查重/合并更新，建推荐后升级🔴红灯撞单预警）、`?profile=exec`（周承宇，浙大硕士 + 华为云研发总监，非专项社招高管对比与全文/截屏 AI 解析）；
+  - 安全扩展 `extension/src/shared/sites.ts`、`extractor.ts`、`App.tsx` 与 `manifest.json`，仅在 `127.0.0.1` / `localhost` 的 `mock-linkedin` 页面或 `data-mock-site="linkedin"` 时路由至 `linkedin` 适配器；优化 `linkedin.ts` 教育经历多院校拼接（如 `Stanford University / 清华大学`）；修复 `server/src/services/dedup.ts` `normalizeName` 忽略括号备注（如 `（示例）`）确保真名准确命中库内带标注档案；
+  - 已完成 `extension`（17 项）、`server`（22 项）共 39 项全量单测、三端构建、服务重启与 Chrome Headless DOM + 实时 `/api/extension/radar` 三场景全绿验证（如已在 Chrome 加载插件，请前往 `chrome://extensions/` 点击刷新图标加载最新 `extension/dist`）。
 
 ## 5. 下一步待办 / 可选扩展
 - 在 Chrome `chrome://extensions` 加载 `/Users/a1-6/Projects/腿毛工作台/extension/dist` 并从设置页复制配对 Token 完成日常试用验收。

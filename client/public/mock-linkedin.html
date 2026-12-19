@@ -1,0 +1,1437 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-mock-site="linkedin">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>沈明轩 (Mingxuan Shen) | LinkedIn</title>
+  <style>
+    :root {
+      --li-bg: #f4f2ee;
+      --li-card: #ffffff;
+      --li-border: rgba(0, 0, 0, 0.08);
+      --li-blue: #0a66c2;
+      --li-blue-hover: #004182;
+      --li-text: rgba(0, 0, 0, 0.9);
+      --li-muted: rgba(0, 0, 0, 0.6);
+      --li-subtle: rgba(0, 0, 0, 0.45);
+      --li-green: #057642;
+      --li-radius: 10px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans SC", Arial, sans-serif;
+      background: var(--li-bg);
+      color: var(--li-text);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Compact Local Mock Switcher Bar */
+    .mock-toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: #0f172a;
+      color: #f8fafc;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 8px 16px;
+    }
+
+    .mock-toolbar-inner {
+      max-width: 1128px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .mock-toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .mock-pill-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #93c5fd;
+      background: rgba(59, 130, 246, 0.16);
+      border: 1px solid rgba(147, 197, 253, 0.25);
+      padding: 3px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .mock-btn-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .mock-switch-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.06);
+      color: #e2e8f0;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+
+    .mock-switch-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+
+    .mock-switch-btn.active {
+      background: #0a66c2;
+      border-color: #38bdf8;
+      color: #ffffff;
+      font-weight: 600;
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .dot-green { background: #22c55e; }
+    .dot-amber { background: #f59e0b; }
+    .dot-purple { background: #a855f7; }
+
+    .mock-toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+
+    .mock-back-link {
+      color: #7dd3fc;
+      text-decoration: none;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(125, 211, 252, 0.28);
+      white-space: nowrap;
+    }
+
+    .mock-back-link:hover {
+      background: rgba(125, 211, 252, 0.12);
+    }
+
+    /* LinkedIn Top Navigation Bar */
+    .li-header {
+      background: var(--li-card);
+      border-bottom: 1px solid var(--li-border);
+      height: 52px;
+      display: flex;
+      align-items: center;
+      padding: 0 16px;
+    }
+
+    .li-header-inner {
+      max-width: 1128px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .li-brand-search {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      max-width: 380px;
+    }
+
+    .li-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 4px;
+      background: var(--li-blue);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 21px;
+      letter-spacing: -0.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    .li-search-box {
+      flex: 1;
+      height: 34px;
+      background: #edf3f8;
+      border-radius: 4px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--li-muted);
+      font-size: 13.5px;
+    }
+
+    .li-nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .li-nav-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      color: var(--li-muted);
+      font-size: 11px;
+      user-select: none;
+    }
+
+    .li-nav-item.active {
+      color: var(--li-text);
+      font-weight: 600;
+    }
+
+    .li-nav-icon {
+      width: 20px;
+      height: 20px;
+      fill: currentColor;
+    }
+
+    /* Main 2-Column LinkedIn Layout */
+    .li-layout {
+      max-width: 1128px;
+      margin: 20px auto 48px;
+      padding: 0 16px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: 24px;
+      align-items: start;
+    }
+
+    @media (max-width: 960px) {
+      .li-layout {
+        grid-template-columns: 1fr;
+      }
+      .li-nav {
+        display: none;
+      }
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    aside {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .artdeco-card {
+      background: var(--li-card);
+      border: 1px solid var(--li-border);
+      border-radius: var(--li-radius);
+      overflow: hidden;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.02);
+    }
+
+    /* Profile Top Card */
+    .profile-banner {
+      height: 196px;
+      position: relative;
+      background: linear-gradient(125deg, #0a2540 0%, #0a66c2 52%, #1d8cf8 100%);
+      overflow: hidden;
+    }
+
+    .profile-banner.banner-existing {
+      background: linear-gradient(125deg, #0f172a 0%, #1e40af 48%, #0284c7 100%);
+    }
+
+    .profile-banner.banner-exec {
+      background: linear-gradient(125deg, #1e1b4b 0%, #3730a3 50%, #0a66c2 100%);
+    }
+
+    .profile-banner::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        radial-gradient(circle at 82% 24%, rgba(255, 255, 255, 0.22) 0, rgba(255, 255, 255, 0) 42%),
+        radial-gradient(circle at 18% 85%, rgba(56, 189, 248, 0.25) 0, rgba(56, 189, 248, 0) 46%);
+    }
+
+    .banner-tagline {
+      position: absolute;
+      right: 24px;
+      bottom: 18px;
+      z-index: 2;
+      color: rgba(255, 255, 255, 0.88);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      background: rgba(15, 23, 42, 0.36);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      padding: 4px 12px;
+      border-radius: 999px;
+      backdrop-filter: blur(4px);
+    }
+
+    .profile-top-body {
+      padding: 0 24px 22px;
+      position: relative;
+    }
+
+    .avatar-wrap {
+      margin-top: -86px;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+    }
+
+    .avatar-circle {
+      width: 152px;
+      height: 152px;
+      border-radius: 50%;
+      border: 4px solid #ffffff;
+      background: #e8f1fa;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .open-ring {
+      box-shadow: 0 0 0 4px #ffffff, 0 0 0 8px #057642, 0 6px 18px rgba(5, 118, 66, 0.24);
+    }
+
+    .open-badge {
+      position: absolute;
+      bottom: 6px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #057642;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 2px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+      border: 1.5px solid #ffffff;
+    }
+
+    .profile-top-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 230px;
+      gap: 20px;
+      align-items: start;
+    }
+
+    @media (max-width: 720px) {
+      .profile-top-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .name-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    h1.text-heading-xlarge {
+      font-size: 24px;
+      font-weight: 700;
+      color: var(--li-text);
+      line-height: 1.25;
+    }
+
+    .verified-icon {
+      display: inline-flex;
+      align-items: center;
+      color: var(--li-muted);
+    }
+
+    .degree-conn {
+      font-size: 14px;
+      color: var(--li-muted);
+      font-weight: 400;
+    }
+
+    .text-body-medium {
+      font-size: 15.5px;
+      color: var(--li-text);
+      margin-top: 4px;
+      line-height: 1.45;
+    }
+
+    .break-words {
+      word-break: break-word;
+    }
+
+    .location-row {
+      margin-top: 8px;
+      font-size: 14px;
+      color: var(--li-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .text-body-small.inline.t-black--light {
+      color: var(--li-muted);
+      font-size: 14px;
+    }
+
+    .contact-trigger {
+      color: var(--li-blue);
+      font-weight: 600;
+      font-size: 14px;
+      text-decoration: none;
+    }
+
+    .connections-line {
+      margin-top: 6px;
+      font-size: 14px;
+      color: var(--li-blue);
+      font-weight: 600;
+    }
+
+    .profile-right-affil {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-top: 2px;
+    }
+
+    .affil-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--li-text);
+      line-height: 1.3;
+    }
+
+    .affil-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 6px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .action-buttons {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn-li-primary {
+      background: var(--li-blue);
+      color: #ffffff;
+      border: 1px solid var(--li-blue);
+      border-radius: 999px;
+      padding: 6px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: default;
+    }
+
+    .btn-li-outline {
+      background: #ffffff;
+      color: var(--li-blue);
+      border: 1.5px solid var(--li-blue);
+      border-radius: 999px;
+      padding: 5px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: default;
+    }
+
+    .btn-li-ghost {
+      background: #ffffff;
+      color: var(--li-muted);
+      border: 1px solid rgba(0, 0, 0, 0.35);
+      border-radius: 999px;
+      padding: 5px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: default;
+    }
+
+    /* Contact & Recruiter Summary Box */
+    .contact-summary-box {
+      margin-top: 16px;
+      background: #eef3f8;
+      border: 1px solid #d5e3f0;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 13.5px;
+      color: var(--li-text);
+    }
+
+    .contact-summary-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: #0f3d6e;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .contact-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 18px;
+      color: #1e293b;
+      font-size: 13px;
+    }
+
+    .contact-item strong {
+      color: #475569;
+      font-weight: 600;
+    }
+
+    /* Content Sections */
+    .section-card {
+      padding: 20px 24px;
+    }
+
+    .section-title {
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--li-text);
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .section-subtitle {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--li-muted);
+    }
+
+    .pv-shared-text-with-see-more p {
+      font-size: 14px;
+      color: var(--li-text);
+      white-space: pre-line;
+      line-height: 1.65;
+    }
+
+    /* Experience & Education Lists (flat li only, no nested li!) */
+    .pvs-list__outer-container > ul {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .pvs-list__outer-container > ul > li {
+      display: flex;
+      gap: 14px;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--li-border);
+    }
+
+    .pvs-list__outer-container > ul > li:first-child {
+      padding-top: 2px;
+    }
+
+    .pvs-list__outer-container > ul > li:last-child {
+      padding-bottom: 2px;
+      border-bottom: none;
+    }
+
+    .item-logo {
+      width: 48px;
+      height: 48px;
+      border-radius: 8px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 14px;
+      color: #ffffff;
+      letter-spacing: -0.02em;
+    }
+
+    .item-logo::before {
+      content: attr(data-logo);
+    }
+
+    .item-body {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .item-role {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--li-text);
+      line-height: 1.35;
+    }
+
+    .item-org {
+      font-size: 14px;
+      color: var(--li-text);
+      margin-top: 1px;
+    }
+
+    .item-meta {
+      font-size: 13px;
+      color: var(--li-muted);
+      margin-top: 2px;
+    }
+
+    .item-bullets {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .exp-bullet {
+      font-size: 13.5px;
+      color: rgba(0, 0, 0, 0.82);
+      padding-left: 14px;
+      position: relative;
+      line-height: 1.55;
+    }
+
+    .exp-bullet::before {
+      content: "•";
+      position: absolute;
+      left: 2px;
+      color: var(--li-blue);
+      font-weight: 700;
+    }
+
+    /* Skills */
+    .skills-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .skill-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e293b;
+    }
+
+    .skill-endorse {
+      font-size: 11px;
+      color: #0a66c2;
+      background: #e0f2fe;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-weight: 700;
+    }
+
+    /* Right Sidebar */
+    .side-card {
+      padding: 16px 18px;
+    }
+
+    .side-card-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--li-text);
+      margin-bottom: 8px;
+    }
+
+    .side-kv {
+      font-size: 12.5px;
+      color: var(--li-muted);
+      padding: 8px 0;
+      border-bottom: 1px solid var(--li-border);
+      word-break: break-all;
+    }
+
+    .side-kv:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .side-kv strong {
+      display: block;
+      color: var(--li-text);
+      font-size: 13px;
+      margin-bottom: 2px;
+    }
+
+    .scenario-hint-box {
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    .hint-new {
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+    }
+
+    .hint-existing {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+    }
+
+    .hint-exec {
+      background: #f5f3ff;
+      border: 1px solid #ddd6fe;
+      color: #5b21b6;
+    }
+
+    .checklist {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 10px;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      font-size: 12.5px;
+      color: #334155;
+    }
+
+    .check-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #e0f2fe;
+      color: #0369a1;
+      font-size: 10px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <!-- Compact Top Mock Switcher Bar (deliberately free of age/degree/university regex noise) -->
+  <div class="mock-toolbar" role="region" aria-label="测试档案切换条">
+    <div class="mock-toolbar-inner">
+      <div class="mock-toolbar-left">
+        <span class="mock-pill-tag">LinkedIn 仿真测试页</span>
+        <div class="mock-btn-group">
+          <button type="button" class="mock-switch-btn active" data-profile-btn="new">
+            <span class="dot dot-green"></span>
+            场景 A · 绿灯新面孔
+          </button>
+          <button type="button" class="mock-switch-btn" data-profile-btn="existing">
+            <span class="dot dot-amber"></span>
+            场景 B · 库内查重/防撞单
+          </button>
+          <button type="button" class="mock-switch-btn" data-profile-btn="exec">
+            <span class="dot dot-purple"></span>
+            场景 C · 社招高管对比
+          </button>
+        </div>
+      </div>
+      <div class="mock-toolbar-right">
+        <span id="toolbar-tip">打开右侧「腿毛雷达」侧边栏即可实时测试</span>
+        <a class="mock-back-link" href="http://127.0.0.1:3888/" target="_blank" rel="noopener">打开工作台</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Simulated LinkedIn Top Navigation -->
+  <header class="li-header">
+    <div class="li-header-inner">
+      <div class="li-brand-search">
+        <div class="li-logo" aria-label="LinkedIn">in</div>
+        <div class="li-search-box">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M21 21l-4.3-4.3"></path>
+          </svg>
+          <span>Search</span>
+        </div>
+      </div>
+      <nav class="li-nav" aria-label="LinkedIn 导航">
+        <div class="li-nav-item">
+          <svg class="li-nav-icon" viewBox="0 0 24 24"><path d="M23 9v2h-2v7a3 3 0 01-3 3h-4v-6h-4v6H6a3 3 0 01-3-3v-7H1V9l11-7 11 7z"/></svg>
+          <span>Home</span>
+        </div>
+        <div class="li-nav-item active">
+          <svg class="li-nav-icon" viewBox="0 0 24 24"><path d="M12 16v6H3v-6a3 3 0 013-3h3a3 3 0 013 3zm5.5-3A3.5 3.5 0 1014 9.5a3.5 3.5 0 003.5 3.5zm1 2h-2a2.5 2.5 0 00-2.5 2.5V22h7v-4.5a2.5 2.5 0 00-2.5-2.5zM7.5 2A4.5 4.5 0 1012 6.5 4.49 4.49 0 007.5 2z"/></svg>
+          <span>My Network</span>
+        </div>
+        <div class="li-nav-item">
+          <svg class="li-nav-icon" viewBox="0 0 24 24"><path d="M17 6V5a3 3 0 00-3-3h-4a3 3 0 00-3 3v1H2v4a3 3 0 003 3h14a3 3 0 003-3V6zm-8-1a1 1 0 011-1h4a1 1 0 011 1v1H9zm10 9H5a5 5 0 01-3-1v6a3 3 0 003 3h14a3 3 0 003-3v-6a5 5 0 01-3 1z"/></svg>
+          <span>Jobs</span>
+        </div>
+        <div class="li-nav-item">
+          <svg class="li-nav-icon" viewBox="0 0 24 24"><path d="M16 4H8a7 7 0 000 14h4v4l8.16-5.39A6.78 6.78 0 0023 11a7 7 0 00-7-7z"/></svg>
+          <span>Messaging</span>
+        </div>
+        <div class="li-nav-item">
+          <svg class="li-nav-icon" viewBox="0 0 24 24"><path d="M22 19h-8.28a2 2 0 11-3.44 0H2v-1a4.52 4.52 0 011.17-2.83l1-1.17h15.7l1 1.17A4.42 4.42 0 0122 18zM18.21 7.44A6.27 6.27 0 0012 2a6.27 6.27 0 00-6.21 5.44L5 13h14z"/></svg>
+          <span>Notifications</span>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main LinkedIn Profile Layout -->
+  <div class="li-layout">
+    <main>
+      <!-- Top Profile Hero Card -->
+      <section class="artdeco-card">
+        <div id="profile-banner" class="profile-banner">
+          <div id="banner-tagline" class="banner-tagline"></div>
+        </div>
+        <div class="profile-top-body">
+          <div class="avatar-wrap">
+            <div id="avatar-circle" class="avatar-circle open-ring"></div>
+          </div>
+
+          <div class="profile-top-grid">
+            <div class="pv-text-details__left-panel">
+              <div class="name-row">
+                <h1 id="candidate-name" class="text-heading-xlarge" data-anonymize="person-name"></h1>
+                <span class="verified-icon" title="Verified identity">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="#0a66c2">
+                    <path d="M12 2L3 6v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6l-9-4zm-1.2 14.4L6.6 12.2l1.4-1.4 2.8 2.8 5.2-5.2 1.4 1.4-6.6 6.6z"/>
+                  </svg>
+                </span>
+                <span class="degree-conn">· 2nd</span>
+              </div>
+
+              <div id="candidate-headline" class="text-body-medium break-words" data-anonymize="headline"></div>
+
+              <div class="location-row">
+                <span id="candidate-location" class="text-body-small inline t-black--light" data-anonymize="location"></span>
+                <span>·</span>
+                <a class="contact-trigger" href="#contact-summary">Contact info</a>
+              </div>
+
+              <div id="candidate-connections" class="connections-line"></div>
+
+              <div class="action-buttons">
+                <button type="button" class="btn-li-primary">Message</button>
+                <button type="button" class="btn-li-outline">Connect</button>
+                <button type="button" class="btn-li-ghost">More</button>
+              </div>
+            </div>
+
+            <div id="profile-right-affil" class="profile-right-affil"></div>
+          </div>
+
+          <!-- Contact Info & Open-to-Work Summary -->
+          <div id="contact-summary" class="contact-summary-box">
+            <div class="contact-summary-title">
+              <span id="contact-summary-label"></span>
+              <span id="contact-summary-status" style="color: #057642; font-weight: 600;"></span>
+            </div>
+            <div id="contact-grid" class="contact-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- About Section (Matches #about ~ div .inline-show-more-text & section[id*="about"] p) -->
+      <section id="about-section" class="artdeco-card section-card">
+        <div id="about" class="pv-profile-card__anchor"></div>
+        <h2 class="section-title">
+          <span>About</span>
+          <span class="section-subtitle">个人简介</span>
+        </h2>
+        <div class="pv-shared-text-with-see-more">
+          <div class="inline-show-more-text">
+            <p id="candidate-about"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Experience Section (Matches #experience ~ .pvs-list__outer-container > ul > li) -->
+      <section id="experience-section" class="artdeco-card section-card experience-section">
+        <div id="experience" class="pv-profile-card__anchor"></div>
+        <h2 class="section-title">
+          <span>Experience</span>
+          <span class="section-subtitle">工作经历</span>
+        </h2>
+        <div class="pvs-list__outer-container">
+          <ul id="experience-list"></ul>
+        </div>
+      </section>
+
+      <!-- Education Section (Matches #education ~ .pvs-list__outer-container > ul > li) -->
+      <section id="education-section" class="artdeco-card section-card education-section">
+        <div id="education" class="pv-profile-card__anchor"></div>
+        <h2 class="section-title">
+          <span>Education</span>
+          <span class="section-subtitle">教育经历</span>
+        </h2>
+        <div class="pvs-list__outer-container">
+          <ul id="education-list"></ul>
+        </div>
+      </section>
+
+      <!-- Skills Section -->
+      <section id="skills-section" class="artdeco-card section-card">
+        <h2 class="section-title">
+          <span>Skills</span>
+          <span class="section-subtitle">核心技能与研究方向</span>
+        </h2>
+        <div id="skills-list" class="skills-wrap"></div>
+      </section>
+    </main>
+
+    <!-- Right Sidebar -->
+    <aside>
+      <div class="artdeco-card side-card">
+        <div class="side-card-title">Profile language & URL</div>
+        <div class="side-kv">
+          <strong>Profile language</strong>
+          English / 中文
+        </div>
+        <div class="side-kv">
+          <strong>Public profile & URL</strong>
+          <span id="side-public-url"></span>
+        </div>
+      </div>
+
+      <div class="artdeco-card side-card">
+        <div class="side-card-title">当前场景预期效果</div>
+        <div id="scenario-hint-box" class="scenario-hint-box hint-new"></div>
+        <div class="checklist">
+          <div class="check-row"><span class="check-dot">1</span><span>站点识别为「领英 LinkedIn」，结构化字段自动提取</span></div>
+          <div class="check-row"><span class="check-dot">2</span><span>查重与防撞单信号灯实时响应（绿 / 黄 / 红）</span></div>
+          <div class="check-row"><span class="check-dot">3</span><span>Top 3 重点缺口匹配分数、硬门槛与保密标记</span></div>
+          <div class="check-row"><span class="check-dot">4</span><span>一键入库 / 合并更新 + 自动领英打卡 + 脱敏话术</span></div>
+          <div class="check-row"><span class="check-dot">5</span><span>切换「全文 AI 解析」或「截屏视觉解析」实测</span></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    (function () {
+      const PROFILES = {
+        new: {
+          key: 'new',
+          pageTitle: '沈明轩 (Mingxuan Shen) | LinkedIn',
+          bannerClass: 'profile-banner',
+          bannerTagline: 'AI Infrastructure · Liquid Cooling · Embodied Systems',
+          openToWork: true,
+          avatarBg: '#0a66c2',
+          avatarMonogram: 'MS',
+          name: '沈明轩 (Mingxuan Shen)',
+          headline: 'Staff AI Infra & Liquid Cooling Architect @ NVIDIA | 算力调度 · 电算协同 · 工业大模型 · 具身机器人',
+          location: 'San Jose, California, United States（拟回国 · 北京/深圳/广州）',
+          connections: '500+ connections · 1,280 followers',
+          publicSlug: 'www.linkedin.com/in/mingxuan-shen-ai-infra',
+          affiliations: [
+            { badge: 'NV', color: '#76b900', text: 'NVIDIA' },
+            { badge: 'SU', color: '#8c1515', text: 'Stanford University' }
+          ],
+          contactLabel: 'Open to work · 意向回国加入央国企/头部智算与科研平台',
+          contactStatus: '可随时沟通',
+          contacts: [
+            { label: '概况', value: '31岁 · 5年工作经验 · 海外科研经历4年' },
+            { label: '期望薪资', value: '60-70万/年' },
+            { label: 'Email', value: 'mingxuan.shen.demo@stanford-alumni.example' },
+            { label: 'WeChat', value: 'shen_ai_infra_demo' }
+          ],
+          about:
+            '专注大规模智算中心算力调度、液冷服务器热架构、电算协同优化、工业大模型训练底座与具身机器人控制系统。31岁，累计5年工作经验（含海外科研经历4年），现居硅谷并计划年内回国发展，重点关注北京、深圳、广州等核心城市高层次科研与产业领军机会。\n\n' +
+            '在 NVIDIA 主导万卡级 GPU 集群算力调度引擎与浸没式/冷板式液冷服务器架构设计，实现单集群能效比提升 28%、Token 运营推理吞吐提升 2.3 倍；曾在 Google DeepMind 开展具身机器人 VLA 运动控制与自动化仿真研究，以第一作者在 ICRA / CoRL / NeurIPS 发表顶会论文 6 篇，授权发明专利 9 项。期望薪资：60-70万/年。',
+          experience: [
+            {
+              logo: 'NV',
+              color: '#76b900',
+              role: 'Staff AI Infra & Liquid Cooling Architect',
+              org: 'NVIDIA · Full-time',
+              meta: 'Jul 2022 - Present · 4 yrs · Santa Clara, California, United States',
+              bullets: [
+                '主导下一代 AI 算力装备架构与液冷服务器系统设计，支持超万卡级集群高密度部署与电算协同负载削峰，集群综合 PUE 降至 1.09。',
+                '负责分布式推理与算力调度核心引擎研发，支撑多模态与工业大模型千亿参数训练与低延迟 Token 运营，算力利用率从 54% 提升至 81%。',
+                '牵头 14 人跨国系统架构小组，与北美及亚太头部云厂商联合交付 3 套大规模智算中心底座方案。'
+              ]
+            },
+            {
+              logo: 'DM',
+              color: '#1a73e8',
+              role: 'Research Scientist (Embodied AI & Control Systems)',
+              org: 'Google DeepMind · Full-time / Research Fellow',
+              meta: 'Jun 2021 - Jun 2022 · 1 yr · Mountain View, California, United States',
+              bullets: [
+                '负责具身机器人多模态感知与控制系统算法研发，提出基于世界模型的灵巧手运动控制框架，实机任务成功率提升 31%。',
+                '以第一作者在 ICRA、CoRL、IROS 发表高水平论文 4 篇，开源自动化仿真基准获 GitHub 4.2k Stars。'
+              ]
+            }
+          ],
+          education: [
+            {
+              logo: 'SU',
+              color: '#8c1515',
+              school: 'Stanford University',
+              degree: 'Ph.D. in Computer Science & Thermal Computing Systems',
+              meta: '2018 - 2022',
+              bullets: [
+                '研究方向：大规模人工智能基础设施、异构算力调度、数据中心液冷传热与智能控制系统。',
+                '博士期间获 Stanford Graduate Fellowship，发表顶会顶刊论文 6 篇（ICRA / CoRL / NeurIPS / OSDI）。'
+              ]
+            },
+            {
+              logo: 'THU',
+              color: '#660874',
+              school: '清华大学',
+              degree: '本科 (B.Eng.) · 计算机科学与技术（电子信息联合培养）',
+              meta: '2014 - 2018',
+              bullets: [
+                'GPA 3.92/4.0（专业前 3%），国家奖学金获得者，清华大学优秀毕业生。'
+              ]
+            }
+          ],
+          skills: [
+            { name: '算力调度', count: 48 },
+            { name: '液冷服务器', count: 36 },
+            { name: '电算协同', count: 31 },
+            { name: '工业大模型', count: 29 },
+            { name: '人工智能', count: 64 },
+            { name: '具身机器人', count: 27 },
+            { name: '控制系统', count: 24 },
+            { name: 'AI Infra', count: 52 },
+            { name: 'Token运营', count: 19 },
+            { name: 'Distributed Systems', count: 41 }
+          ],
+          hintClass: 'hint-new',
+          hintHtml:
+            '<strong>场景 A · 绿灯新面孔（沈明轩）</strong><br/>' +
+            '虚构海外高层次技术人选，库内无撞单记录。<br/>' +
+            '预期：<strong>绿灯新面孔</strong> + 精准高分命中「中广核数科」「国家数据集团」「南网电算」等重点缺口，可直接测试一键入库、自动领英打卡与脱敏破冰话术。'
+        },
+
+        existing: {
+          key: 'existing',
+          pageTitle: '林致远 (Zhiyuan Lin) | LinkedIn',
+          bannerClass: 'profile-banner banner-existing',
+          bannerTagline: 'Distributed Systems · AI Infra · Computing-Power Synergy',
+          openToWork: false,
+          avatarBg: '#1d4ed8',
+          avatarMonogram: 'ZL',
+          name: '林致远 (Zhiyuan Lin)',
+          headline: '高级算力架构师 @ 某头部云厂商 AI Infra 团队 | 算力调度 · 电算协同 · 工业大模型',
+          location: '北京 · 北京市海淀区',
+          connections: '500+ connections · 860 followers',
+          publicSlug: 'www.linkedin.com/in/zhiyuan-lin-infra',
+          affiliations: [
+            { badge: 'AI', color: '#0284c7', text: '某头部云厂商 AI Infra 团队' },
+            { badge: 'ETH', color: '#1f407a', text: 'ETH Zurich' }
+          ],
+          contactLabel: 'LinkedIn 补充联系信息（适合测试「合并更新简历」无损补齐字段）',
+          contactStatus: '在职看机会',
+          contacts: [
+            { label: '概况', value: '32岁 · 4年工作经验 · 海外科研经历3年' },
+            { label: '期望薪资', value: '55-70万/年' },
+            { label: 'Email', value: 'zhiyuan.lin.demo@ethz-alumni.example' },
+            { label: 'WeChat', value: 'lin_infra_demo' }
+          ],
+          about:
+            '清华本硕 + 苏黎世联邦理工博士，32岁，4年工作经验（含海外科研经历3年），深耕万卡级智算中心算力调度、电算协同、工业大模型基础设施与分布式系统推理优化。\n\n' +
+            '现任某头部云厂商 AI Infra 团队高级算力架构师，主导超大规模异构算力池化调度与 Token 运营成本治理，帮助核心客户将推理单价降低 38%。近期更新了 LinkedIn 邮箱与微信号，意向北京/雄安或大湾区国家级算力平台核心技术岗位，期望薪资：55-70万/年。',
+          experience: [
+            {
+              logo: 'AI',
+              color: '#0284c7',
+              role: '高级算力架构师',
+              org: '某头部云厂商 AI Infra 团队 · Full-time',
+              meta: 'Jul 2023 - Present · 3 yrs 5 mos · 北京',
+              bullets: [
+                '主导万卡级智算中心算力调度与电算协同平台建设，支持多租户弹性训练与千亿级工业大模型高并发推理。',
+                '设计细粒度显存与 KV-Cache 协同调度机制，GPU 集群有效算力利用率提升 26%，Token 运营综合成本下降 38%。'
+              ]
+            },
+            {
+              logo: 'ETH',
+              color: '#1f407a',
+              role: 'Research Associate (Distributed Systems)',
+              org: 'ETH Zurich Systems Group · Full-time',
+              meta: 'Jun 2022 - Jun 2023 · 1 yr · Zurich, Switzerland',
+              bullets: [
+                '负责分布式异构计算调度与高性能网络通信库优化，在 EuroSys / SOSP 合作发表高水平论文 3 篇。'
+              ]
+            }
+          ],
+          education: [
+            {
+              logo: 'ETH',
+              color: '#1f407a',
+              school: 'ETH Zurich',
+              degree: 'Ph.D. in Computer Science (Distributed Systems & AI Infrastructure)',
+              meta: '2018 - 2022',
+              bullets: [
+                '海外科研与博士培养，研究大规模数据中心调度与分布式计算系统。'
+              ]
+            },
+            {
+              logo: 'THU',
+              color: '#660874',
+              school: '清华大学',
+              degree: '硕士 / 本科 · 计算机科学与技术',
+              meta: '2012 - 2018',
+              bullets: [
+                '高性能计算研究所优秀研究生，参与国家级超算调度项目研发。'
+              ]
+            }
+          ],
+          skills: [
+            { name: '算力调度', count: 55 },
+            { name: '电算协同', count: 38 },
+            { name: '工业大模型', count: 33 },
+            { name: '人工智能', count: 49 },
+            { name: '分布式系统', count: 44 },
+            { name: 'Token运营', count: 22 },
+            { name: 'AI Infra', count: 47 }
+          ],
+          hintClass: 'hint-existing',
+          hintHtml:
+            '<strong>场景 B · 查重与防撞单（林致远）</strong><br/>' +
+            '姓名、院校与现单位精准对齐库内已有档案「林致远（示例）」。<br/>' +
+            '预期：立即触发<strong>黄灯 · 库内已有</strong>（点击入库弹出重复提醒，可一键「合并更新简历」无损补齐邮箱/微信）；若先在工作台为「林致远（示例）」创建一条推荐记录，再刷新雷达即升级为<strong>红灯 · 防撞单预警</strong>！'
+        },
+
+        exec: {
+          key: 'exec',
+          pageTitle: '周承宇 (Chengyu Zhou) | LinkedIn',
+          bannerClass: 'profile-banner banner-exec',
+          bannerTagline: 'Enterprise AI Platform · Computing Equipment · Cloud Architecture',
+          openToWork: false,
+          avatarBg: '#4f46e5',
+          avatarMonogram: 'CZ',
+          name: '周承宇 (Chengyu Zhou)',
+          headline: '人工智能与算力装备研发总监 @ 华为云 | 企业架构设计 · 液冷服务器 · 解决方案 · 数据资产管理',
+          location: '广州 · 广东省（可看北京/深圳机会）',
+          connections: '500+ connections · 2,410 followers',
+          publicSlug: 'www.linkedin.com/in/chengyu-zhou-director',
+          affiliations: [
+            { badge: 'HW', color: '#c7000b', text: '华为云' },
+            { badge: 'ZJU', color: '#003f88', text: '浙江大学' }
+          ],
+          contactLabel: '高级管理与架构专家档案（非专项社招高管对比）',
+          contactStatus: '选择性看战略机会',
+          contacts: [
+            { label: '概况', value: '36岁 · 11年工作经验' },
+            { label: '期望薪资', value: '90-120万/年' },
+            { label: 'Phone', value: '139-0013-8899' },
+            { label: 'Email', value: 'chengyu.zhou.demo@example.com' },
+            { label: 'WeChat', value: 'zhou_exec_demo' }
+          ],
+          about:
+            '36岁，11年工作经验，专注政企人工智能平台建设、算力装备与液冷服务器系统架构、企业架构设计、数据资产管理、网安架构建设及大客户市场拓展与解决方案交付。\n\n' +
+            '现任华为云人工智能与算力装备研发总监，管理 85 人研发与架构团队，统筹能源电力与大型央国企智算中心全栈交付，近两年累计完成政企算力设备与人工智能平台合同额 3.2 亿元。具备大型分布式系统工程化落地与市场商业闭环实战能力，期望薪资：90-120万/年。',
+          experience: [
+            {
+              logo: 'HW',
+              color: '#c7000b',
+              role: '人工智能与算力装备研发总监',
+              org: '华为云 · Full-time',
+              meta: 'Apr 2021 - Present · 5 yrs 8 mos · 广州 / 深圳',
+              bullets: [
+                '带领 85 人研发与解决方案团队，主导政企人工智能平台建设、液冷服务器算力装备架构及嵌入式软件架构升级，支撑 12 个省级电力与能源智算中心上线。',
+                '联动行业销售开展重点央国企市场拓展与招投标技术攻坚，年度直接拉动算力设备与 AI 平台交付营收 3.2 亿元，客户续签率 94%。',
+                '建立电算协同与电力电子变流器监控联动标准，交付周期由 6 个月压缩至 2.5 个月。'
+              ]
+            },
+            {
+              logo: 'ALI',
+              color: '#ff6a00',
+              role: '高级企业架构师 / 技术经理',
+              org: '阿里云智能事业群 · Full-time',
+              meta: 'Jul 2017 - Mar 2021 · 3 yrs 8 mos · 杭州 / 北京',
+              bullets: [
+                '主导大型央国企企业架构设计、数据资产管理平台与网安架构设计与建设，通过等保三级及国家级攻防演练验收。',
+                '管理 28 人核心架构与交付团队，沉淀政企数字底座方法论并复用至 18 家集团客户。'
+              ]
+            },
+            {
+              logo: 'TX',
+              color: '#0052d9',
+              role: '资深嵌入式系统工程师',
+              org: '腾讯科技 · Full-time',
+              meta: 'Jul 2015 - Jun 2017 · 2 yrs · 深圳',
+              bullets: [
+                '负责超大规模数据中心嵌入式软件架构、硬件带外管理与集群监控系统研发，保障百万台级服务器稳定运行。'
+              ]
+            }
+          ],
+          education: [
+            {
+              logo: 'ZJU',
+              color: '#003f88',
+              school: '浙江大学',
+              degree: '硕士 · 计算机系统结构',
+              meta: '2012 - 2015',
+              bullets: [
+                '计算机科学与技术学院优秀硕士论文，聚焦分布式存储与嵌入式系统优化。'
+              ]
+            },
+            {
+              logo: 'HUST',
+              color: '#b91c1c',
+              school: '华中科技大学',
+              degree: '本科 · 软件工程',
+              meta: '2008 - 2012',
+              bullets: [
+                '校级优秀毕业生，ACM 程序设计竞赛区域赛银牌。'
+              ]
+            }
+          ],
+          skills: [
+            { name: '人工智能', count: 72 },
+            { name: '算力装备架构', count: 46 },
+            { name: '液冷服务器', count: 39 },
+            { name: '嵌入式软件架构', count: 35 },
+            { name: '企业架构设计', count: 51 },
+            { name: '数据资产管理', count: 32 },
+            { name: '网安架构设计', count: 28 },
+            { name: '市场拓展', count: 41 },
+            { name: '解决方案', count: 58 }
+          ],
+          hintClass: 'hint-exec',
+          hintHtml:
+            '<strong>场景 C · 社招高管对比（周承宇）</strong><br/>' +
+            '国内双名校出身 + 头部科技公司研发总监，含完整手机号/邮箱/微信与多段量化业绩。<br/>' +
+            '预期：<strong>绿灯新面孔</strong>，优先高分命中「南网电算」「南网数字集团」「中海油信科（保密红线）」等非专项高端社招岗，同时直观呈现与海外引才专项的硬门槛差异，并适合测试「全文 AI 解析」与「截屏视觉解析」。'
+        }
+      };
+
+      function createAvatarSvg(bg, monogram) {
+        return (
+          '<svg width="152" height="152" viewBox="0 0 152 152" xmlns="http://www.w3.org/2000/svg">' +
+          '<defs><linearGradient id="avGrad" x1="0" y1="0" x2="1" y2="1">' +
+          '<stop offset="0%" stop-color="' + bg + '"/>' +
+          '<stop offset="100%" stop-color="#0f172a"/>' +
+          '</linearGradient></defs>' +
+          '<rect width="152" height="152" fill="url(#avGrad)"/>' +
+          '<circle cx="76" cy="58" r="24" fill="rgba(255,255,255,0.22)"/>' +
+          '<path d="M32 138c6-28 24-42 44-42s38 14 44 42" fill="rgba(255,255,255,0.2)"/>' +
+          '<text x="76" y="84" text-anchor="middle" fill="#ffffff" font-size="38" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,sans-serif">' +
+          monogram +
+          '</text></svg>'
+        );
+      }
+
+      function escapeHtml(str) {
+        return String(str || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function getRequestedProfileKey() {
+        const params = new URLSearchParams(window.location.search);
+        const key = (params.get('profile') || 'new').toLowerCase();
+        return PROFILES[key] ? key : 'new';
+      }
+
+      function renderProfile(key, pushHistory) {
+        const profile = PROFILES[key] || PROFILES.new;
+        document.title = profile.pageTitle;
+        document.documentElement.dataset.mockProfile = profile.key;
+
+        // Update active button
+        document.querySelectorAll('[data-profile-btn]').forEach(function (btn) {
+          btn.classList.toggle('active', btn.getAttribute('data-profile-btn') === profile.key);
+        });
+
+        // Banner & Avatar
+        const banner = document.getElementById('profile-banner');
+        banner.className = profile.bannerClass;
+        document.getElementById('banner-tagline').textContent = profile.bannerTagline;
+
+        const avatarEl = document.getElementById('avatar-circle');
+        avatarEl.className = profile.openToWork ? 'avatar-circle open-ring' : 'avatar-circle';
+        avatarEl.innerHTML =
+          createAvatarSvg(profile.avatarBg, profile.avatarMonogram) +
+          (profile.openToWork ? '<span class="open-badge">#OPENTOWORK</span>' : '');
+
+        // Hero details (exact selectors for linkedin.ts)
+        document.getElementById('candidate-name').textContent = profile.name;
+        document.getElementById('candidate-headline').textContent = profile.headline;
+        document.getElementById('candidate-location').textContent = profile.location;
+        document.getElementById('candidate-connections').textContent = profile.connections;
+
+        // Right affiliation badges
+        document.getElementById('profile-right-affil').innerHTML = profile.affiliations
+          .map(function (a) {
+            return (
+              '<div class="affil-item">' +
+              '<span class="affil-icon" style="background:' + a.color + '">' + escapeHtml(a.badge) + '</span>' +
+              '<span>' + escapeHtml(a.text) + '</span>' +
+              '</div>'
+            );
+          })
+          .join('');
+
+        // Contact summary
+        document.getElementById('contact-summary-label').textContent = profile.contactLabel;
+        document.getElementById('contact-summary-status').textContent = profile.contactStatus;
+        document.getElementById('contact-grid').innerHTML = profile.contacts
+          .map(function (c) {
+            return (
+              '<div class="contact-item"><strong>' +
+              escapeHtml(c.label) +
+              '：</strong>' +
+              escapeHtml(c.value) +
+              '</div>'
+            );
+          })
+          .join('');
+
+        // About
+        document.getElementById('candidate-about').textContent = profile.about;
+
+        // Experience (flat <li> only, no nested <li>; logo rendered via CSS ::before so textContent stays pure)
+        document.getElementById('experience-list').innerHTML = profile.experience
+          .map(function (exp) {
+            return (
+              '<li>' +
+              '<div class="item-logo" aria-hidden="true" data-logo="' + escapeHtml(exp.logo) + '" style="background:' + exp.color + '"></div>' +
+              '<div class="item-body">' +
+              '<div class="item-role">' + escapeHtml(exp.role) + '</div>' +
+              '<div class="item-org">' + escapeHtml(exp.org) + '</div>' +
+              '<div class="item-meta">' + escapeHtml(exp.meta) + '</div>' +
+              '<div class="item-bullets">' +
+              exp.bullets
+                .map(function (b) {
+                  return '<div class="exp-bullet">' + escapeHtml(b) + '</div>';
+                })
+                .join('') +
+              '</div></div></li>'
+            );
+          })
+          .join('');
+
+        // Education (flat <li> only, no nested <li>; logo rendered via CSS ::before so textContent stays pure)
+        document.getElementById('education-list').innerHTML = profile.education
+          .map(function (edu) {
+            return (
+              '<li>' +
+              '<div class="item-logo" aria-hidden="true" data-logo="' + escapeHtml(edu.logo) + '" style="background:' + edu.color + '"></div>' +
+              '<div class="item-body">' +
+              '<div class="item-role">' + escapeHtml(edu.school) + '</div>' +
+              '<div class="item-org">' + escapeHtml(edu.degree) + '</div>' +
+              '<div class="item-meta">' + escapeHtml(edu.meta) + '</div>' +
+              '<div class="item-bullets">' +
+              edu.bullets
+                .map(function (b) {
+                  return '<div class="exp-bullet">' + escapeHtml(b) + '</div>';
+                })
+                .join('') +
+              '</div></div></li>'
+            );
+          })
+          .join('');
+
+        // Skills
+        document.getElementById('skills-list').innerHTML = profile.skills
+          .map(function (sk) {
+            return (
+              '<span class="skill-chip">' +
+              escapeHtml(sk.name) +
+              '<span class="skill-endorse">' + sk.count + '</span></span>'
+            );
+          })
+          .join('');
+
+        // Sidebar URL & Scenario Hint
+        document.getElementById('side-public-url').textContent = profile.publicSlug;
+        const hintEl = document.getElementById('scenario-hint-box');
+        hintEl.className = 'scenario-hint-box ' + profile.hintClass;
+        hintEl.innerHTML = profile.hintHtml;
+
+        if (pushHistory) {
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set('profile', profile.key);
+          window.history.pushState({ profile: profile.key }, '', nextUrl.toString());
+        }
+      }
+
+      document.querySelectorAll('[data-profile-btn]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const nextKey = btn.getAttribute('data-profile-btn');
+          if (nextKey) renderProfile(nextKey, true);
+        });
+      });
+
+      window.addEventListener('popstate', function () {
+        renderProfile(getRequestedProfileKey(), false);
+      });
+
+      // Expose profiles map for automated inspection if needed
+      window.__MOCK_LINKEDIN_PROFILES__ = PROFILES;
+      renderProfile(getRequestedProfileKey(), false);
+    })();
+  </script>
+</body>
+</html>

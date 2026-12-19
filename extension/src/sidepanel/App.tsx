@@ -164,7 +164,12 @@ export function App() {
 
     const extracted = extractRes.data;
     setCandidate(extracted);
-    setSite(detectSiteFromUrl(extracted.url));
+    setSite(
+      detectSiteFromUrl(
+        extracted.url,
+        extracted.siteId === 'linkedin' ? 'linkedin' : null
+      )
+    );
 
     if (extracted.fontObfuscationDetected) {
       setMode('screenshot');

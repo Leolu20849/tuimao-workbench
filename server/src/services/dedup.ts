@@ -66,7 +66,12 @@ export function normalizeWechat(raw: unknown): string {
 }
 
 function normalizeName(raw: unknown): string {
-  return String(raw || '').replace(/\s+/g, '').toLowerCase();
+  const s = String(raw || '').trim();
+  const stripped = s
+    .replace(/[（(][^）)]{0,24}[）)]/g, '')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  return stripped || s.replace(/\s+/g, '').toLowerCase();
 }
 
 function splitOrgTokens(raw: unknown): string[] {

@@ -37,7 +37,10 @@ const ACADEMIC_HOST_PATTERNS: RegExp[] = [
 
 const ACADEMIC_PATH_KEYWORDS = /\/(faculty|people|profile|professor|staff|teacher|scholar|researcher|jsml|szdw|yjsds|teachers?)\b/i;
 
-export function detectSiteFromUrl(url: string | undefined | null): SiteInfo {
+export function detectSiteFromUrl(
+  url: string | undefined | null,
+  mockSite?: string | null
+): SiteInfo {
   if (!url) {
     return {
       siteId: 'generic',
@@ -65,6 +68,12 @@ export function detectSiteFromUrl(url: string | undefined | null): SiteInfo {
       badgeTone: 'slate',
     };
   }
+
+  const isLocalHost = hostname === '127.0.0.1' || hostname === 'localhost';
+  const normalizedMockSite = (mockSite || '').trim().toLowerCase();
+  const isLocalMockLinkedin =
+    isLocalHost &&
+    (normalizedMockSite === 'linkedin' || /\/mock-linkedin(?:[/.?]|$)/i.test(pathname) || pathname.toLowerCase().includes('mock-linkedin'));
 
   if (hostname === 'zhipin.com' || hostname.endsWith('.zhipin.com')) {
     return {
@@ -99,7 +108,7 @@ export function detectSiteFromUrl(url: string | undefined | null): SiteInfo {
     };
   }
 
-  if (hostname === 'linkedin.com' || hostname.endsWith('.linkedin.com')) {
+  if (hostname === 'linkedin.com' || hostname.endsWith('.linkedin.com') || isLocalMockLinkedin) {
     return {
       siteId: 'linkedin',
       channel: 'linkedin',

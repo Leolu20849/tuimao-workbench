@@ -35,7 +35,8 @@ function readSelectionText(win: Window): string {
 export function extractCandidateFromPage(doc: Document, win: Window): ExtractedCandidate {
   const url = win.location?.href || '';
   const title = doc.title || '';
-  const site = detectSiteFromUrl(url);
+  const mockSite = doc.documentElement?.dataset?.mockSite || null;
+  const site = detectSiteFromUrl(url, mockSite);
   const selectionText = readSelectionText(win);
   const bodyText = readVisibleBodyText(doc);
 

@@ -127,6 +127,37 @@ test('parseLinkedinSnapshot parses English headline, degree, and overseas experi
   assert.equal(result.location, 'San Francisco, California, United States');
 });
 
+test('parseLinkedinSnapshot combines overseas PhD and domestic bachelor universities cleanly', () => {
+  const result = parseLinkedinSnapshot({
+    nameText: '沈明轩 (Mingxuan Shen)',
+    headlineText: 'Staff AI Infra & Liquid Cooling Architect @ NVIDIA | 算力调度 · 液冷服务器',
+    locationText: 'San Jose, California, United States（拟回国 · 北京/深圳/广州）',
+    experienceItems: [
+      'Staff AI Infra & Liquid Cooling Architect NVIDIA · Full-time Jul 2022 - Present · 4 yrs',
+      'Research Scientist Google DeepMind Jun 2021 - Jun 2022 · 1 yr',
+    ],
+    educationItems: [
+      'Stanford University Ph.D. in Computer Science 2018 - 2022',
+      '清华大学 本科 · 计算机科学与技术 2014 - 2018',
+    ],
+    aboutText: '31岁，5年工作经验，海外科研经历4年，期望薪资：60-70万/年，微信：shen_ai_infra_demo',
+    selectionText: '',
+    bodyText: 'mingxuan.shen.demo@stanford-alumni.example',
+  });
+
+  assert.equal(result.name, '沈明轩');
+  assert.equal(result.current_title, 'Staff AI Infra & Liquid Cooling Architect');
+  assert.equal(result.current_company, 'NVIDIA');
+  assert.equal(result.degree, '博士');
+  assert.equal(result.university, 'Stanford University / 清华大学');
+  assert.equal(result.work_years, 5);
+  assert.equal(result.overseas_years, 4);
+  assert.equal(result.age, 31);
+  assert.equal(result.expected_salary, '60-70万/年');
+  assert.equal(result.email, 'mingxuan.shen.demo@stanford-alumni.example');
+  assert.equal(result.wechat, 'shen_ai_infra_demo');
+});
+
 test('parseScholarSnapshot parses Google Scholar / university faculty homepage', () => {
   const result = parseScholarSnapshot({
     url: 'https://scholar.google.com/citations?user=12345',

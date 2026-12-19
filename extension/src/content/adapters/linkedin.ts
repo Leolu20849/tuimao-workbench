@@ -119,7 +119,15 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     }
   }
 
-  let university = parseUniversity(eduText) || parseUniversity(allText);
+  const eduSchools: string[] = [];
+  for (const item of snap.educationItems) {
+    const parsedSchool = parseUniversity(item);
+    if (parsedSchool && !eduSchools.includes(parsedSchool)) {
+      eduSchools.push(parsedSchool);
+      if (eduSchools.length >= 2) break;
+    }
+  }
+  let university = eduSchools.length > 0 ? eduSchools.join(' / ') : parseUniversity(eduText) || parseUniversity(allText);
   if (!university && snap.educationItems.length > 0) {
     const firstEduLine = snap.educationItems[0].split(/\n|·/)[0];
     if (firstEduLine && firstEduLine.trim().length >= 3) {

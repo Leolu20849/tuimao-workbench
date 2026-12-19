@@ -46,7 +46,9 @@
         "*://scholar.google.com.hk/*",
         "*://scholar.google.co.uk/*",
         "*://*.edu/*",
-        "*://*.edu.cn/*"
+        "*://*.edu.cn/*",
+        "http://127.0.0.1:3888/mock-linkedin*",
+        "http://localhost:3888/mock-linkedin*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"
