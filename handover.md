@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 16:40
+> 最后更新：2026-12-19 16:36
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -39,6 +39,7 @@
   - `server/src/services/matcher.ts`：双层人岗匹配引擎 + 破冰话术 + 推荐报告生成器
   - `server/src/services/notifier.ts`：macOS `osascript` 原生系统定时提醒服务
   - `client/src/pages/`：5 大核心页面（`DashboardPage`、`DemandsPage`、`CandidatesPage`、`MatchingPage`、`SettingsPage`）
+  - `extension/`：Chrome MV3 伴侣雷达插件（React 19 + TypeScript + Vite 6 + Tailwind v4，支持 BOSS直聘 / 猎聘 / 脉脉 / LinkedIn / Google Scholar 及通用网页采集、实时红黄绿撞单雷达与一键入库/打卡，`extension/dist` 为可直接加载产物，含 16 项 `node:test` 测试）
 
 ## 3. 运行与使用方式
 1. **一键启动（推荐）**：在 Finder 中双击 `start.command`，或在终端执行：
@@ -74,6 +75,14 @@
   - **Mac 本地 Whisper 电话录音转写 & 6 维猎头访谈纪要**：新增 `GET /api/settings/asr-status`（探测 `mlx_whisper` / `whisper-cpp` / `whisper` / `ffmpeg` 与云端 ASR，提供 Mac Mini 一键安装命令）、`POST /api/candidates/:id/transcribe-audio`（录音落盘 `data/uploads/audio/`，继承 `/uploads` 跨站保护）、`POST /api/candidates/:id/summarize-interview`（支持直接贴文本无 Whisper 使用，无 LLM Key 优雅降级为本地规则提炼 6 维纪要）及 `POST /api/candidates/:id/apply-interview-summary`（落库时间轴带 `<audio controls>` 播放条与折叠原文，支持一键回填薪酬/城市/亮点/备注并创建待办）。
   - **微信多图批量解析 & 客户推荐阶段同步**：升级 `/wechat-update`、`/wechat-commit` 与 `/activities` 兼容单图与最多 6 张 `imageDataUrls` / 多文件批量上传，落盘路径写入 `screenshots_json`（兼容 `screenshot_path`），时间轴支持多图网格与灯箱左右切换；Prompt 注入候选人当前关联推荐列表，支持识别并勾选同步更新 `recommendations.stage` 与联动建待办；彻底删除候选人同步清理全部多图截图与电话录音文件。
 
+- **Phase 2B Chrome MV3 伴侣插件（分支 `Leolu20849/phase2b-extension`）**：
+  - 完整实现 `extension/`（`manifest.json` + Side Panel + Background Service Worker + 6 大站点 Content Script 适配器），使用 `X-Workbench-Token` 与本地 `http://127.0.0.1:3888/api/extension/*` 配对互通；打包产物位于 `extension/dist`，通过 16 项自动化测试。
+- **Phase 2 全量合入与本地发布（2026-12-19）**：
+  - 已将 `Leolu20849/phase2c-docx-whisper`（含 2A + 2C）与 `Leolu20849/phase2b-extension` 零冲突合并至本地 `main`（未推送远程）；
+  - 完成 `server` / `client` / `extension` 三端依赖安装与生产构建，全量测试 `22 + 16 = 38` 项全绿；
+  - 已重启本地生产服务 `http://127.0.0.1:3888` 并通过 HTTP 联调（首页、Dashboard、Extension Token 配对与 `/ping`、3 套内置 Word 模板、SQLite FTS5/迁移/热备份均正常）；本机 Mac Mini 当前已装 `ffmpeg`，尚未安装 `mlx_whisper` / `whisper-cpp` / `whisper`。
+
 ## 5. 下一步待办 / 可选扩展
-- 将 `Leolu20849/phase2a-core`、`Leolu20849/phase2b-extension` 与 `Leolu20849/phase2c-docx-whisper` 联调合入主分支发布。
-- 后续按审查报告推进：全局 Pipeline 推荐看板、扫描 PDF 转图 / `.doc` 解析等能力。
+- 在 Chrome `chrome://extensions` 加载 `/Users/a1-6/Projects/腿毛工作台/extension/dist` 并从设置页复制配对 Token 完成日常试用验收。
+- 如需离线电话录音转写，可在 Mac Mini 安装 `mlx-whisper`（`brew install pipx && pipx install mlx-whisper`）或在设置页配置云端 Whisper 兼容接口。
+- 后续按审查报告推进：全局 Pipeline 推荐看板、扫描 PDF 转图 / `.doc` 解析等能力；待主人确认后再统一推送 `main` 至远程。
