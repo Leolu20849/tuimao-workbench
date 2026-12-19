@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { db, runInTransaction, syncCandidateIndex } from '../db/database.js';
 import { matchCandidatesForDemand, matchDemandsForCandidate } from '../services/matcher.js';
+import { isAbortError } from '../services/llm.js';
 import { checkRecommendationConflict } from '../services/dedup.js';
 import {
   DEMAND_PRIORITY_SET,
@@ -338,29 +339,96 @@ matchingRouter.post('/alerts/:id/read', (req, res) => {
   res.json({ ok: true });
 });
 
+function attachClientAbortController(req: Request, res: Response): {
+  controller: AbortController;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const triggerAbort = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error('客户端已主动取消匹配请求'));
+    }
+  };
+  const onReqClose = () => {
+    // In Node 18+, req 'close' fires once the request body finishes reading (req.complete === true).
+    // Only treat req 'close' as client disconnect when the body was incomplete or the socket closed before response ended.
+    if (!req.complete || (!res.writableEnded && Boolean(req.socket?.destroyed))) {
+      triggerAbort();
+    }
+  };
+  const onResClose = () => {
+    if (!res.writableEnded) {
+      triggerAbort();
+    }
+  };
+
+  req.on('aborted', triggerAbort);
+  req.on('close', onReqClose);
+  res.on('close', onResClose);
+
+  return {
+    controller,
+    cleanup: () => {
+      req.off('aborted', triggerAbort);
+      req.off('close', onReqClose);
+      res.off('close', onResClose);
+    },
+  };
+}
+
 matchingRouter.post('/candidate/:candidateId', async (req, res) => {
+  const { controller, cleanup } = attachClientAbortController(req, res);
   try {
     const candidateId = parseIdOr400(res, req.params.candidateId);
     if (candidateId === null) return;
     const includeRecommended =
       req.body?.includeRecommended === true || req.query.includeRecommended === 'true';
-    const result = await matchDemandsForCandidate(candidateId, { includeRecommended });
+    const result = await matchDemandsForCandidate(candidateId, {
+      includeRecommended,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || res.writableEnded) return;
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err.message || '人岗匹配失败' });
+    if (controller.signal.aborted || isAbortError(err)) {
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(499).json({ error: '匹配请求已取消', cancelled: true });
+      }
+      return;
+    }
+    if (!res.headersSent && !res.writableEnded) {
+      res.status(500).json({ error: err.message || '人岗匹配失败' });
+    }
+  } finally {
+    cleanup();
   }
 });
 
 matchingRouter.post('/demand/:demandId', async (req, res) => {
+  const { controller, cleanup } = attachClientAbortController(req, res);
   try {
     const demandId = parseIdOr400(res, req.params.demandId);
     if (demandId === null) return;
     const includeRecommended =
       req.body?.includeRecommended === true || req.query.includeRecommended === 'true';
-    const result = await matchCandidatesForDemand(demandId, { includeRecommended });
+    const result = await matchCandidatesForDemand(demandId, {
+      includeRecommended,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || res.writableEnded) return;
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err.message || '岗位寻访匹配失败' });
+    if (controller.signal.aborted || isAbortError(err)) {
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(499).json({ error: '匹配请求已取消', cancelled: true });
+      }
+      return;
+    }
+    if (!res.headersSent && !res.writableEnded) {
+      res.status(500).json({ error: err.message || '岗位寻访匹配失败' });
+    }
+  } finally {
+    cleanup();
   }
 });
 

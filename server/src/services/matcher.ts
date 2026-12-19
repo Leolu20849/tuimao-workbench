@@ -399,17 +399,25 @@ function clip(s: unknown, max: number): string {
   return clean.length > max ? clean.slice(0, max) + '…' : clean;
 }
 
+function createMatchAbortError(): Error {
+  const err = new Error('匹配请求已取消');
+  err.name = 'AbortError';
+  return err;
+}
+
 export async function matchDemandsForCandidate(
   candidateId: number,
-  options?: { includeRecommended?: boolean }
+  options?: { includeRecommended?: boolean; signal?: AbortSignal }
 ): Promise<{
   mode: 'ai' | 'local_rules';
   providerName?: string;
   latencyMs?: number;
   scannedCount: number;
+  hardPassCount: number;
   excludedCount: number;
   results: MatchResultItem[];
 }> {
+  if (options?.signal?.aborted) throw createMatchAbortError();
   const includeRecommended = Boolean(options?.includeRecommended);
   const candidate = db
     .prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL')
@@ -423,7 +431,7 @@ export async function matchDemandsForCandidate(
     .all() as any[];
 
   if (activeDemands.length === 0) {
-    return { mode: 'local_rules', scannedCount: 0, excludedCount: 0, results: [] };
+    return { mode: 'local_rules', scannedCount: 0, hardPassCount: 0, excludedCount: 0, results: [] };
   }
 
   // Query existing recommendations for this candidate
@@ -443,7 +451,7 @@ export async function matchDemandsForCandidate(
   });
 
   if (eligibleDemands.length === 0) {
-    return { mode: 'local_rules', scannedCount: 0, excludedCount, results: [] };
+    return { mode: 'local_rules', scannedCount: 0, hardPassCount: 0, excludedCount, results: [] };
   }
 
   // Evaluate deterministic hard rules + Hybrid retrieval (FTS5 BM25 + Cosine Vector + local 2-gram)
@@ -484,6 +492,7 @@ export async function matchDemandsForCandidate(
     return {
       mode: 'local_rules',
       scannedCount: evaluated.length,
+      hardPassCount: hardPassList.length,
       excludedCount,
       results: fallback.map((item) =>
         buildMatchItem(
@@ -498,6 +507,8 @@ export async function matchDemandsForCandidate(
       ),
     };
   }
+
+  if (options?.signal?.aborted) throw createMatchAbortError();
 
   const schoolTags = parseJsonArray(candidate.school_tags);
   const skills = parseJsonArray(candidate.skills).slice(0, 8);
@@ -551,7 +562,10 @@ ${demandLines}`;
     mode: 'text',
     temperature: 0.2,
     scene: 'matching',
+    signal: options?.signal,
   });
+
+  if (options?.signal?.aborted) throw createMatchAbortError();
 
   const poolMap = new Map(scanPool.map((s) => [s.demand.id, s]));
   const results: MatchResultItem[] = [];
@@ -573,20 +587,30 @@ ${demandLines}`;
   }
 
   results.sort((a, b) => b.score - a.score);
-  return { mode: 'ai', providerName, latencyMs, scannedCount: scanPool.length, excludedCount, results };
+  return {
+    mode: 'ai',
+    providerName,
+    latencyMs,
+    scannedCount: scanPool.length,
+    hardPassCount: hardPassList.length,
+    excludedCount,
+    results,
+  };
 }
 
 export async function matchCandidatesForDemand(
   demandId: number,
-  options?: { includeRecommended?: boolean }
+  options?: { includeRecommended?: boolean; signal?: AbortSignal }
 ): Promise<{
   mode: 'ai' | 'local_rules';
   providerName?: string;
   latencyMs?: number;
   scannedCount: number;
+  hardPassCount: number;
   excludedCount: number;
   results: MatchResultItem[];
 }> {
+  if (options?.signal?.aborted) throw createMatchAbortError();
   const includeRecommended = Boolean(options?.includeRecommended);
   const demand = db
     .prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL')
@@ -597,7 +621,7 @@ export async function matchCandidatesForDemand(
     .prepare(`SELECT * FROM candidates WHERE deleted_at IS NULL AND status != '暂不考虑' ORDER BY updated_at DESC`)
     .all() as any[];
   if (candidates.length === 0) {
-    return { mode: 'local_rules', scannedCount: 0, excludedCount: 0, results: [] };
+    return { mode: 'local_rules', scannedCount: 0, hardPassCount: 0, excludedCount: 0, results: [] };
   }
 
   // Query existing recommendations for this demand
@@ -617,7 +641,7 @@ export async function matchCandidatesForDemand(
   });
 
   if (eligibleCandidates.length === 0) {
-    return { mode: 'local_rules', scannedCount: 0, excludedCount, results: [] };
+    return { mode: 'local_rules', scannedCount: 0, hardPassCount: 0, excludedCount, results: [] };
   }
 
   const demandQueryText = [
@@ -655,6 +679,7 @@ export async function matchCandidatesForDemand(
     return {
       mode: 'local_rules',
       scannedCount: evaluated.length,
+      hardPassCount: hardPassList.length,
       excludedCount,
       results: fallback.map((item) =>
         buildMatchItem(
@@ -669,6 +694,8 @@ export async function matchCandidatesForDemand(
       ),
     };
   }
+
+  if (options?.signal?.aborted) throw createMatchAbortError();
 
   const candLines = scanPool
     .map(({ candidate, hard }) => {
@@ -707,7 +734,10 @@ ${candLines}`;
     mode: 'text',
     temperature: 0.2,
     scene: 'matching',
+    signal: options?.signal,
   });
+
+  if (options?.signal?.aborted) throw createMatchAbortError();
 
   const poolMap = new Map(scanPool.map((s) => [s.candidate.id, s]));
   const results: MatchResultItem[] = [];
@@ -729,7 +759,15 @@ ${candLines}`;
   }
 
   results.sort((a, b) => b.score - a.score);
-  return { mode: 'ai', providerName, latencyMs, scannedCount: scanPool.length, excludedCount, results };
+  return {
+    mode: 'ai',
+    providerName,
+    latencyMs,
+    scannedCount: scanPool.length,
+    hardPassCount: hardPassList.length,
+    excludedCount,
+    results,
+  };
 }
 
 function buildMatchItem(

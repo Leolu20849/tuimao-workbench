@@ -42,8 +42,31 @@ export interface LlmCallResult {
 const DEFAULT_TIMEOUT_MS = 90_000;
 const DEFAULT_RETRY_DELAYS_MS = [500, 1500];
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function createAbortError(message = '请求已取消'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as any).name === 'AbortError');
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function isRetryableStatus(status: number): boolean {
@@ -185,6 +208,7 @@ export async function callLLM(options: {
   scene?: string;
   timeoutMs?: number;
   retryDelaysMs?: number[];
+  signal?: AbortSignal;
 }): Promise<LlmCallResult> {
   const provider = getActiveProvider(options.mode || 'text', options.providerId);
   if (!provider) {
@@ -201,9 +225,15 @@ async function executeNonStreamAttempt(
     temperature?: number;
     maxTokens?: number;
     timeoutMs: number;
+    signal?: AbortSignal;
   }
 ): Promise<{ content: string; usage: LlmTokenUsage }> {
+  if (options.signal?.aborted) {
+    throw createAbortError();
+  }
   const baseUrl = provider.base_url.replace(/\/+$/, '');
+  const timeoutSignal = AbortSignal.timeout(options.timeoutMs);
+  const combinedSignal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
   let extraHeaders: Record<string, string> = {};
   try {
     extraHeaders = provider.extra_headers ? JSON.parse(provider.extra_headers) : {};
@@ -258,9 +288,12 @@ async function executeNonStreamAttempt(
           system: systemParts || undefined,
           messages: userMessages,
         }),
-        signal: AbortSignal.timeout(options.timeoutMs),
+        signal: combinedSignal,
       });
     } catch (err: any) {
+      if (options.signal?.aborted) {
+        throw createAbortError();
+      }
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         throw new NonRetryableLlmError(
           `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或切换更快的模型`
@@ -270,6 +303,9 @@ async function executeNonStreamAttempt(
     }
 
     const data = (await resp.json().catch(() => ({}))) as any;
+    if (options.signal?.aborted) {
+      throw createAbortError();
+    }
     if (!resp.ok) {
       const msg = `${provider.name} 调用失败 (${resp.status}): ${data?.error?.message || JSON.stringify(data).slice(0, 300)}`;
       if (isRetryableStatus(resp.status)) {
@@ -312,9 +348,12 @@ async function executeNonStreamAttempt(
         temperature,
         max_tokens: options.maxTokens ?? 8192,
       }),
-      signal: AbortSignal.timeout(options.timeoutMs),
+      signal: combinedSignal,
     });
   } catch (err: any) {
+    if (options.signal?.aborted) {
+      throw createAbortError();
+    }
     if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
       throw new NonRetryableLlmError(
         `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或尝试切换更快的模型`
@@ -324,6 +363,9 @@ async function executeNonStreamAttempt(
   }
 
   const data = (await resp.json().catch(() => ({}))) as any;
+  if (options.signal?.aborted) {
+    throw createAbortError();
+  }
   if (!resp.ok) {
     const errMsg = data?.error?.message || data?.base_resp?.status_msg || JSON.stringify(data).slice(0, 300);
     console.error(`[LLM] ERROR (${resp.status}):`, errMsg);
@@ -359,10 +401,14 @@ export async function callSpecificProvider(
     scene?: string;
     timeoutMs?: number;
     retryDelaysMs?: number[];
+    signal?: AbortSignal;
   }
 ): Promise<LlmCallResult> {
   if (!provider.api_key || !provider.api_key.trim()) {
     throw new Error(`模型「${provider.name}」尚未填写 API Key`);
+  }
+  if (options.signal?.aborted) {
+    throw createAbortError();
   }
 
   const start = Date.now();
@@ -372,12 +418,17 @@ export async function callSpecificProvider(
 
   let lastError: Error | null = null;
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    if (options.signal?.aborted) {
+      lastError = createAbortError();
+      break;
+    }
     try {
       const result = await executeNonStreamAttempt(provider, {
         messages: options.messages,
         temperature: options.temperature,
         maxTokens: options.maxTokens,
         timeoutMs,
+        signal: options.signal,
       });
 
       const latencyMs = Date.now() - start;
@@ -405,13 +456,22 @@ export async function callSpecificProvider(
       };
     } catch (err: any) {
       lastError = err instanceof Error ? err : new Error(String(err));
+      if (options.signal?.aborted || isAbortError(err)) {
+        lastError = createAbortError();
+        break;
+      }
       const canRetry = err instanceof RetryableLlmError && attempt < retryDelays.length;
       if (canRetry) {
         const delayMs = retryDelays[attempt];
         console.warn(
           `[LLM] 瞬时错误，${delayMs}ms 后进行第 ${attempt + 1}/${retryDelays.length} 次重试：${lastError.message}`
         );
-        await sleep(delayMs);
+        try {
+          await sleep(delayMs, options.signal);
+        } catch (abortErr: any) {
+          lastError = abortErr instanceof Error ? abortErr : createAbortError();
+          break;
+        }
         continue;
       }
       break;
@@ -458,6 +518,7 @@ export async function callLLMStream(options: {
       maxTokens: options.maxTokens,
       scene,
       timeoutMs: options.timeoutMs,
+      signal: options.signal,
     });
     options.onChunk(res.content);
     return res;
@@ -665,6 +726,7 @@ export async function callLLMJson<T>(options: {
   scene?: string;
   timeoutMs?: number;
   retryDelaysMs?: number[];
+  signal?: AbortSignal;
 }): Promise<{ data: T; providerName: string; modelName: string; latencyMs: number; usage: LlmTokenUsage }> {
   const res = await callLLM(options);
   const parsed = extractJsonFromText<T>(res.content);
