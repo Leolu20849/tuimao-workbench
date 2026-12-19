@@ -2,7 +2,21 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import { AUDIO_DIR, db, SCREENSHOTS_DIR, syncCandidateIndex, UPLOADS_DIR } from '../db/database.js';
+import { AUDIO_DIR, db, runInTransaction, SCREENSHOTS_DIR, syncCandidateIndex, UPLOADS_DIR } from '../db/database.js';
+import {
+  recomputeCandidateStatusFromRecommendations,
+  recordRecommendationStageLog,
+} from './matching.js';
+import {
+  CANDIDATE_STATUS_SET,
+  decodeOriginalName,
+  parseIdOr400,
+  parsePositiveIntId,
+  RECOMMENDATION_STAGE_SET,
+  resolveSafePath,
+  validateCandidateNumericFields,
+  validateEnumValue,
+} from '../utils/validate.js';
 import {
   computeEffectiveAge,
   extractTextFromFile,
@@ -97,24 +111,12 @@ function hydrateActivityRow(row: any) {
   };
 }
 
-const VALID_REC_STAGE_SET = new Set(['待推荐', '已推荐', '面试中', '谈薪中', 'Offer', '已入职', '已淘汰']);
-const STAGE_PROGRESS_PRIORITY: Record<string, number> = {
-  新入库: 0,
-  已触达: 1,
-  沟通中: 2,
-  已推荐: 3,
-  面试中: 4,
-  谈薪中: 5,
-  Offer: 6,
-  已入职: 7,
-};
-
 function syncRecommendationStageFromFollowUp(
   candidateId: number,
   recommendationId: number,
   targetStage: string
 ): { updated: boolean; recommendation: any | null } {
-  if (!recommendationId || !VALID_REC_STAGE_SET.has(targetStage)) {
+  if (!recommendationId || !RECOMMENDATION_STAGE_SET.has(targetStage)) {
     return { updated: false, recommendation: null };
   }
   const existing = db
@@ -123,43 +125,31 @@ function syncRecommendationStageFromFollowUp(
   if (!existing) return { updated: false, recommendation: null };
 
   if (existing.stage !== targetStage) {
-    db.prepare(
-      `UPDATE recommendations SET stage = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
-    ).run(targetStage, recommendationId);
+    runInTransaction(() => {
+      db.prepare(
+        `UPDATE recommendations
+         SET stage = ?, stage_changed_at = datetime('now', 'localtime'), updated_at = datetime('now', 'localtime')
+         WHERE id = ?`
+      ).run(targetStage, recommendationId);
 
-    const cand = db.prepare('SELECT status FROM candidates WHERE id = ?').get(candidateId) as any;
-    if (
-      cand &&
-      (STAGE_PROGRESS_PRIORITY[targetStage] ?? -1) > (STAGE_PROGRESS_PRIORITY[cand.status] ?? -1)
-    ) {
-      db.prepare(`UPDATE candidates SET status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
-        targetStage,
-        candidateId
+      recordRecommendationStageLog(recommendationId, existing.stage, targetStage, '微信跟进同步');
+      recomputeCandidateStatusFromRecommendations(candidateId);
+
+      const demand = db.prepare('SELECT company_name FROM demands WHERE id = ?').get(existing.demand_id) as any;
+      db.prepare(`
+        INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, old_status, new_status)
+        VALUES (?, '系统', '状态变更', ?, ?, ?)
+      `).run(
+        candidateId,
+        `微信同步「${demand?.company_name || ''}」推荐阶段：${existing.stage} → ${targetStage}`,
+        existing.stage,
+        targetStage
       );
-    }
-
-    const demand = db.prepare('SELECT company_name FROM demands WHERE id = ?').get(existing.demand_id) as any;
-    db.prepare(`
-      INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, old_status, new_status)
-      VALUES (?, '系统', '状态变更', ?, ?, ?)
-    `).run(
-      candidateId,
-      `微信同步「${demand?.company_name || ''}」推荐阶段：${existing.stage} → ${targetStage}`,
-      existing.stage,
-      targetStage
-    );
+    });
   }
 
   const updated = db.prepare('SELECT * FROM recommendations WHERE id = ?').get(recommendationId);
   return { updated: true, recommendation: updated };
-}
-
-function decodeOriginalName(raw: string): string {
-  try {
-    return Buffer.from(raw, 'latin1').toString('utf8');
-  } catch {
-    return raw;
-  }
 }
 
 function safeUnlink(filePath?: string | null): void {
@@ -173,9 +163,8 @@ function safeUnlink(filePath?: string | null): void {
 
 function safeUnlinkUploadRelative(relPath?: string | null): void {
   if (!relPath) return;
-  const normalized = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  const full = path.resolve(UPLOADS_DIR, normalized);
-  if (!full.startsWith(path.resolve(UPLOADS_DIR))) return;
+  const full = resolveSafePath(UPLOADS_DIR, relPath);
+  if (!full) return;
   safeUnlink(full);
 }
 

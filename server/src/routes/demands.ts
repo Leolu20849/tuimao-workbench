@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import { db, syncDemandIndex, UPLOADS_DIR } from '../db/database.js';
+import { db, runInTransaction, syncDemandIndex, UPLOADS_DIR } from '../db/database.js';
 import {
   extractHardRulesFromText,
   extractTextFromFile,
@@ -11,6 +11,15 @@ import {
 } from '../services/parser.js';
 import { callLLM, getActiveProvider } from '../services/llm.js';
 import { triggerPreMatchForDemandAsync } from '../services/matcher.js';
+import {
+  decodeOriginalName,
+  DEMAND_CATEGORY_SET,
+  DEMAND_PRIORITY_SET,
+  parseIdOr400,
+  resolveSafePath,
+  validateDemandNumericFields,
+  validateEnumValue,
+} from '../utils/validate.js';
 
 export const demandsRouter = Router();
 
@@ -24,14 +33,6 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage, limits: { fileSize: 30 * 1024 * 1024 } });
 
-function decodeOriginalName(raw: string): string {
-  try {
-    return Buffer.from(raw, 'latin1').toString('utf8');
-  } catch {
-    return raw;
-  }
-}
-
 function safeUnlink(filePath?: string | null): void {
   if (!filePath) return;
   try {
@@ -39,6 +40,13 @@ function safeUnlink(filePath?: string | null): void {
   } catch {
     // ignore
   }
+}
+
+function safeUnlinkUploadRelative(relPath?: string | null): void {
+  if (!relPath) return;
+  const full = resolveSafePath(UPLOADS_DIR, relPath);
+  if (!full) return;
+  safeUnlink(full);
 }
 
 function refreshDemandDocSummary(demandId: number): string {
@@ -84,9 +92,7 @@ demandsRouter.get('/', (req, res) => {
     params.push(like, like, like, like, like, like, like);
   }
   if (only_gap === 'true') {
-    conditions.push(
-      `d.priority != '已停止' AND NOT EXISTS (SELECT 1 FROM recommendations r JOIN candidates c ON c.id = r.candidate_id WHERE r.demand_id = d.id AND c.deleted_at IS NULL)`
-    );
+    conditions.push(`d.priority != '已停止' AND COALESCE(rec_agg.rec_count, 0) = 0`);
   }
 
   const whereClause = `WHERE ${conditions.join(' AND ')}`;
@@ -94,11 +100,26 @@ demandsRouter.get('/', (req, res) => {
     .prepare(`
       SELECT
         d.*,
-        (SELECT COUNT(*) FROM demand_attachments a WHERE a.demand_id = d.id) as attachment_count,
-        (SELECT COUNT(*) FROM recommendations r JOIN candidates c ON c.id = r.candidate_id WHERE r.demand_id = d.id AND c.deleted_at IS NULL) as rec_count,
-        (SELECT COUNT(*) FROM recommendations r JOIN candidates c ON c.id = r.candidate_id WHERE r.demand_id = d.id AND c.deleted_at IS NULL AND r.stage = '面试中') as interview_count,
-        (SELECT COUNT(*) FROM recommendations r JOIN candidates c ON c.id = r.candidate_id WHERE r.demand_id = d.id AND c.deleted_at IS NULL AND r.stage = '已入职') as onboard_count
+        COALESCE(att_agg.attachment_count, 0) as attachment_count,
+        COALESCE(rec_agg.rec_count, 0) as rec_count,
+        COALESCE(rec_agg.interview_count, 0) as interview_count,
+        COALESCE(rec_agg.onboard_count, 0) as onboard_count
       FROM demands d
+      LEFT JOIN (
+        SELECT demand_id, COUNT(*) as attachment_count
+        FROM demand_attachments
+        GROUP BY demand_id
+      ) att_agg ON att_agg.demand_id = d.id
+      LEFT JOIN (
+        SELECT
+          r.demand_id,
+          SUM(CASE WHEN r.stage != '待推荐' THEN 1 ELSE 0 END) as rec_count,
+          SUM(CASE WHEN r.stage IN ('面试中', '谈薪中', 'Offer', '已入职') THEN 1 ELSE 0 END) as interview_count,
+          SUM(CASE WHEN r.stage = '已入职' THEN 1 ELSE 0 END) as onboard_count
+        FROM recommendations r
+        JOIN candidates c ON c.id = r.candidate_id AND c.deleted_at IS NULL
+        GROUP BY r.demand_id
+      ) rec_agg ON rec_agg.demand_id = d.id
       ${whereClause}
       ORDER BY
         CASE d.priority
@@ -132,7 +153,8 @@ demandsRouter.get('/trash', (_req, res) => {
 });
 
 demandsRouter.get('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const demand = db.prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL').get(id);
   if (!demand) return res.status(404).json({ error: '需求不存在' });
 
@@ -159,10 +181,24 @@ demandsRouter.get('/:id', (req, res) => {
 });
 
 demandsRouter.post('/', (req, res) => {
-  const b = req.body;
+  const b = req.body || {};
   if (!b.company_name || !String(b.company_name).trim()) {
     return res.status(400).json({ error: '请填写客户公司名称' });
   }
+  if (b.category !== undefined && String(b.category).trim() !== '') {
+    const catCheck = validateEnumValue(b.category, DEMAND_CATEGORY_SET, '需求分类');
+    if (!catCheck.valid) return res.status(400).json({ error: catCheck.error });
+  }
+  if (b.priority !== undefined && String(b.priority).trim() !== '') {
+    const prioCheck = validateEnumValue(b.priority, DEMAND_PRIORITY_SET, '需求优先级');
+    if (!prioCheck.valid) return res.status(400).json({ error: prioCheck.error });
+  }
+  if (b.status !== undefined && String(b.status).trim() !== '') {
+    const statusCheck = validateEnumValue(b.status, DEMAND_PRIORITY_SET, '需求状态');
+    if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
+  }
+  const numErr = validateDemandNumericFields(b);
+  if (numErr) return res.status(400).json({ error: numErr });
 
   const autoRules = extractHardRulesFromText(b.requirements || '', b.notes || '');
 
@@ -212,11 +248,26 @@ demandsRouter.post('/', (req, res) => {
 });
 
 demandsRouter.put('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL').get(id) as any;
   if (!existing) return res.status(404).json({ error: '需求不存在' });
 
-  const b = req.body;
+  const b = req.body || {};
+  if (b.category !== undefined) {
+    const catCheck = validateEnumValue(b.category, DEMAND_CATEGORY_SET, '需求分类');
+    if (!catCheck.valid) return res.status(400).json({ error: catCheck.error });
+  }
+  if (b.priority !== undefined) {
+    const prioCheck = validateEnumValue(b.priority, DEMAND_PRIORITY_SET, '需求优先级');
+    if (!prioCheck.valid) return res.status(400).json({ error: prioCheck.error });
+  }
+  if (b.status !== undefined) {
+    const statusCheck = validateEnumValue(b.status, DEMAND_PRIORITY_SET, '需求状态');
+    if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
+  }
+  const numErr = validateDemandNumericFields(b);
+  if (numErr) return res.status(400).json({ error: numErr });
   const reqText = b.requirements !== undefined ? String(b.requirements) : existing.requirements;
   const notesText = b.notes !== undefined ? String(b.notes) : existing.notes;
   const reqChanged = b.requirements !== undefined && reqText !== existing.requirements;
@@ -299,7 +350,8 @@ demandsRouter.put('/:id', (req, res) => {
 
 // Soft delete demand
 demandsRouter.delete('/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT id FROM demands WHERE id = ? AND deleted_at IS NULL').get(id);
   if (!existing) return res.status(404).json({ error: '需求不存在' });
 
@@ -312,7 +364,8 @@ demandsRouter.delete('/:id', (req, res) => {
 
 // Restore soft-deleted demand
 demandsRouter.post('/:id/restore', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const existing = db.prepare('SELECT id FROM demands WHERE id = ? AND deleted_at IS NOT NULL').get(id);
   if (!existing) return res.status(404).json({ error: '回收站中未找到该需求' });
 
@@ -324,14 +377,15 @@ demandsRouter.post('/:id/restore', (req, res) => {
 
 // Permanently delete demand and clean up its disk attachment files
 demandsRouter.delete('/:id/permanent', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return;
   const attachments = db
     .prepare('SELECT stored_path FROM demand_attachments WHERE demand_id = ?')
     .all(id) as Array<{ stored_path: string }>;
 
   for (const att of attachments) {
     if (att.stored_path) {
-      safeUnlink(path.join(UPLOADS_DIR, att.stored_path));
+      safeUnlinkUploadRelative(att.stored_path);
     }
   }
   db.prepare('DELETE FROM demands WHERE id = ?').run(id);
@@ -433,7 +487,8 @@ demandsRouter.post('/parse-ai', upload.single('file'), async (req, res) => {
 demandsRouter.post('/:id/attachments', upload.single('file'), async (req, res) => {
   let savedToDb = false;
   try {
-    const demandId = Number(req.params.id);
+    const demandId = parseIdOr400(res, req.params.id);
+    if (demandId === null) return;
     const demand = db.prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL').get(demandId) as any;
     if (!demand) return res.status(404).json({ error: '需求不存在' });
     if (!req.file) return res.status(400).json({ error: '请上传附件文件' });
@@ -499,14 +554,16 @@ demandsRouter.post('/:id/attachments', upload.single('file'), async (req, res) =
 });
 
 demandsRouter.delete('/:demandId/attachments/:attId', (req, res) => {
-  const demandId = Number(req.params.demandId);
-  const attId = Number(req.params.attId);
+  const demandId = parseIdOr400(res, req.params.demandId);
+  if (demandId === null) return;
+  const attId = parseIdOr400(res, req.params.attId);
+  if (attId === null) return;
   const att = db
     .prepare('SELECT * FROM demand_attachments WHERE id = ? AND demand_id = ?')
     .get(attId, demandId) as any;
 
   if (att) {
-    safeUnlink(path.join(UPLOADS_DIR, att.stored_path));
+    safeUnlinkUploadRelative(att.stored_path);
     db.prepare('DELETE FROM demand_attachments WHERE id = ?').run(attId);
     const nextSummary = refreshDemandDocSummary(demandId);
     return res.json({ ok: true, doc_summary: nextSummary });

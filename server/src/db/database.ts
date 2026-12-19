@@ -31,6 +31,44 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
+let txDepth = 0;
+
+/**
+ * Executes a synchronous callback inside a SQLite transaction (with savepoint support for nesting).
+ */
+export function runInTransaction<T>(fn: () => T): T {
+  const isRoot = txDepth === 0;
+  const spName = `sp_${txDepth + 1}`;
+  if (isRoot) {
+    db.exec('BEGIN IMMEDIATE;');
+  } else {
+    db.exec(`SAVEPOINT ${spName};`);
+  }
+  txDepth++;
+  try {
+    const result = fn();
+    txDepth--;
+    if (isRoot) {
+      db.exec('COMMIT;');
+    } else {
+      db.exec(`RELEASE SAVEPOINT ${spName};`);
+    }
+    return result;
+  } catch (err) {
+    txDepth--;
+    try {
+      if (isRoot) {
+        db.exec('ROLLBACK;');
+      } else {
+        db.exec(`ROLLBACK TO SAVEPOINT ${spName}; RELEASE SAVEPOINT ${spName};`);
+      }
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+}
+
 function ensureColumn(table: string, column: string, definition: string): void {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === column)) {
@@ -345,10 +383,57 @@ export function initDatabase(): void {
   ensureColumn('candidate_activities', 'transcript', "TEXT DEFAULT ''");
   ensureColumn('candidate_activities', 'structured_summary', "TEXT DEFAULT ''");
   ensureColumn('candidate_activities', 'screenshots_json', "TEXT DEFAULT '[]'");
+  ensureColumn('recommendations', 'interview_at', "TEXT DEFAULT ''");
+  ensureColumn('recommendations', 'reject_reason', "TEXT DEFAULT ''");
+  ensureColumn('recommendations', 'client_feedback', "TEXT DEFAULT ''");
+  ensureColumn('recommendations', 'stage_changed_at', 'TEXT DEFAULT NULL');
+  ensureColumn('recommendations', 'notes', "TEXT DEFAULT ''");
+
+  // Backfill stage_changed_at for legacy recommendations
+  db.exec(`
+    UPDATE recommendations
+    SET stage_changed_at = COALESCE(updated_at, created_at, datetime('now', 'localtime'))
+    WHERE stage_changed_at IS NULL
+  `);
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_demands_deleted_at ON demands(deleted_at);
     CREATE INDEX IF NOT EXISTS idx_candidates_deleted_at ON candidates(deleted_at);
+    CREATE INDEX IF NOT EXISTS idx_candidates_active_status_updated ON candidates(deleted_at, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_demands_active_priority_updated ON demands(deleted_at, priority, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_recommendations_demand_stage ON recommendations(demand_id, stage);
+    CREATE INDEX IF NOT EXISTS idx_recommendations_candidate_stage ON recommendations(candidate_id, stage);
+    CREATE INDEX IF NOT EXISTS idx_activities_candidate_created ON candidate_activities(candidate_id, created_at DESC);
+
+    -- Recommendation stage transition audit log (for accurate periodic conversion funnels)
+    CREATE TABLE IF NOT EXISTS recommendation_stage_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      recommendation_id INTEGER NOT NULL,
+      from_stage TEXT NOT NULL DEFAULT '',
+      to_stage TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (recommendation_id) REFERENCES recommendations(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_rec_stage_logs_rec_created ON recommendation_stage_logs(recommendation_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_rec_stage_logs_created ON recommendation_stage_logs(created_at DESC);
+
+    -- LLM usage & observability logs
+    CREATE TABLE IF NOT EXISTS llm_usage_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider_name TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      scene TEXT NOT NULL DEFAULT 'general',
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'success',
+      error_message TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_scene ON llm_usage_logs(scene, created_at DESC);
 
     -- Phase 2A: FTS5 Full-Text Search virtual tables (with Chinese 2-gram + English preprocessing)
     CREATE VIRTUAL TABLE IF NOT EXISTS candidates_fts USING fts5(
@@ -427,6 +512,7 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_match_alerts_unread ON match_alerts(is_read, created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_follow_up_tasks_source_key ON follow_up_tasks(source_key) WHERE source_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_follow_up_tasks_status_due ON follow_up_tasks(status, due_at);
+    CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON follow_up_tasks(status, due_at);
 
     -- Phase 2C: Word Recommendation Report Templates table
     CREATE TABLE IF NOT EXISTS report_templates (
