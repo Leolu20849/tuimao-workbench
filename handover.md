@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 20:55
+> 最后更新：2026-12-19 21:04
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -101,6 +101,7 @@
   - **后端真取消与元信息增强**：`server/src/services/llm.ts`（`callLLM`/`callSpecificProvider`/`callLLMJson`）与 `matcher.ts` 全面支持 `AbortSignal` 透传（含退避重试期间立即中止，区分取消与超时）并返回准确 `hardPassCount`；`server/src/routes/matching.ts` 正确监听 `res.on('close')`（规避 Node 18+ `req 'close'` 在 POST body 读完即触发的陷阱）并透传 `signal` 中止上游 LLM 请求；新增 `server/tests/matching-abort.test.mjs`（3 项回归测试，全套扩展至 32/32 全绿）。
   - **前端全局任务中心与零隐式 Token 铁律**：新增全局 `client/src/components/MatchingContext.tsx` 挂载于 `App.tsx` 顶层，彻底隔离 `candidate` 与 `demand` 两套任务/选中目标/结果/元信息/筛选/展开卡片状态，内置 `${mode}:${targetId}` 会话内存缓存（命中即零 Token 展示「缓存结果 · HH:MM 生成」+「重新 AI 匹配」按钮）、单飞锁防重、基于真实 `Date.now()` 时间戳的连续计时、以及左侧菜单栏「AI 人岗匹配」实时运行转圈秒数与后台完成绿点「结果就绪」提示；彻底移除所有 `useEffect` 自动匹配逻辑，点「库内捞人」或「一鱼多吃」仅 0-Token 预选并展示目标摘要卡与本地预检，需手动点击「开始 AI 匹配」才调用大模型。
   - **构建与真机 Headless Chrome CDP 验收**：`server` (`tsc` + 32/32 测试全绿)、`client` (`tsc --noEmit` + Vite 零警告构建)；在独立临时端口 `3898`（隔离数据库 + 4.5s Mock LLM）经 Headless Chrome CDP 网络拦截实测证明：① 点「库内捞人」跳转匹配页 AI 匹配请求严格为 `0` 次且正确预选；② 手动点击「开始 AI 匹配」后切去「人才库」停留 2s 再切回，AI 匹配请求总数严格为 `1` 次、耗时由 `1s → 3s` 连续递增不归零并完整展示结果；③ 「岗找人 → 人找岗 → 岗找人」切换 100% 保留结果与元信息；④ 复访已匹配职位命中会话缓存（0 额外请求）、点「取消匹配」上游 LLM 立即中止（`mockLlmAborts=1`）、后台跑完侧边栏亮起「结果就绪」，全程 0 console error / 0 uncaught exception。
+  - **本地 `main` 快进合并与生产发布（2026-12-19）**：已将 `Leolu20849/fix-matching-ux` 快进合入本地 `main`（严格未执行 `git push`）；重编 `server` (`tsc`) 与 `client` (`tsc --noEmit` + Vite 零错误零警告)，`server` 32/32 `node:test` 全绿；已优雅停止旧服务并以独立会话（`PPID=1`）重启本地生产服务 `http://127.0.0.1:3888`，`/`、`/api/health`、`/api/demands`、`/api/matching/pipeline` 均返回 HTTP 200 且日志零报错。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
