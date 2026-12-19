@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 20:25
+> 最后更新：2026-12-19 20:28
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -40,7 +40,7 @@
   - `server/src/services/notifier.ts`：macOS `osascript` 原生系统定时提醒服务
   - `client/src/pages/`：6 大核心页面（`DashboardPage`、`PipelinePage`、`DemandsPage`、`CandidatesPage`、`MatchingPage`、`SettingsPage`），搭配全局 `ToastProvider`/`ConfirmDialog`、URL Hash 深链接路由、`Cmd+K` 命令面板（`CommandPalette`）、可模糊搜索下拉（`SearchableSelect`）及 192px/512px PWA 桌面图标
   - `client/public/mock-linkedin.html`：零外链高仿真 LinkedIn 静态人才信息测试页（部署后直接通过 `http://127.0.0.1:3888/mock-linkedin.html` 访问，内置 `?profile=new|existing|exec` 3 套测试场景一键切换，开箱验收 Chrome 伴侣插件全链路能力）
-  - `extension/`：Chrome MV3 伴侣雷达插件（React 19 + TypeScript + Vite 6 + Tailwind v4，支持 BOSS直聘 / 猎聘 / 脉脉 / LinkedIn / Google Scholar / 本地 `mock-linkedin.html` 仿真测试页及通用网页采集、实时红黄绿撞单雷达与一键入库/打卡，`extension/dist` 为可直接加载产物，含 17 项 `node:test` 测试）
+  - `extension/`：Chrome MV3 伴侣雷达插件（React 19 + TypeScript + Vite 6 + Tailwind v4，支持 BOSS直聘 / 猎聘 / 脉脉 / LinkedIn / Google Scholar / 本地 `mock-linkedin.html` 仿真测试页及通用网页采集、SPA 防抖监听与指纹去重、实时红黄绿撞单雷达、深链接与一键入库/打卡，`extension/dist` 为可直接加载产物，含 28 项 `node:test` 测试）
 
 ## 3. 运行与使用方式
 1. **一键启动（推荐）**：在 Finder 中双击 `start.command`，或在终端执行：
@@ -93,8 +93,11 @@
     - 新增「全局推进看板（`PipelinePage.tsx`）」：6 列在途看板（待推荐/已推荐/面试中/谈薪中/Offer/已入职）+ 已淘汰归档视图、HTML5 跨列拖拽乐观更新与失败回滚、`days_in_stage` 停滞预警、预约面试时间与客户反馈编辑弹窗、撤回推荐二次确认及侧边栏在途徽章联动。
     - 5 大核心页面全面升级：`CandidatesPage` 落地 300ms 防抖搜索、可折叠多维高级筛选条、表格多选 + 悬浮批量改状态栏、一键导出 Excel 及实时 SSE 逐份解析进度条（含扫描 PDF 视觉 OCR 徽标）；`DemandsPage` 落地 300ms 防抖搜索与两步预览确认 Excel 导入流（skip/upsert），并将面向用户的「客户需求台账」及配套「需求台账」文案全站统一更名为书面化的「职位管理」/「职位列表」（不改动数据库表名、API 路由与代码变量名）；`MatchingPage` 封装键盘友好 `SearchableSelect` 模糊搜索下拉替代原生 `<select>`，匹配卡片一键直达加入待推荐/标记已推荐/破冰话术弹窗/Word 报告/详情抽屉；`DashboardPage` 新增周期漏斗切换胶囊并修复快捷打卡后 14 天趋势柱状图实时同步；`SettingsPage` 适配脱敏密钥与显式清除密钥，新增「LLM 调用与 Token 用量统计」可视化卡片与 `/api/health` 运行状态条。
   - **端到端验收**：`client`（`tsc` + Vite 零错误零警告）、`server`（`tsc` + 29/29 单测全绿）；在独立临时端口 `3899`（不影响 `3888`）使用真实 Headless Chrome + CDP 依次验收 `#/dashboard`、`#/pipeline`、`#/demands`、`#/candidates`、`#/candidates/1`（深链接自动打开抽屉）、`#/demands/1`、`#/matching`、`#/settings`、⌘K 命令面板及 PWA 静态资源，实现 **0 console error、0 uncaught exception、0 失败的 4xx/5xx API 请求**。
+- **Chrome 伴侣插件打磨与全栈合并本地发布（分支 `Leolu20849/polish-extension` + 本地 `main` 合并，2026-12-19）**：
+  - **伴侣插件打磨（`Leolu20849/polish-extension`）**：新增防抖 SPA 页面监听与指纹去重（`spaMonitor.ts`），加固 6 大站点适配器文本清洗、非简历页拦截与海外工作年限估算，优化侧边栏骨架屏、深链接跳转、快捷键与入库成功反馈卡片；扩展单测至 28/28 项全绿。
+  - **本地 `main` 合并与发布**：已将 `Leolu20849/polish-frontend-e2e`（快进合并，含后端打磨 + 前端打磨 +「职位管理」更名）与 `Leolu20849/polish-extension`（零冲突合并）全部合入本地 `main`（严格未执行 `git push`）；三端构建零错误零警告，`29 + 28 = 57` 项全量自动化测试全绿；已重新打包 `extension/dist` 并优雅重启本地生产服务 `http://127.0.0.1:3888`（5 项实时 HTTP 检查全 200，`/api/health` 返回 `ok/dbOk/fts5Ok` 均为 `true`）。
 
 ## 5. 下一步待办 / 可选扩展
-- 将 `Leolu20849/polish-frontend-e2e`（已含 `Leolu20849/polish-backend`）及伴侣插件打磨分支按需合并回 `main`，重启 `3888` 生产服务并待主人确认后推送远程。
-- 在 Chrome `chrome://extensions` 加载 `/Users/a1-6/Projects/腿毛工作台/extension/dist` 并从设置页复制配对 Token 完成日常试用验收。
+- 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
+- 本地试用验收满意、待主人明确确认后再将本地 `main` 推送至 `origin/main`。
 - 如需离线电话录音转写，可在 Mac Mini 安装 `mlx-whisper`（`brew install pipx && pipx install mlx-whisper`）或在设置页配置云端 Whisper 兼容接口。
