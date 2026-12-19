@@ -8,6 +8,7 @@ import {
   Settings,
   Compass,
   Search,
+  Loader2,
 } from 'lucide-react';
 import type { PageKey } from './types';
 import { api } from './lib/api';
@@ -18,6 +19,7 @@ import { CandidatesPage } from './pages/CandidatesPage';
 import { MatchingPage } from './pages/MatchingPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ToastProvider } from './components/ui';
+import { MatchingProvider, useMatching } from './components/MatchingContext';
 import { CommandPalette } from './components/CommandPalette';
 
 interface HashRoute {
@@ -57,9 +59,7 @@ function formatHashRoute(page: PageKey, entityId?: number | null): string {
 
 function AppShell() {
   const [route, setRoute] = useState<HashRoute>(() => parseHashRoute(window.location.hash));
-  const [matchMode, setMatchMode] = useState<'candidate' | 'demand'>('candidate');
-  const [matchCandidateId, setMatchCandidateId] = useState<number | null>(null);
-  const [matchDemandId, setMatchDemandId] = useState<number | null>(null);
+  const matching = useMatching();
   const [unreadAlertsCount, setUnreadAlertsCount] = useState(0);
   const [pipelineInFlightCount, setPipelineInFlightCount] = useState(0);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -138,22 +138,18 @@ function AppShell() {
 
   const openMatchCandidate = useCallback(
     (candidateId: number) => {
-      setMatchMode('candidate');
-      setMatchCandidateId(candidateId);
-      setMatchDemandId(null);
+      matching.selectTargetAndOpen('candidate', candidateId);
       navigate('matching');
     },
-    [navigate]
+    [matching, navigate]
   );
 
   const openMatchDemand = useCallback(
     (demandId: number) => {
-      setMatchMode('demand');
-      setMatchDemandId(demandId);
-      setMatchCandidateId(null);
+      matching.selectTargetAndOpen('demand', demandId);
       navigate('matching');
     },
-    [navigate]
+    [matching, navigate]
   );
 
   const openCandidateDrawer = useCallback(
@@ -190,6 +186,22 @@ function AppShell() {
   ];
 
   const page = route.page;
+
+  // Inform global MatchingContext whether the MatchingPage is currently visible
+  useEffect(() => {
+    matching.setMatchingPageActive(page === 'matching');
+  }, [page, matching]);
+
+  // Compute sidebar live indicator for AI matching
+  const runningMatchingTab =
+    matching.tasks.demand.status === 'running'
+      ? 'demand'
+      : matching.tasks.candidate.status === 'running'
+        ? 'candidate'
+        : null;
+  const sidebarMatchingElapsedSec = runningMatchingTab
+    ? matching.getElapsedSeconds(runningMatchingTab)
+    : 0;
 
   return (
     <div className="min-h-screen flex bg-[#F7F8FA] text-slate-900">
@@ -239,7 +251,29 @@ function AppShell() {
                           {pipelineInFlightCount > 99 ? '99+' : pipelineInFlightCount}
                         </span>
                       )}
-                      {(item.key === 'matching' || item.key === 'dashboard') && unreadAlertsCount > 0 && (
+                      {item.key === 'matching' && runningMatchingTab && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[10px] font-semibold tabular-nums leading-none shrink-0"
+                          title={`后台正在进行${runningMatchingTab === 'demand' ? '岗找人' : '人找岗'}匹配（已耗时 ${sidebarMatchingElapsedSec}s）`}
+                          data-testid="sidebar-matching-running"
+                        >
+                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                          {sidebarMatchingElapsedSec}s
+                        </span>
+                      )}
+                      {item.key === 'matching' && !runningMatchingTab && matching.hasAnyUnseenResult && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-semibold leading-none shrink-0"
+                          title="后台 AI 匹配结果已就绪，点击查看"
+                          data-testid="sidebar-matching-ready"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          结果就绪
+                        </span>
+                      )}
+                      {((item.key === 'matching' && !runningMatchingTab && !matching.hasAnyUnseenResult) ||
+                        item.key === 'dashboard') &&
+                        unreadAlertsCount > 0 && (
                         <span
                           className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-semibold tabular-nums leading-none"
                           title={`有 ${unreadAlertsCount} 条高匹配机会预警`}
@@ -326,9 +360,6 @@ function AppShell() {
         )}
         {page === 'matching' && (
           <MatchingPage
-            initialMode={matchMode}
-            initialCandidateId={matchCandidateId}
-            initialDemandId={matchDemandId}
             onAlertsChanged={refreshAlertsCount}
             onPipelineChanged={refreshPipelineCount}
             onOpenCandidate={openCandidateDrawer}
@@ -354,7 +385,9 @@ function AppShell() {
 export function App() {
   return (
     <ToastProvider>
-      <AppShell />
+      <MatchingProvider>
+        <AppShell />
+      </MatchingProvider>
     </ToastProvider>
   );
 }

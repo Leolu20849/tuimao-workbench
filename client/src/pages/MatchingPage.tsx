@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Sparkles,
   UserCheck,
@@ -22,52 +22,59 @@ import {
   ExternalLink,
   Copy,
   Check,
+  RefreshCw,
+  Clock,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
+  ShieldCheck,
+  Ban,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { openPrintableReportWindow } from '../lib/reportPrint';
 import type { Candidate, ConflictItem, Demand, MatchAlert, MatchResultItem, ReportTemplate } from '../types';
 import { Modal, PriorityBadge, SchoolTag, StatusBadge, useToast } from '../components/ui';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import {
+  formatTimeHHMM,
+  useMatching,
+  type MatchingTab,
+} from '../components/MatchingContext';
 
 export function MatchingPage({
-  initialMode = 'candidate',
-  initialCandidateId,
-  initialDemandId,
   onAlertsChanged,
   onPipelineChanged,
   onOpenCandidate,
   onOpenDemand,
 }: {
-  initialMode?: 'candidate' | 'demand';
-  initialCandidateId?: number | null;
-  initialDemandId?: number | null;
   onAlertsChanged?: () => void;
   onPipelineChanged?: () => void;
   onOpenCandidate?: (candidateId: number) => void;
   onOpenDemand?: (demandId: number) => void;
 }) {
   const { toast } = useToast();
-  const [mode, setMode] = useState<'candidate' | 'demand'>(initialMode);
+  const {
+    activeTab: mode,
+    setActiveTab: setMode,
+    tasks,
+    recommendedStages,
+    selectTarget,
+    selectTargetAndOpen,
+    setIncludeRecommended,
+    setOnlyHardPass,
+    setMinScoreFilter,
+    toggleExpandedCard,
+    startMatch,
+    cancelMatch,
+    getElapsedSeconds,
+    markRecommendationStage,
+  } = useMatching();
+
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [demands, setDemands] = useState<Demand[]>([]);
-  const [selectedCandidateId, setSelectedCandidateId] = useState<number | ''>(initialCandidateId || '');
-  const [selectedDemandId, setSelectedDemandId] = useState<number | ''>(initialDemandId || '');
-  const [includeRecommended, setIncludeRecommended] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  const [errorMsg, setErrorMsg] = useState('');
-  const abortRef = useRef<AbortController | null>(null);
-  const [engineInfo, setEngineInfo] = useState<{
-    mode: string;
-    providerName?: string;
-    latencyMs?: number;
-    scannedCount?: number;
-    excludedCount?: number;
-  } | null>(null);
-  const [results, setResults] = useState<MatchResultItem[]>([]);
-  const [recommendedStages, setRecommendedStages] = useState<Record<string, string>>({});
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<MatchAlert[]>([]);
+  const [reportTemplates, setReportTemplates] = useState<ReportTemplate[]>([]);
 
   // Anti-collision warning modal state
   const [conflictModal, setConflictModal] = useState<{
@@ -87,7 +94,6 @@ export function MatchingPage({
   } | null>(null);
 
   // Report Delivery Modal state (Phase 2C: Word .docx export + blind push + no_ai_comment)
-  const [reportTemplates, setReportTemplates] = useState<ReportTemplate[]>([]);
   const [reportModal, setReportModal] = useState<{
     item: MatchResultItem;
     templateId: number | '';
@@ -98,6 +104,17 @@ export function MatchingPage({
     saving: boolean;
     exporting: boolean;
   } | null>(null);
+
+  const task = tasks[mode];
+  const candidateTask = tasks.candidate;
+  const demandTask = tasks.demand;
+
+  const isRunning = task.status === 'running';
+  const isRunningCurrentSelection = isRunning && task.targetId === task.selectedTargetId;
+  const isRunningOtherTarget = isRunning && task.targetId !== null && task.targetId !== task.selectedTargetId;
+  const elapsedSec = getElapsedSeconds(mode);
+  const candidateElapsedSec = getElapsedSeconds('candidate');
+  const demandElapsedSec = getElapsedSeconds('demand');
 
   const loadAlerts = async () => {
     try {
@@ -120,73 +137,48 @@ export function MatchingPage({
     void loadAlerts();
   }, []);
 
-  useEffect(() => {
-    if (initialCandidateId) {
-      setMode('candidate');
-      setSelectedCandidateId(initialCandidateId);
-      void runMatch('candidate', initialCandidateId);
+  const candidatesById = useMemo(() => {
+    const map = new Map<number, Candidate>();
+    for (const c of candidates) map.set(c.id, c);
+    return map;
+  }, [candidates]);
+
+  const demandsById = useMemo(() => {
+    const map = new Map<number, Demand>();
+    for (const d of demands) map.set(d.id, d);
+    return map;
+  }, [demands]);
+
+  const selectedCandidate =
+    mode === 'candidate' && task.selectedTargetId ? candidatesById.get(task.selectedTargetId) || null : null;
+  const selectedDemand =
+    mode === 'demand' && task.selectedTargetId ? demandsById.get(task.selectedTargetId) || null : null;
+
+  const activeCandidatePoolCount = useMemo(
+    () => candidates.filter((c) => c.status !== '暂不考虑').length,
+    [candidates]
+  );
+
+  const runningTargetLabel = useMemo(() => {
+    if (!task.targetId) return '';
+    if (mode === 'demand') {
+      const d = demandsById.get(task.targetId);
+      return d ? `${d.group_name ? `${d.group_name} · ` : ''}${d.company_name}` : `职位 #${task.targetId}`;
     }
-  }, [initialCandidateId]);
+    const c = candidatesById.get(task.targetId);
+    return c ? c.name : `候选人 #${task.targetId}`;
+  }, [mode, task.targetId, demandsById, candidatesById]);
 
-  useEffect(() => {
-    if (initialDemandId) {
-      setMode('demand');
-      setSelectedDemandId(initialDemandId);
-      void runMatch('demand', initialDemandId);
-    }
-  }, [initialDemandId]);
+  const filteredResults = useMemo(() => {
+    return task.results.filter((item) => {
+      if (task.onlyHardPass && !item.hard_pass) return false;
+      if (task.minScoreFilter > 0 && item.score < task.minScoreFilter) return false;
+      return true;
+    });
+  }, [task.results, task.onlyHardPass, task.minScoreFilter]);
 
-  const runMatch = async (targetMode = mode, overrideId?: number) => {
-    const id = overrideId ?? (targetMode === 'candidate' ? Number(selectedCandidateId) : Number(selectedDemandId));
-    if (!id) {
-      toast('info', targetMode === 'candidate' ? '请先选择一位候选人' : '请先选择一个目标职位');
-      return;
-    }
-
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-
-    setLoading(true);
-    setErrorMsg('');
-    setElapsed(0);
-    setResults([]);
-    setEngineInfo(null);
-
-    const startTs = Date.now();
-    const timer = window.setInterval(() => {
-      setElapsed(Math.round((Date.now() - startTs) / 100) / 10);
-    }, 200);
-
-    try {
-      const res =
-        targetMode === 'candidate'
-          ? await api.matchByCandidate(id, ac.signal, includeRecommended)
-          : await api.matchByDemand(id, ac.signal, includeRecommended);
-      setResults(res.results);
-      setEngineInfo({
-        mode: res.mode,
-        providerName: res.providerName,
-        latencyMs: res.latencyMs,
-        scannedCount: res.scannedCount,
-        excludedCount: res.excludedCount,
-      });
-      if (res.results.length === 0) {
-        toast('info', '暂未匹配到新的合适对象，可勾选「包含已推荐/已淘汰」查看历史记录');
-      }
-    } catch (e: any) {
-      if (e?.name === 'AbortError') {
-        toast('info', '已取消本次匹配');
-      } else {
-        const msg = e?.message || '匹配请求失败';
-        setErrorMsg(msg);
-        toast('error', msg);
-      }
-    } finally {
-      window.clearInterval(timer);
-      setLoading(false);
-      abortRef.current = null;
-    }
+  const handleStartMatch = async (targetMode: MatchingTab = mode) => {
+    await startMatch(targetMode);
   };
 
   const submitRecommend = async (item: MatchResultItem, stage: '待推荐' | '已推荐' = '已推荐', force = false) => {
@@ -202,7 +194,7 @@ export function MatchingPage({
         risk_notes: item.risks.join('；'),
         force,
       });
-      setRecommendedStages((prev) => ({ ...prev, [key]: stage }));
+      markRecommendationStage(item.candidate_id, item.demand_id, stage);
       setConflictModal(null);
       void loadAlerts();
       onPipelineChanged?.();
@@ -263,29 +255,35 @@ export function MatchingPage({
     }
   };
 
-  const candidateOptions: SearchableOption[] = candidates.map((c) => ({
-    value: c.id,
-    label: c.name,
-    badge: c.highest_degree || undefined,
-    tags: c.school_tags || [],
-    sublabel: [c.university, c.current_company, c.current_title, c.location].filter(Boolean).join(' · '),
-    keywords: [c.summary, ...(c.skills || []), ...(c.talent_types || []), c.status].join(' '),
-  }));
+  const candidateOptions: SearchableOption[] = useMemo(
+    () =>
+      candidates.map((c) => ({
+        value: c.id,
+        label: c.name,
+        badge: c.highest_degree || undefined,
+        tags: c.school_tags || [],
+        sublabel: [c.university, c.current_company, c.current_title, c.location].filter(Boolean).join(' · '),
+        keywords: [c.summary, ...(c.skills || []), ...(c.talent_types || []), c.status].join(' '),
+      })),
+    [candidates]
+  );
 
-  const demandOptions: SearchableOption[] = demands.map((d) => ({
-    value: d.id,
-    label: `${d.group_name ? `${d.group_name} · ` : ''}${d.company_name}`,
-    badge: d.priority,
-    tags: [d.category === 'special' ? '新专项' : '非专项', ...(d.location ? [d.location] : [])],
-    sublabel: d.directions || d.requirements || '暂无方向描述',
-    keywords: [d.requirements, d.contact_person, d.school_requirement, d.notes].join(' '),
-  }));
+  const demandOptions: SearchableOption[] = useMemo(
+    () =>
+      demands.map((d) => ({
+        value: d.id,
+        label: `${d.group_name ? `${d.group_name} · ` : ''}${d.company_name}`,
+        badge: d.priority,
+        tags: [d.category === 'special' ? '新专项' : '非专项', ...(d.location ? [d.location] : [])],
+        sublabel: d.directions || d.requirements || '暂无方向描述',
+        keywords: [d.requirements, d.contact_person, d.school_requirement, d.notes].join(' '),
+      })),
+    [demands]
+  );
 
   const openReportModal = (item: MatchResultItem) => {
-    const defaultTpl =
-      reportTemplates.find((t) => t.is_default === 1) || reportTemplates[0];
-    const autoBlind =
-      Boolean(item.confidential_alert) || defaultTpl?.template_type === 'builtin_blind';
+    const defaultTpl = reportTemplates.find((t) => t.is_default === 1) || reportTemplates[0];
+    const autoBlind = Boolean(item.confidential_alert) || defaultTpl?.template_type === 'builtin_blind';
     const initialBody = [
       `## 人岗契合亮点`,
       item.reason || '候选人综合背景与目标岗位高度契合。',
@@ -356,6 +354,13 @@ export function MatchingPage({
     }
   };
 
+  const showResultsSection = !isRunningCurrentSelection && task.status === 'done' && task.engineInfo !== null;
+  const showPrecheckCard =
+    !isRunningCurrentSelection &&
+    task.selectedTargetId !== null &&
+    task.status !== 'done' &&
+    Boolean(selectedDemand || selectedCandidate);
+
   return (
     <div className="p-6 lg:p-8 max-w-[1300px] mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -366,31 +371,53 @@ export function MatchingPage({
           </p>
         </div>
 
-        {/* Mode Switcher */}
+        {/* Mode Switcher — Completely Isolated Tabs (NEVER clears either tab's results!) */}
         <div className="inline-flex p-1 rounded-xl bg-slate-200/70">
           <button
-            onClick={() => {
-              setMode('candidate');
-              setResults([]);
-            }}
+            type="button"
+            data-testid="tab-candidate-to-demands"
+            onClick={() => setMode('candidate')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
               mode === 'candidate' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <UserCheck className="w-3.5 h-3.5" />
-            人找岗（一鱼多吃）
+            <span>人找岗（一鱼多吃）</span>
+            {candidateTask.status === 'running' ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-semibold tabular-nums">
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                {candidateElapsedSec}s
+              </span>
+            ) : candidateTask.hasUnseenResult ? (
+              <span className="w-2 h-2 rounded-full bg-emerald-500" title="后台匹配结果已就绪" />
+            ) : candidateTask.results.length > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold tabular-nums">
+                {candidateTask.results.length}
+              </span>
+            ) : null}
           </button>
           <button
-            onClick={() => {
-              setMode('demand');
-              setResults([]);
-            }}
+            type="button"
+            data-testid="tab-demand-to-candidates"
+            onClick={() => setMode('demand')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
               mode === 'demand' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Briefcase className="w-3.5 h-3.5" />
-            岗找人（库内捞人）
+            <span>岗找人（库内捞人）</span>
+            {demandTask.status === 'running' ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-semibold tabular-nums">
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                {demandElapsedSec}s
+              </span>
+            ) : demandTask.hasUnseenResult ? (
+              <span className="w-2 h-2 rounded-full bg-emerald-500" title="后台匹配结果已就绪" />
+            ) : demandTask.results.length > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold tabular-nums">
+                {demandTask.results.length}
+              </span>
+            ) : null}
           </button>
         </div>
       </div>
@@ -408,11 +435,12 @@ export function MatchingPage({
                   自动预匹配高分机会（{alerts.length} 条未读 · ≥80 分）
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  候选人建档或新增重点需求时后台自动预筛命中，可直接发起深度匹配或一键标记推荐
+                  候选人建档或新增重点需求时后台自动预筛命中，可先预选目标查看（0 Token）或一键标记推荐
                 </div>
               </div>
             </div>
             <button
+              type="button"
               onClick={async () => {
                 await api.markAllAlertsRead();
                 setAlerts([]);
@@ -448,18 +476,18 @@ export function MatchingPage({
                 </div>
                 <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-rose-100">
                   <button
+                    type="button"
                     onClick={() => {
-                      setMode('candidate');
-                      setSelectedCandidateId(al.candidate_id);
-                      void runMatch('candidate', al.candidate_id);
+                      selectTargetAndOpen('candidate', al.candidate_id);
                     }}
                     className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    深度匹配
+                    预选去匹配
                   </button>
                   <div className="flex items-center gap-1">
                     {!al.existing_stage && (
                       <button
+                        type="button"
                         onClick={async () => {
                           try {
                             await api.createRecommendation({
@@ -469,6 +497,7 @@ export function MatchingPage({
                               match_score: al.score,
                               match_reason: al.reasons.join('；'),
                             });
+                            markRecommendationStage(al.candidate_id, al.demand_id, '已推荐');
                             toast('success', `已标记推荐：${al.candidate_name} → ${al.demand_company_name}`);
                             await loadAlerts();
                           } catch (e: any) {
@@ -481,6 +510,7 @@ export function MatchingPage({
                       </button>
                     )}
                     <button
+                      type="button"
                       onClick={async () => {
                         await api.markAlertRead(al.id);
                         setAlerts((prev) => prev.filter((x) => x.id !== al.id));
@@ -499,14 +529,14 @@ export function MatchingPage({
         </div>
       )}
 
-      {/* Selector Bar (Searchable Combobox) */}
+      {/* Selector Bar (Searchable Combobox) — Zero implicit auto-trigger! */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-wrap items-center gap-3">
         {mode === 'candidate' ? (
           <SearchableSelect
             className="flex-1 min-w-[280px]"
             options={candidateOptions}
-            value={selectedCandidateId}
-            onChange={(val) => setSelectedCandidateId(val ? Number(val) : '')}
+            value={task.selectedTargetId ?? ''}
+            onChange={(val) => selectTarget('candidate', val ? Number(val) : null)}
             placeholder="搜索并选择一位候选人（支持姓名 / 院校 / 公司 / 标签）..."
             emptyText="未找到匹配的候选人"
           />
@@ -514,8 +544,8 @@ export function MatchingPage({
           <SearchableSelect
             className="flex-1 min-w-[280px]"
             options={demandOptions}
-            value={selectedDemandId}
-            onChange={(val) => setSelectedDemandId(val ? Number(val) : '')}
+            value={task.selectedTargetId ?? ''}
+            onChange={(val) => selectTarget('demand', val ? Number(val) : null)}
             placeholder="搜索并选择一个在招职位（支持集团 / 公司 / 方向 / 地点）..."
             emptyText="未找到匹配的职位"
           />
@@ -524,93 +554,527 @@ export function MatchingPage({
         <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 select-none cursor-pointer px-2">
           <input
             type="checkbox"
-            checked={includeRecommended}
-            onChange={(e) => setIncludeRecommended(e.target.checked)}
+            checked={task.includeRecommended}
+            disabled={isRunning}
+            onChange={(e) => setIncludeRecommended(mode, e.target.checked)}
             className="rounded border-slate-300"
           />
           包含已推/已淘汰
         </label>
 
-        {loading ? (
+        {isRunning ? (
           <button
-            onClick={() => abortRef.current?.abort()}
+            type="button"
+            data-testid="btn-cancel-match"
+            onClick={() => cancelMatch(mode)}
             className="px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium hover:bg-rose-100 flex items-center gap-2 transition-colors"
           >
             <Loader2 className="w-4 h-4 animate-spin" />
-            取消匹配 ({elapsed.toFixed(1)}s)
+            <span>取消匹配（已耗时 {elapsedSec}s）</span>
           </button>
         ) : (
           <button
-            onClick={() => runMatch()}
-            className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 flex items-center gap-2 transition-colors"
+            type="button"
+            data-testid="btn-start-match"
+            disabled={!task.selectedTargetId}
+            onClick={() => void handleStartMatch(mode)}
+            className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-2 transition-colors"
           >
-            <Sparkles className="w-4 h-4" />
-            开始智能匹配
+            {task.status === 'done' ? <RefreshCw className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
+            <span>{task.status === 'done' ? '重新 AI 匹配' : '开始 AI 匹配'}</span>
           </button>
         )}
       </div>
 
-      {/* Live Loading Progress Card */}
-      {loading && (
-        <div className="bg-white rounded-2xl border border-blue-200/80 p-5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+      {/* Live Loading Progress Card (when running for currently selected target) */}
+      {isRunningCurrentSelection && (
+        <div
+          data-testid="matching-running-banner"
+          className="bg-white rounded-2xl border border-blue-200/90 p-5 flex flex-wrap items-center justify-between gap-4 shadow-2xs"
+        >
+          <div className="flex items-center gap-3.5 min-w-0 flex-1">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
               <Loader2 className="w-5 h-5 animate-spin" />
             </div>
-            <div>
-              <div className="text-xs font-semibold text-slate-900">
-                正在按硬门槛与中文关键词初筛排序，并调用大模型进行深度语义评估...
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900 flex flex-wrap items-center gap-2">
+                <span>正在后台持续匹配中（未重复发起请求）</span>
+                {runningTargetLabel && (
+                  <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[11px] font-medium">
+                    {runningTargetLabel}
+                  </span>
+                )}
               </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                已自动按匹配分优先排序高契合池，避免存量高分人才被截断（最长 90 秒超时保护）
+              <div className="text-[11px] text-slate-500 mt-1">
+                可放心切换左侧菜单栏或切换「人找岗 / 岗找人」Tab，任务将在后台持续完成且耗时连续累计、绝不重算或二次消耗 Token
               </div>
             </div>
           </div>
-          <span className="text-sm font-semibold tabular-nums text-blue-700 bg-blue-50 px-3 py-1 rounded-lg shrink-0">
-            {elapsed.toFixed(1)}s
-          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span
+              data-testid="matching-elapsed-timer"
+              className="text-sm font-semibold tabular-nums text-blue-700 bg-blue-50 border border-blue-200/70 px-3 py-1.5 rounded-lg"
+            >
+              已耗时 {elapsedSec}s
+            </span>
+            <button
+              type="button"
+              onClick={() => cancelMatch(mode)}
+              className="px-3.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-medium transition-colors"
+            >
+              取消匹配
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Notice when ANOTHER target in this same tab is currently running in background */}
+      {isRunningOtherTarget && (
+        <div className="bg-blue-50/70 rounded-2xl border border-blue-200/80 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 text-blue-900">
+            <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+            <span>
+              本 Tab 另有任务 <strong>{runningTargetLabel}</strong> 正在后台匹配中（已耗时{' '}
+              <span className="tabular-nums font-semibold">{elapsedSec}s</span>），已开启单飞锁防止重复消耗 Token。
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (task.targetId) selectTarget(mode, task.targetId);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-700 font-medium hover:bg-blue-50"
+            >
+              切回查看进度
+            </button>
+            <button
+              type="button"
+              onClick={() => cancelMatch(mode)}
+              className="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-medium hover:bg-rose-100"
+            >
+              取消进行中任务
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Cancelled Notice */}
+      {task.status === 'cancelled' && (
+        <div className="bg-amber-50/70 rounded-2xl border border-amber-200/80 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+          <div className="flex items-center gap-2.5">
+            <Ban className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>已手动取消上次 AI 匹配，服务端上游请求已同步中止，避免额外消耗 Token。</span>
+          </div>
+          {task.selectedTargetId && (
+            <button
+              type="button"
+              onClick={() => void handleStartMatch(mode)}
+              className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 inline-flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              重新开始 AI 匹配
+            </button>
+          )}
         </div>
       )}
 
       {/* Error Card */}
-      {errorMsg && !loading && (
-        <div className="bg-rose-50 rounded-2xl border border-rose-200 p-4 flex items-start gap-2.5 text-xs text-rose-800">
-          <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-          <div>
-            <div className="font-semibold">匹配未完成</div>
-            <div className="mt-0.5">{errorMsg}</div>
+      {task.status === 'error' && task.error && (
+        <div className="bg-rose-50 rounded-2xl border border-rose-200 p-4 flex flex-wrap items-start justify-between gap-3 text-xs text-rose-800">
+          <div className="flex items-start gap-2.5">
+            <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">匹配未完成</div>
+              <div className="mt-0.5">{task.error}</div>
+            </div>
+          </div>
+          {task.selectedTargetId && (
+            <button
+              type="button"
+              onClick={() => void handleStartMatch(mode)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-100 font-medium"
+            >
+              重试匹配
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 0-Token Target Summary + Local Precheck Card (shown before user manually starts AI matching) */}
+      {showPrecheckCard && selectedDemand && (
+        <div
+          data-testid="target-summary-card"
+          className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4 shadow-2xs"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-2 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 text-[11px] font-semibold">
+                  已预选目标职位 · 0 Token
+                </span>
+                <PriorityBadge priority={selectedDemand.priority} />
+                <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-600">
+                  {selectedDemand.category === 'special' ? '新专项' : '非专项'}
+                </span>
+                {selectedDemand.location && (
+                  <span className="text-xs text-slate-500">地点：{selectedDemand.location}</span>
+                )}
+              </div>
+              <h2 className="text-base font-semibold text-slate-900">
+                {selectedDemand.group_name ? `${selectedDemand.group_name} · ` : ''}
+                {selectedDemand.company_name}
+              </h2>
+              {selectedDemand.directions && (
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  <strong className="text-slate-900">招聘方向：</strong>
+                  {selectedDemand.directions}
+                </p>
+              )}
+              {selectedDemand.requirements && (
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  <strong className="text-slate-800">核心要求：</strong>
+                  {selectedDemand.requirements}
+                </p>
+              )}
+
+              {/* Hard rule preview pills */}
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {selectedDemand.max_age && (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px]">
+                    年龄 ≤ {selectedDemand.max_age}岁
+                  </span>
+                )}
+                {selectedDemand.min_degree && (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px]">
+                    学历 ≥ {selectedDemand.min_degree}
+                  </span>
+                )}
+                {selectedDemand.school_requirement && (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px]">
+                    院校：{selectedDemand.school_requirement}
+                  </span>
+                )}
+                {selectedDemand.min_overseas_years ? (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px]">
+                    海外 ≥ {selectedDemand.min_overseas_years}年
+                  </span>
+                ) : null}
+                {selectedDemand.salary_max ? (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px]">
+                    预算上限 {selectedDemand.salary_max}W
+                  </span>
+                ) : null}
+                {Boolean(selectedDemand.is_confidential) && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium">
+                    <ShieldAlert className="w-3 h-3" />
+                    保密脱敏红线
+                  </span>
+                )}
+                {Boolean(selectedDemand.no_ai_comment) && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-medium">
+                    <FileWarning className="w-3 h-3" />
+                    评述禁 AI 生成
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col items-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onOpenDemand?.(selectedDemand.id)}
+                className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-600 hover:text-blue-700 hover:border-blue-300 inline-flex items-center gap-1"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                查看完整 JD
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2 text-xs text-slate-600">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-medium text-slate-800">
+                  本地 0-Token 预检就绪：当前人才库可扫描候选人共{' '}
+                  <strong className="tabular-nums text-slate-900">{activeCandidatePoolCount}</strong> 位
+                </span>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  已彻底禁止隐式自动调用大模型，点击右侧按钮开始 AI 匹配，不会自动消耗 Token
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="btn-card-start-match"
+              disabled={isRunning}
+              onClick={() => void handleStartMatch('demand')}
+              className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-45 inline-flex items-center gap-2 shadow-xs transition-colors"
+            >
+              <Sparkles className="w-4 h-4" />
+              开始 AI 匹配（库内捞人）
+            </button>
           </div>
         </div>
       )}
 
-      {/* Engine Mode Info */}
-      {engineInfo && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
-          <span>
-            已扫描 <strong className="text-slate-900 tabular-nums">{engineInfo.scannedCount ?? results.length}</strong> 条候选记录
-            {(engineInfo.excludedCount || 0) > 0 && (
-              <>
-                （已自动过滤 <strong className="text-slate-700 tabular-nums">{engineInfo.excludedCount}</strong> 条已推/已淘汰）
-              </>
-            )}
-            ，精选输出 <strong className="text-slate-900 tabular-nums">{results.length}</strong> 条高匹配方案
-          </span>
-          <span className="tabular-nums">
-            引擎：
-            <strong className="text-slate-700">
-              {engineInfo.mode === 'ai'
-                ? `AI 深度语义 (${engineInfo.providerName}${engineInfo.latencyMs ? ` · ${(engineInfo.latencyMs / 1000).toFixed(1)}s` : ''})`
-                : '本地硬门槛与关键词规则'}
-            </strong>
-          </span>
+      {showPrecheckCard && selectedCandidate && (
+        <div
+          data-testid="target-summary-card"
+          className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4 shadow-2xs"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-2 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 text-[11px] font-semibold">
+                  已预选目标候选人 · 0 Token
+                </span>
+                <StatusBadge status={selectedCandidate.status} />
+                {selectedCandidate.school_tags?.map((t) => (
+                  <SchoolTag key={t} tag={t} />
+                ))}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-2.5">
+                <h2 className="text-base font-semibold text-slate-900">{selectedCandidate.name}</h2>
+                <span className="text-xs text-slate-600">
+                  {[
+                    selectedCandidate.highest_degree,
+                    selectedCandidate.university,
+                    selectedCandidate.current_company,
+                    selectedCandidate.current_title,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px] text-slate-600">
+                {selectedCandidate.age != null && <span>年龄：{selectedCandidate.age}岁</span>}
+                {selectedCandidate.work_years != null && <span>工作：{selectedCandidate.work_years}年</span>}
+                {selectedCandidate.overseas_years ? <span>海外：{selectedCandidate.overseas_years}年</span> : null}
+                {selectedCandidate.location && <span>地点：{selectedCandidate.location}</span>}
+                {(selectedCandidate.expected_salary_text || selectedCandidate.expected_salary_min) && (
+                  <span>
+                    期望薪酬：
+                    {selectedCandidate.expected_salary_text ||
+                      `${selectedCandidate.expected_salary_min ?? '?'}~${selectedCandidate.expected_salary_max ?? '?'}W`}
+                  </span>
+                )}
+              </div>
+              {selectedCandidate.summary && (
+                <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">{selectedCandidate.summary}</p>
+              )}
+              {selectedCandidate.skills && selectedCandidate.skills.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {selectedCandidate.skills.slice(0, 10).map((sk) => (
+                    <span key={sk} className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px]">
+                      {sk}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenCandidate?.(selectedCandidate.id)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-600 hover:text-blue-700 hover:border-blue-300 inline-flex items-center gap-1 shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              查看完整档案
+            </button>
+          </div>
+
+          <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2 text-xs text-slate-600">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-medium text-slate-800">
+                  本地 0-Token 预检就绪：当前在招活跃职位共{' '}
+                  <strong className="tabular-nums text-slate-900">{demands.length}</strong> 个
+                </span>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  已彻底禁止隐式自动调用大模型，点击右侧按钮开始 AI 匹配，不会自动消耗 Token
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="btn-card-start-match"
+              disabled={isRunning}
+              onClick={() => void handleStartMatch('candidate')}
+              className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-45 inline-flex items-center gap-2 shadow-xs transition-colors"
+            >
+              <Sparkles className="w-4 h-4" />
+              开始 AI 匹配（一鱼多吃）
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Empty state when nothing selected yet */}
+      {!task.selectedTargetId && !isRunning && task.status === 'idle' && (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300/90 p-10 text-center space-y-2">
+          <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 mx-auto flex items-center justify-center">
+            {mode === 'candidate' ? <UserCheck className="w-5 h-5" /> : <Briefcase className="w-5 h-5" />}
+          </div>
+          <div className="text-sm font-medium text-slate-800">
+            {mode === 'candidate' ? '请先在上方选择一位候选人' : '请先在上方选择一个目标职位'}
+          </div>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            选择目标后将先展示 0-Token 本地摘要与预检信息；只有点击「开始 AI 匹配」时才会消耗大模型 Token，且「人找岗」与「岗找人」结果独立保留。
+          </p>
+        </div>
+      )}
+
+      {/* Cached Result Banner */}
+      {showResultsSection && task.fromCache && task.cachedAt && (
+        <div
+          data-testid="cached-result-banner"
+          className="bg-indigo-50/70 rounded-2xl border border-indigo-200/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-center gap-2 text-indigo-900">
+            <Clock className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>
+              <strong>缓存结果 · {formatTimeHHMM(task.cachedAt)} 生成</strong>
+              <span className="text-indigo-700/85 ml-1.5">
+                本次切换直接命中当前会话缓存（零 Token 消耗），如需按最新简历/职位重算可手动重跑
+              </span>
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="btn-rerun-from-cache"
+            onClick={() => void handleStartMatch(mode)}
+            className="px-3.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100/70 font-medium inline-flex items-center gap-1.5 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            重新 AI 匹配
+          </button>
+        </div>
+      )}
+
+      {/* Engine Mode Meta Info + Per-Tab Filter Controls */}
+      {showResultsSection && task.engineInfo && (
+        <div className="space-y-3">
+          <div
+            data-testid="matching-meta-bar"
+            className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1"
+          >
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>
+                已扫描 <strong className="text-slate-900 tabular-nums">{task.engineInfo.scannedCount}</strong> 条候选记录
+              </span>
+              <span>·</span>
+              <span>
+                硬门槛全通过 <strong className="text-emerald-700 tabular-nums">{task.engineInfo.hardPassCount}</strong> 条
+              </span>
+              {(task.engineInfo.excludedCount || 0) > 0 && (
+                <>
+                  <span>·</span>
+                  <span>
+                    已过滤已推/淘汰 <strong className="text-slate-700 tabular-nums">{task.engineInfo.excludedCount}</strong> 条
+                  </span>
+                </>
+              )}
+              <span>·</span>
+              <span>
+                精选输出 <strong className="text-slate-900 tabular-nums">{task.results.length}</strong> 条
+              </span>
+            </span>
+            <span className="tabular-nums flex items-center gap-2">
+              {task.cachedAt && (
+                <span className="text-[11px] text-slate-400">
+                  {task.fromCache ? `缓存 · ${formatTimeHHMM(task.cachedAt)}` : `${formatTimeHHMM(task.cachedAt)} 生成`}
+                </span>
+              )}
+              <span>
+                引擎：
+                <strong className="text-slate-700">
+                  {task.engineInfo.mode === 'ai'
+                    ? `AI 深度语义 (${task.engineInfo.providerName}${
+                        task.engineInfo.latencyMs ? ` · ${(task.engineInfo.latencyMs / 1000).toFixed(1)}s` : ''
+                      })`
+                    : `本地硬门槛与关键词规则${
+                        task.engineInfo.latencyMs ? ` · ${(task.engineInfo.latencyMs / 1000).toFixed(1)}s` : ''
+                      }`}
+                </strong>
+              </span>
+            </span>
+          </div>
+
+          {task.results.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200/80 px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 text-slate-500 font-medium">
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  结果筛选：
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setOnlyHardPass(mode, !task.onlyHardPass)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    task.onlyHardPass
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  仅看硬门槛通过
+                </button>
+                <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">
+                  {([0, 70, 80] as const).map((threshold) => (
+                    <button
+                      key={threshold}
+                      type="button"
+                      onClick={() => setMinScoreFilter(mode, threshold)}
+                      className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        task.minScoreFilter === threshold
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {threshold === 0 ? '全部分数' : `≥${threshold}分`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <span className="text-[11px] text-slate-400 tabular-nums">
+                当前展示 {filteredResults.length} / {task.results.length} 条
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Empty Results Notice (after matching finished with 0 results or all filtered out) */}
+      {showResultsSection && filteredResults.length === 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center space-y-2">
+          <div className="text-sm font-medium text-slate-700">
+            {task.results.length === 0
+              ? '暂未匹配到符合条件的推荐方案'
+              : '当前筛选条件下暂无结果，可放宽分数或硬门槛筛选'}
+          </div>
+          {task.results.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyHardPass(mode, false);
+                setMinScoreFilter(mode, 0);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700"
+            >
+              重置筛选条件
+            </button>
+          )}
         </div>
       )}
 
       {/* Results List */}
-      {results.length > 0 && (
-        <div className="space-y-3.5">
-          {results.map((item, idx) => {
+      {showResultsSection && filteredResults.length > 0 && (
+        <div data-testid="matching-results-list" className="space-y-3.5">
+          {filteredResults.map((item, idx) => {
             const key = `${item.candidate_id}-${item.demand_id}`;
+            const isExpanded = task.expandedKeys.includes(key);
             const activeRecStage = recommendedStages[key] || item.existing_recommendation_stage || null;
             const isShortlisted = activeRecStage === '待推荐';
             const isAdvancedRec = Boolean(activeRecStage && activeRecStage !== '待推荐');
@@ -620,10 +1084,13 @@ export function MatchingPage({
                 : item.score >= 70
                   ? 'bg-blue-50 text-blue-700 border-blue-200'
                   : 'bg-amber-50 text-amber-700 border-amber-200';
+            const detailDemand = demandsById.get(item.demand_id);
+            const detailCandidate = candidatesById.get(item.candidate_id);
 
             return (
               <div
                 key={`${key}-${idx}`}
+                data-testid="match-result-card"
                 className="bg-white rounded-2xl border border-slate-200/80 p-5 hover:border-slate-300 transition-all"
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
@@ -734,11 +1201,78 @@ export function MatchingPage({
                           ))}
                         </div>
                       )}
+
+                      {/* Expandable detail panel (state persisted per tab!) */}
+                      {isExpanded && (
+                        <div className="mt-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-600 space-y-1.5">
+                          {mode === 'candidate' && detailDemand ? (
+                            <>
+                              {detailDemand.requirements && (
+                                <div>
+                                  <strong className="text-slate-800">岗位要求：</strong>
+                                  {detailDemand.requirements}
+                                </div>
+                              )}
+                              {detailDemand.notes && (
+                                <div>
+                                  <strong className="text-slate-800">客户备注：</strong>
+                                  {detailDemand.notes}
+                                </div>
+                              )}
+                              {detailDemand.contact_person && (
+                                <div>
+                                  <strong className="text-slate-800">对接人：</strong>
+                                  {detailDemand.contact_person}
+                                </div>
+                              )}
+                            </>
+                          ) : mode === 'demand' && detailCandidate ? (
+                            <>
+                              <div>
+                                <strong className="text-slate-800">现职背景：</strong>
+                                {[detailCandidate.current_company, detailCandidate.current_title, detailCandidate.location]
+                                  .filter(Boolean)
+                                  .join(' · ') || '暂无'}
+                              </div>
+                              <div>
+                                <strong className="text-slate-800">核心参数：</strong>
+                                {[
+                                  detailCandidate.age != null ? `${detailCandidate.age}岁` : '',
+                                  detailCandidate.work_years != null ? `工作${detailCandidate.work_years}年` : '',
+                                  detailCandidate.overseas_years ? `海外${detailCandidate.overseas_years}年` : '',
+                                  detailCandidate.expected_salary_text ||
+                                    (detailCandidate.expected_salary_min
+                                      ? `期望${detailCandidate.expected_salary_min}~${detailCandidate.expected_salary_max ?? '?'}W`
+                                      : ''),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ') || '暂无'}
+                              </div>
+                              {detailCandidate.summary && (
+                                <div>
+                                  <strong className="text-slate-800">简历摘要：</strong>
+                                  {detailCandidate.summary}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="text-slate-500">暂无更多补充摘要，可点击右侧「详情」查看完整档案。</div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
                   {/* Action buttons */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0 lg:justify-end">
+                    <button
+                      type="button"
+                      onClick={() => toggleExpandedCard(mode, key)}
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium inline-flex items-center gap-1 transition-colors"
+                    >
+                      {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      {isExpanded ? '收起' : '摘要'}
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -839,10 +1373,7 @@ export function MatchingPage({
                         ? {
                             ...prev,
                             templateId: nextId,
-                            blindMode:
-                              tpl?.template_type === 'builtin_blind'
-                                ? true
-                                : prev.blindMode,
+                            blindMode: tpl?.template_type === 'builtin_blind' ? true : prev.blindMode,
                           }
                         : prev
                     );
@@ -900,7 +1431,9 @@ export function MatchingPage({
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-medium text-slate-600">推荐报告正文（支持 Markdown 标题与要点，导出 Word 自动排版）</label>
+                <label className="text-[11px] font-medium text-slate-600">
+                  推荐报告正文（支持 Markdown 标题与要点，导出 Word 自动排版）
+                </label>
                 <button
                   type="button"
                   disabled={reportModal.generating}
@@ -1094,9 +1627,7 @@ export function MatchingPage({
                     </div>
                     <span className="text-[11px] text-slate-500 tabular-nums">{c.updated_at}</span>
                   </div>
-                  <p className={c.is_rejected ? 'text-rose-700 font-medium' : 'text-amber-900'}>
-                    {c.message}
-                  </p>
+                  <p className={c.is_rejected ? 'text-rose-700 font-medium' : 'text-amber-900'}>{c.message}</p>
                 </div>
               ))}
             </div>

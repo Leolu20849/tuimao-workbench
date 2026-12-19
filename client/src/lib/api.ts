@@ -523,6 +523,7 @@ export const api = {
       providerName?: string;
       latencyMs?: number;
       scannedCount?: number;
+      hardPassCount?: number;
       excludedCount?: number;
       results: MatchResultItem[];
     }>(`/api/matching/candidate/${candidateId}`, {
@@ -537,6 +538,7 @@ export const api = {
       providerName?: string;
       latencyMs?: number;
       scannedCount?: number;
+      hardPassCount?: number;
       excludedCount?: number;
       results: MatchResultItem[];
     }>(`/api/matching/demand/${demandId}`, {
