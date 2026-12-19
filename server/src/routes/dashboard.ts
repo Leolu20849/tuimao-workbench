@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { db, getSetting } from '../db/database.js';
+import { classifyTaskBucket, scanAndGenerateTasks } from '../services/taskEngine.js';
 
 export const dashboardRouter = Router();
 
@@ -11,7 +12,75 @@ function getTodayDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
+export type CheckinChannel = 'boss' | 'liepin' | 'linkedin' | 'maimai' | 'wechat' | 'other';
+
+export function incrementDailyCheckin(
+  channel: CheckinChannel,
+  delta = 1,
+  dateStr = getTodayDateString()
+): {
+  checkin_date: string;
+  boss_count: number;
+  liepin_count: number;
+  linkedin_count: number;
+  maimai_count: number;
+  wechat_count: number;
+  target_count: number;
+  total: number;
+  note: string;
+} {
+  const targetCount = Number(getSetting('daily_outreach_target', '50')) || 50;
+  const existing = db.prepare('SELECT * FROM daily_checkins WHERE checkin_date = ?').get(dateStr) as any;
+
+  let boss = existing?.boss_count || 0;
+  let liepin = existing?.liepin_count || 0;
+  let linkedin = existing?.linkedin_count || 0;
+  let maimai = existing?.maimai_count || 0;
+  let wechat = existing?.wechat_count || 0;
+  const note = existing?.note || '';
+
+  if (channel === 'boss') boss = Math.max(0, boss + delta);
+  else if (channel === 'liepin') liepin = Math.max(0, liepin + delta);
+  else if (channel === 'linkedin') linkedin = Math.max(0, linkedin + delta);
+  else if (channel === 'maimai') maimai = Math.max(0, maimai + delta);
+  else wechat = Math.max(0, wechat + delta); // wechat or other
+
+  db.prepare(`
+    INSERT INTO daily_checkins (
+      checkin_date, boss_count, liepin_count, linkedin_count, maimai_count, wechat_count,
+      target_count, note, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+    ON CONFLICT(checkin_date) DO UPDATE SET
+      boss_count = excluded.boss_count,
+      liepin_count = excluded.liepin_count,
+      linkedin_count = excluded.linkedin_count,
+      maimai_count = excluded.maimai_count,
+      wechat_count = excluded.wechat_count,
+      target_count = excluded.target_count,
+      updated_at = datetime('now', 'localtime')
+  `).run(dateStr, boss, liepin, linkedin, maimai, wechat, targetCount, note);
+
+  return {
+    checkin_date: dateStr,
+    boss_count: boss,
+    liepin_count: liepin,
+    linkedin_count: linkedin,
+    maimai_count: maimai,
+    wechat_count: wechat,
+    target_count: targetCount,
+    total: boss + liepin + linkedin + maimai + wechat,
+    note,
+  };
+}
+
 dashboardRouter.get('/', (_req, res) => {
+  // Lightweight auto-rule refresh for stale demands / client feedback nudges
+  try {
+    scanAndGenerateTasks({ notify: false });
+  } catch {
+    // non-fatal
+  }
+
   const today = getTodayDateString();
   const targetCount = Number(getSetting('daily_outreach_target', '50')) || 50;
 
@@ -25,6 +94,8 @@ dashboardRouter.get('/', (_req, res) => {
       boss_count: 0,
       liepin_count: 0,
       linkedin_count: 0,
+      maimai_count: 0,
+      wechat_count: 0,
       target_count: targetCount,
       note: '',
     };
@@ -47,7 +118,9 @@ dashboardRouter.get('/', (_req, res) => {
 
   // Funnel stats
   const totalOutreachRow = db
-    .prepare('SELECT COALESCE(SUM(boss_count + liepin_count + linkedin_count), 0) as total FROM daily_checkins')
+    .prepare(
+      'SELECT COALESCE(SUM(boss_count + liepin_count + linkedin_count + COALESCE(maimai_count, 0) + COALESCE(wechat_count, 0)), 0) as total FROM daily_checkins'
+    )
     .get() as { total: number };
   const totalCandidatesRow = db
     .prepare('SELECT COUNT(*) as c FROM candidates WHERE deleted_at IS NULL')
@@ -84,8 +157,11 @@ dashboardRouter.get('/', (_req, res) => {
   // Recent 14 days outreach history
   const checkinHistory = db
     .prepare(`
-      SELECT checkin_date, boss_count, liepin_count, linkedin_count, target_count,
-             (boss_count + liepin_count + linkedin_count) as total
+      SELECT checkin_date, boss_count, liepin_count, linkedin_count,
+             COALESCE(maimai_count, 0) as maimai_count,
+             COALESCE(wechat_count, 0) as wechat_count,
+             target_count,
+             (boss_count + liepin_count + linkedin_count + COALESCE(maimai_count, 0) + COALESCE(wechat_count, 0)) as total
       FROM daily_checkins
       ORDER BY checkin_date DESC
       LIMIT 14
@@ -110,11 +186,43 @@ dashboardRouter.get('/', (_req, res) => {
     .prepare(`SELECT COUNT(*) as c FROM model_providers WHERE enabled = 1 AND api_key != ''`)
     .get() as { c: number };
 
+  // Unread background pre-match alerts count
+  const unreadAlertsRow = db
+    .prepare(`
+      SELECT COUNT(*) as c
+      FROM match_alerts a
+      JOIN candidates c ON c.id = a.candidate_id AND c.deleted_at IS NULL
+      JOIN demands d ON d.id = a.demand_id AND d.deleted_at IS NULL AND d.priority != '已停止'
+      WHERE a.is_read = 0
+    `)
+    .get() as { c: number };
+
+  // Active tasks summary counts
+  const activeTaskRows = db
+    .prepare(`SELECT due_at FROM follow_up_tasks WHERE status IN ('pending', 'snoozed')`)
+    .all() as Array<{ due_at: string }>;
+  const now = new Date();
+  const tasksSummary = { overdue: 0, today: 0, upcoming: 0, total: activeTaskRows.length };
+  for (const t of activeTaskRows) {
+    const b = classifyTaskBucket(t.due_at, now);
+    tasksSummary[b]++;
+  }
+
+  const maimaiCount = checkin.maimai_count || 0;
+  const wechatCount = checkin.wechat_count || 0;
+
   res.json({
     today: {
       ...checkin,
+      maimai_count: maimaiCount,
+      wechat_count: wechatCount,
       target_count: targetCount,
-      total: (checkin.boss_count || 0) + (checkin.liepin_count || 0) + (checkin.linkedin_count || 0),
+      total:
+        (checkin.boss_count || 0) +
+        (checkin.liepin_count || 0) +
+        (checkin.linkedin_count || 0) +
+        maimaiCount +
+        wechatCount,
     },
     funnel: {
       outreach_total: totalOutreachRow.total || 0,
@@ -129,6 +237,8 @@ dashboardRouter.get('/', (_req, res) => {
     checkinHistory,
     recentActivities,
     hasConfiguredModel: configuredProviders.c > 0,
+    unreadAlertsCount: unreadAlertsRow?.c || 0,
+    tasksSummary,
   });
 });
 
@@ -143,37 +253,49 @@ dashboardRouter.post('/checkin', (req, res) => {
   let boss = existing?.boss_count || 0;
   let liepin = existing?.liepin_count || 0;
   let linkedin = existing?.linkedin_count || 0;
-  let note = req.body.note !== undefined ? String(req.body.note) : existing?.note || '';
+  let maimai = existing?.maimai_count || 0;
+  let wechat = existing?.wechat_count || 0;
+  const note = req.body.note !== undefined ? String(req.body.note) : existing?.note || '';
 
   if (req.body.channel && typeof req.body.delta === 'number') {
     if (req.body.channel === 'boss') boss = Math.max(0, boss + req.body.delta);
     if (req.body.channel === 'liepin') liepin = Math.max(0, liepin + req.body.delta);
     if (req.body.channel === 'linkedin') linkedin = Math.max(0, linkedin + req.body.delta);
+    if (req.body.channel === 'maimai') maimai = Math.max(0, maimai + req.body.delta);
+    if (req.body.channel === 'wechat' || req.body.channel === 'other') wechat = Math.max(0, wechat + req.body.delta);
   } else {
     if (typeof req.body.boss_count === 'number') boss = Math.max(0, req.body.boss_count);
     if (typeof req.body.liepin_count === 'number') liepin = Math.max(0, req.body.liepin_count);
     if (typeof req.body.linkedin_count === 'number') linkedin = Math.max(0, req.body.linkedin_count);
+    if (typeof req.body.maimai_count === 'number') maimai = Math.max(0, req.body.maimai_count);
+    if (typeof req.body.wechat_count === 'number') wechat = Math.max(0, req.body.wechat_count);
   }
 
   db.prepare(`
-    INSERT INTO daily_checkins (checkin_date, boss_count, liepin_count, linkedin_count, target_count, note, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+    INSERT INTO daily_checkins (
+      checkin_date, boss_count, liepin_count, linkedin_count, maimai_count, wechat_count,
+      target_count, note, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
     ON CONFLICT(checkin_date) DO UPDATE SET
       boss_count = excluded.boss_count,
       liepin_count = excluded.liepin_count,
       linkedin_count = excluded.linkedin_count,
+      maimai_count = excluded.maimai_count,
+      wechat_count = excluded.wechat_count,
       target_count = excluded.target_count,
       note = excluded.note,
       updated_at = datetime('now', 'localtime')
-  `).run(today, boss, liepin, linkedin, targetCount, note);
+  `).run(today, boss, liepin, linkedin, maimai, wechat, targetCount, note);
 
   res.json({
     checkin_date: today,
     boss_count: boss,
     liepin_count: liepin,
     linkedin_count: linkedin,
+    maimai_count: maimai,
+    wechat_count: wechat,
     target_count: targetCount,
-    total: boss + liepin + linkedin,
+    total: boss + liepin + linkedin + maimai + wechat,
     note,
   });
 });

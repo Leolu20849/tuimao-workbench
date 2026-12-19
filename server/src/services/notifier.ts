@@ -3,14 +3,23 @@ import { db, getSetting } from '../db/database.js';
 
 let lastTriggeredKey = '';
 
+export function escapeAppleScriptString(raw: string): string {
+  return String(raw || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
+}
+
 export function sendMacNotification(title: string, message: string): Promise<boolean> {
   return new Promise((resolve) => {
     if (process.platform !== 'darwin') {
       resolve(false);
       return;
     }
-    const safeTitle = title.replace(/"/g, '\\"');
-    const safeMessage = message.replace(/"/g, '\\"');
+    const safeTitle = escapeAppleScriptString(title);
+    const safeMessage = escapeAppleScriptString(message);
     const script = `display notification "${safeMessage}" with title "${safeTitle}" sound name "Glass"`;
     execFile('osascript', ['-e', script], (err) => {
       resolve(!err);
@@ -49,10 +58,18 @@ export function startReminderScheduler(): void {
 
     const target = Number(getSetting('daily_outreach_target', '50')) || 50;
     const row = db
-      .prepare('SELECT boss_count, liepin_count, linkedin_count FROM daily_checkins WHERE checkin_date = ?')
-      .get(today) as { boss_count: number; liepin_count: number; linkedin_count: number } | undefined;
+      .prepare('SELECT boss_count, liepin_count, linkedin_count, maimai_count, wechat_count FROM daily_checkins WHERE checkin_date = ?')
+      .get(today) as
+      | { boss_count: number; liepin_count: number; linkedin_count: number; maimai_count: number; wechat_count: number }
+      | undefined;
 
-    const done = row ? row.boss_count + row.liepin_count + row.linkedin_count : 0;
+    const done = row
+      ? (row.boss_count || 0) +
+        (row.liepin_count || 0) +
+        (row.linkedin_count || 0) +
+        (row.maimai_count || 0) +
+        (row.wechat_count || 0)
+      : 0;
 
     const gapCountRow = db
       .prepare(`
