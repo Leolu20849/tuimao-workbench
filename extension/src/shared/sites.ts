@@ -1,4 +1,4 @@
-import type { Channel, SiteInfo } from './types.ts';
+import type { Channel, SiteId, SiteInfo } from './types.ts';
 
 const RESTRICTED_PREFIXES = [
   'chrome://',
@@ -21,6 +21,74 @@ export function normalizeApiBase(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return 'http://127.0.0.1:3888';
   return trimmed.replace(/\/+$/, '');
+}
+
+export function getWorkbenchSettingsUrl(apiBase: string): string {
+  return `${normalizeApiBase(apiBase)}/#/settings`;
+}
+
+export function getWorkbenchCandidateUrl(apiBase: string, candidateId: number | string): string {
+  return `${normalizeApiBase(apiBase)}/#/candidates/${encodeURIComponent(String(candidateId))}`;
+}
+
+export function getWorkbenchDemandUrl(apiBase: string, demandId: number | string): string {
+  return `${normalizeApiBase(apiBase)}/#/demands/${encodeURIComponent(String(demandId))}`;
+}
+
+export function isNonProfileListingUrl(url: string | undefined | null, siteId: SiteId): boolean {
+  if (!url) return false;
+  let pathname = '';
+  let search = '';
+  try {
+    const parsed = new URL(url);
+    pathname = parsed.pathname.toLowerCase();
+    search = parsed.search.toLowerCase();
+  } catch {
+    return false;
+  }
+
+  const trimmedPath = pathname.replace(/\/+$/, '') || '/';
+
+  if (siteId === 'linkedin') {
+    if (pathname.includes('mock-linkedin')) return false;
+    if (/^\/in\/[^/]+/i.test(pathname) || /^\/talent\/profile\//i.test(pathname)) return false;
+    return (
+      trimmedPath === '/' ||
+      /^\/(feed|jobs|mynetwork|messaging|notifications|search|company|school|learning)\b/i.test(pathname)
+    );
+  }
+
+  if (siteId === 'boss') {
+    return (
+      trimmedPath === '/' ||
+      /^\/web\/boss\/(index|job|data|setting|message)\b/i.test(pathname) ||
+      /^\/web\/geek\/(jobs|recommend|chat)\b/i.test(pathname)
+    );
+  }
+
+  if (siteId === 'liepin') {
+    return (
+      trimmedPath === '/' ||
+      /^\/(zhaopin|search|home|jobs|message|company)\b/i.test(pathname)
+    );
+  }
+
+  if (siteId === 'maimai') {
+    return (
+      trimmedPath === '/' ||
+      /^\/(feed|gossip|jobs|company|web\/feed|web\/search)\b/i.test(pathname)
+    );
+  }
+
+  if (siteId === 'scholar') {
+    if (pathname.includes('/citations') && search.includes('user=')) return false;
+    if (pathname === '/scholar' || (trimmedPath === '/' && url.includes('scholar.google.'))) {
+      return true;
+    }
+    return false;
+  }
+
+  return false;
 }
 
 const ACADEMIC_HOST_PATTERNS: RegExp[] = [

@@ -1,17 +1,31 @@
 import {
+  cleanCompanyName,
   cleanInline,
+  cleanJobTitle,
+  cleanPunctuation,
+  cleanText,
+  estimateYearsFromDateRanges,
   parseAge,
   parseDegree,
   parseEmail,
   parseLocation,
   parseOverseasYears,
   parsePhone,
+  parseSalary,
   parseUniversity,
+  parseWechat,
   parseWorkYears,
   stripCandidateNameNoise,
   truncateRawText,
 } from '../../shared/parsers.ts';
-import { queryAllTexts, queryFirstText, type AdapterContext, type PartialCandidateFields, type SiteAdapter } from '../types.ts';
+import {
+  evaluateProfileDetection,
+  queryAllTexts,
+  queryFirstText,
+  type AdapterContext,
+  type PartialCandidateFields,
+  type SiteAdapter,
+} from '../types.ts';
 
 export interface ScholarSnapshot {
   url: string;
@@ -26,12 +40,13 @@ export interface ScholarSnapshot {
 }
 
 function extractAcademicTitle(text: string): string {
-  const cnMatch = text.match(
-    /(讲席教授|特聘教授|长聘教授|博士生导师|研究员|副研究员|教授|副教授|助理教授|博士后|院长|副院长|首席科学家)/
+  const cleaned = cleanText(text);
+  const cnMatch = cleaned.match(
+    /(讲席教授|特聘教授|长聘教授|长聘副教授|博士生导师|研究员|副研究员|教授|副教授|助理教授|博士后|院长|副院长|首席科学家)/
   );
   if (cnMatch) return cnMatch[1];
 
-  const enMatch = text.match(
+  const enMatch = cleaned.match(
     /\b(Chair Professor|Distinguished Professor|Full Professor|Associate Professor|Assistant Professor|Professor|Principal Investigator|Research Scientist|Postdoctoral Fellow|Postdoc|Ph\.?D\.?\s+Candidate)\b/i
   );
   if (enMatch) return enMatch[1];
@@ -45,27 +60,36 @@ function splitAffiliation(raw: string): { title: string; institution: string } {
   // "Professor of Computer Science, Stanford University" or "清华大学 计算机系 教授"
   const commaParts = cleaned.split(/[,，|｜]/).map((s) => s.trim()).filter(Boolean);
   if (commaParts.length >= 2) {
-    const title = extractAcademicTitle(cleaned) || commaParts[0].slice(0, 60);
+    const title = extractAcademicTitle(cleaned) || cleanJobTitle(commaParts[0]);
     const inst =
-      commaParts.find((p) => /大学|学院|研究院|科学院|University|Institute|Lab|College|School|ETH|MIT/i.test(p)) ||
-      commaParts[commaParts.length - 1];
-    return { title: title.slice(0, 60), institution: inst.slice(0, 80) };
+      commaParts.find((p) =>
+        /大学|学院|研究院|科学院|University|Institute|Lab|College|School|ETH|MIT/i.test(p)
+      ) || commaParts[commaParts.length - 1];
+    return {
+      title: cleanJobTitle(title),
+      institution: cleanCompanyName(inst),
+    };
   }
 
   return {
     title: extractAcademicTitle(cleaned),
-    institution: parseUniversity(cleaned) || cleaned.slice(0, 80),
+    institution: parseUniversity(cleaned) || cleanCompanyName(cleaned),
   };
 }
 
 export function parseScholarSnapshot(snap: ScholarSnapshot): PartialCandidateFields {
+  const cleanedSelection = cleanText(snap.selectionText);
+  const cleanedBody = cleanText(snap.bodyText);
+  const cleanedInterests = snap.interestTags.map((t) => cleanInline(t)).filter(Boolean);
+  const cleanedPapers = snap.paperTitles.map((t) => cleanInline(t)).filter(Boolean);
+
   const allText = [
-    snap.selectionText,
-    snap.nameText,
-    snap.affiliationText,
-    snap.interestTags.join(', '),
-    snap.metaDescription,
-    snap.bodyText,
+    cleanedSelection,
+    cleanInline(snap.nameText),
+    cleanInline(snap.affiliationText),
+    cleanedInterests.join(', '),
+    cleanInline(snap.metaDescription),
+    cleanedBody,
   ]
     .filter(Boolean)
     .join('\n');
@@ -73,7 +97,10 @@ export function parseScholarSnapshot(snap: ScholarSnapshot): PartialCandidateFie
   let name = stripCandidateNameNoise(snap.nameText);
   if (!name && snap.pageTitle) {
     name = stripCandidateNameNoise(
-      snap.pageTitle.replace(/\s*[-–|｜].*(Google Scholar|清华大学|北京大学|University|Faculty|Home|个人主页|师资).*$/i, '')
+      snap.pageTitle.replace(
+        /\s*[-–|｜].*(Google Scholar|清华大学|北京大学|University|Faculty|Home|个人主页|师资).*$/i,
+        ''
+      )
     );
   }
 
@@ -83,41 +110,63 @@ export function parseScholarSnapshot(snap: ScholarSnapshot): PartialCandidateFie
   const current_company = institution || university;
 
   let degree = parseDegree(allText);
-  if (!degree && /(教授|研究员|博导|Professor|Principal Investigator|Faculty)/i.test(`${current_title} ${snap.affiliationText}`)) {
+  if (
+    !degree &&
+    /(教授|研究员|博导|Professor|Principal Investigator|Faculty)/i.test(
+      `${current_title} ${snap.affiliationText}`
+    )
+  ) {
     degree = '博士';
   }
 
   const researchSummaryParts: string[] = [];
-  if (snap.interestTags.length > 0) {
-    researchSummaryParts.push(`研究方向：${snap.interestTags.slice(0, 8).join(' / ')}`);
+  if (cleanedInterests.length > 0) {
+    researchSummaryParts.push(`研究方向：${cleanedInterests.slice(0, 8).join(' / ')}`);
   } else {
-    const dirMatch = snap.bodyText.match(/(?:研究方向|研究领域|Research Interests?)[:：\s]*([^\n]{4,180})/i);
+    const dirMatch = cleanedBody.match(/(?:研究方向|研究领域|Research Interests?)[:：\s]*([^\n]{4,180})/i);
     if (dirMatch) {
-      researchSummaryParts.push(`研究方向：${cleanInline(dirMatch[1])}`);
+      researchSummaryParts.push(`研究方向：${cleanPunctuation(dirMatch[1])}`);
     }
   }
-  if (snap.paperTitles.length > 0) {
-    researchSummaryParts.push(`代表论文：${snap.paperTitles.slice(0, 2).join('；')}`);
+  if (cleanedPapers.length > 0) {
+    researchSummaryParts.push(`代表论文：${cleanedPapers.slice(0, 2).join('；')}`);
   }
 
-  const rawSource = snap.selectionText.trim() ? snap.selectionText : snap.bodyText;
+  const selectionUsed = Boolean(cleanedSelection);
+  const rawSource = selectionUsed ? cleanedSelection : cleanedBody;
 
-  return {
+  const baseFields: PartialCandidateFields = {
     name,
     current_company,
     current_title,
     university,
     degree,
     age: parseAge(allText),
-    work_years: parseWorkYears(allText),
+    work_years: parseWorkYears(allText) ?? estimateYearsFromDateRanges([cleanedBody]),
     overseas_years: parseOverseasYears(allText),
+    expected_salary: parseSalary(allText),
     location: parseLocation(allText),
     email: parseEmail(allText),
     phone: parsePhone(allText),
+    wechat: parseWechat(allText),
     summary: cleanInline(researchSummaryParts.join(' | ') || snap.metaDescription).slice(0, 500),
     raw_text: truncateRawText(rawSource),
-    selectionUsed: Boolean(snap.selectionText.trim()),
+    selectionUsed,
     fontObfuscationDetected: false,
+  };
+
+  const detection = evaluateProfileDetection(baseFields, {
+    siteId: 'scholar',
+    url: snap.url,
+    selectionUsed,
+    bodyLength: cleanedBody.length,
+  });
+
+  return {
+    ...baseFields,
+    name: detection.sanitizedName,
+    isProfileDetected: detection.isProfileDetected,
+    profileHint: detection.profileHint,
   };
 }
 

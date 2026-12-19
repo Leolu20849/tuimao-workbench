@@ -21,7 +21,7 @@ export function ConflictBanner({
   const candidates = [...conflict.exactMatches, ...conflict.possibleMatches];
 
   return (
-    <section className="rounded-xl bg-amber-50 border-2 border-amber-400 p-3 space-y-2.5 shadow-sm">
+    <section className="animate-fade-in rounded-xl bg-amber-50 border border-amber-300 border-l-[3px] border-l-amber-500 p-3 space-y-2.5 shadow-[0_2px_6px_rgba(245,158,11,0.12)]">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {
   detectSiteFromUrl,
   getChannelCheckinLabel,
+  getWorkbenchCandidateUrl,
+  getWorkbenchDemandUrl,
+  getWorkbenchSettingsUrl,
+  isNonProfileListingUrl,
   isRestrictedUrl,
   normalizeApiBase,
 } from '../src/shared/sites.ts';
@@ -81,4 +85,42 @@ test('normalizeApiBase trims trailing slashes and defaults to 127.0.0.1:3888', (
   assert.equal(normalizeApiBase('  '), 'http://127.0.0.1:3888');
   assert.equal(getChannelCheckinLabel('boss'), 'BOSS直聘');
   assert.equal(getChannelCheckinLabel('linkedin'), '领英');
+});
+
+test('workbench deep-link builders generate hash URLs for settings, candidates, and demands', () => {
+  assert.equal(
+    getWorkbenchSettingsUrl('http://127.0.0.1:3888/'),
+    'http://127.0.0.1:3888/#/settings'
+  );
+  assert.equal(
+    getWorkbenchSettingsUrl(''),
+    'http://127.0.0.1:3888/#/settings'
+  );
+  assert.equal(
+    getWorkbenchCandidateUrl('http://127.0.0.1:3888///', 42),
+    'http://127.0.0.1:3888/#/candidates/42'
+  );
+  assert.equal(
+    getWorkbenchDemandUrl('http://localhost:3888', 7),
+    'http://localhost:3888/#/demands/7'
+  );
+});
+
+test('isNonProfileListingUrl distinguishes feed/search pages from single-profile pages', () => {
+  assert.equal(isNonProfileListingUrl('https://www.linkedin.com/feed/', 'linkedin'), true);
+  assert.equal(isNonProfileListingUrl('https://www.linkedin.com/search/results/people/', 'linkedin'), true);
+  assert.equal(isNonProfileListingUrl('https://www.linkedin.com/in/wei-zhang/', 'linkedin'), false);
+  assert.equal(isNonProfileListingUrl('http://127.0.0.1:3888/mock-linkedin.html?profile=new', 'linkedin'), false);
+
+  assert.equal(isNonProfileListingUrl('https://www.zhipin.com/web/boss/index', 'boss'), true);
+  assert.equal(isNonProfileListingUrl('https://www.zhipin.com/web/boss/recommend', 'boss'), false);
+
+  assert.equal(isNonProfileListingUrl('https://lpt.liepin.com/search/resume', 'liepin'), true);
+  assert.equal(isNonProfileListingUrl('https://lpt.liepin.com/resume/showresumedetail?res_id=1', 'liepin'), false);
+
+  assert.equal(isNonProfileListingUrl('https://maimai.cn/feed', 'maimai'), true);
+  assert.equal(isNonProfileListingUrl('https://maimai.cn/contact/detail/123', 'maimai'), false);
+
+  assert.equal(isNonProfileListingUrl('https://scholar.google.com/scholar?q=llm', 'scholar'), true);
+  assert.equal(isNonProfileListingUrl('https://scholar.google.com/citations?user=xyz', 'scholar'), false);
 });

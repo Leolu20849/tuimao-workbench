@@ -1,4 +1,6 @@
-import type { ExtractedCandidate, SiteInfo } from '../shared/types.ts';
+import { NON_PROFILE_HINT } from '../shared/parsers.ts';
+import { isNonProfileListingUrl } from '../shared/sites.ts';
+import type { ExtractedCandidate, SiteId, SiteInfo } from '../shared/types.ts';
 
 export type PartialCandidateFields = Partial<
   Pick<
@@ -20,8 +22,78 @@ export type PartialCandidateFields = Partial<
     | 'raw_text'
     | 'selectionUsed'
     | 'fontObfuscationDetected'
+    | 'isProfileDetected'
+    | 'profileHint'
   >
 >;
+
+export function evaluateProfileDetection(
+  fields: PartialCandidateFields,
+  opts: {
+    siteId: SiteId;
+    url?: string;
+    selectionUsed: boolean;
+    bodyLength: number;
+  }
+): { isProfileDetected: boolean; profileHint?: string; sanitizedName: string } {
+  const currentName = (fields.name || '').trim();
+  if (opts.selectionUsed) {
+    return { isProfileDetected: true, sanitizedName: currentName };
+  }
+
+  let signalCount = 0;
+  if (fields.current_company?.trim()) signalCount++;
+  if (fields.current_title?.trim()) signalCount++;
+  if (fields.university?.trim()) signalCount++;
+  if (fields.degree?.trim()) signalCount++;
+  if (fields.work_years !== null && fields.work_years !== undefined) signalCount++;
+  if (fields.overseas_years !== null && fields.overseas_years !== undefined) signalCount++;
+  if (fields.age !== null && fields.age !== undefined) signalCount++;
+  if (fields.phone?.trim()) signalCount++;
+  if (fields.email?.trim()) signalCount++;
+  if (fields.wechat?.trim()) signalCount++;
+  if (fields.expected_salary?.trim()) signalCount++;
+
+  const isListingUrl = isNonProfileListingUrl(opts.url, opts.siteId);
+
+  if (isListingUrl) {
+    // Allow open detail drawers on listing URLs when name + at least 2 resume fields are present
+    if (currentName && signalCount >= 2) {
+      return { isProfileDetected: true, sanitizedName: currentName };
+    }
+    return {
+      isProfileDetected: false,
+      profileHint: NON_PROFILE_HINT,
+      sanitizedName: '',
+    };
+  }
+
+  if (opts.bodyLength < 20 && !currentName && signalCount === 0) {
+    return {
+      isProfileDetected: false,
+      profileHint: NON_PROFILE_HINT,
+      sanitizedName: '',
+    };
+  }
+
+  if (!currentName && signalCount < 2) {
+    return {
+      isProfileDetected: false,
+      profileHint: NON_PROFILE_HINT,
+      sanitizedName: '',
+    };
+  }
+
+  if (opts.siteId === 'generic' && signalCount === 0) {
+    return {
+      isProfileDetected: false,
+      profileHint: NON_PROFILE_HINT,
+      sanitizedName: '',
+    };
+  }
+
+  return { isProfileDetected: true, sanitizedName: currentName };
+}
 
 export interface AdapterContext {
   doc: Document;

@@ -24,7 +24,7 @@ export function ToastBar({ toasts }: { toasts: ToastMessage[] }) {
         return (
           <div
             key={t.id}
-            className={`pointer-events-auto flex items-center gap-2 rounded-lg border px-3 py-2 text-[11.5px] shadow-md ${tone}`}
+            className={`animate-fade-in pointer-events-auto flex items-center gap-2 rounded-lg border px-3 py-2 text-[11.5px] shadow-md ${tone}`}
           >
             <Icon className="w-3.5 h-3.5 shrink-0" />
             <span className="leading-snug">{t.text}</span>

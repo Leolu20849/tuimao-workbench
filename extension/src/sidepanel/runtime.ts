@@ -39,3 +39,21 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     return false;
   }
 }
+
+export function openExternalUrl(url: string): void {
+  if (!url) return;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      void chrome.tabs.create({ url });
+      return;
+    }
+  } catch {
+    // Fall back to window.open below
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+}

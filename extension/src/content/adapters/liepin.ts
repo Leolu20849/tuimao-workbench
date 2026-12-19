@@ -1,5 +1,9 @@
 import {
+  cleanCompanyName,
   cleanInline,
+  cleanJobTitle,
+  cleanText,
+  estimateYearsFromDateRanges,
   hasFontObfuscation,
   parseAge,
   parseDegree,
@@ -14,9 +18,17 @@ import {
   stripCandidateNameNoise,
   truncateRawText,
 } from '../../shared/parsers.ts';
-import { queryAllTexts, queryFirstText, type AdapterContext, type PartialCandidateFields, type SiteAdapter } from '../types.ts';
+import {
+  evaluateProfileDetection,
+  queryAllTexts,
+  queryFirstText,
+  type AdapterContext,
+  type PartialCandidateFields,
+  type SiteAdapter,
+} from '../types.ts';
 
 export interface LiepinSnapshot {
+  url?: string;
   nameText: string;
   basicTags: string[];
   salaryText: string;
@@ -29,26 +41,39 @@ export interface LiepinSnapshot {
 
 function parseLiepinWork(text: string): { company: string; title: string } {
   const cleaned = cleanInline(text)
-    .replace(/\d{4}[./-]\d{1,2}\s*[-~至]\s*(?:至今|\d{4}[./-]\d{1,2})/g, '')
+    .replace(/\d{4}[./-]\d{1,2}\s*[-~～至]\s*(?:至今|\d{4}[./-]\d{1,2})/g, '')
     .trim();
   const segments = cleaned.split(/\s*[|｜·•/]\s*|\s{2,}/).filter(Boolean);
   if (segments.length >= 2) {
-    return { company: segments[0].slice(0, 60), title: segments[1].slice(0, 60) };
+    return {
+      company: cleanCompanyName(segments[0]),
+      title: cleanJobTitle(segments[1]),
+    };
   }
-  return { company: cleaned.slice(0, 60), title: '' };
+  return { company: cleanCompanyName(cleaned), title: '' };
 }
 
 export function parseLiepinSnapshot(snap: LiepinSnapshot): PartialCandidateFields {
-  const basic = snap.basicTags.join(' | ');
-  const eduText = snap.eduItems.join('\n');
-  const workText = snap.workItems.join('\n');
-  const allText = [snap.selectionText, basic, snap.salaryText, workText, eduText, snap.summaryText, snap.bodyText]
+  const cleanedSelection = cleanText(snap.selectionText);
+  const cleanedBody = cleanText(snap.bodyText);
+  const basic = snap.basicTags.map((t) => cleanInline(t)).filter(Boolean).join(' | ');
+  const eduText = snap.eduItems.map((t) => cleanInline(t)).filter(Boolean).join('\n');
+  const workText = snap.workItems.map((t) => cleanInline(t)).filter(Boolean).join('\n');
+  const allText = [
+    cleanedSelection,
+    basic,
+    cleanInline(snap.salaryText),
+    workText,
+    eduText,
+    cleanText(snap.summaryText),
+    cleanedBody,
+  ]
     .filter(Boolean)
     .join('\n');
 
   let name = stripCandidateNameNoise(snap.nameText);
   if (!name) {
-    const m = snap.bodyText.match(/(?:姓名|候选人)[:：\s]*([^\s\n|]{2,16})/);
+    const m = cleanedBody.match(/(?:姓名|候选人)[:：\s]*([^\s\n|]{2,16})/);
     if (m) name = stripCandidateNameNoise(m[1]);
   }
 
@@ -59,20 +84,26 @@ export function parseLiepinSnapshot(snap: LiepinSnapshot): PartialCandidateField
     current_company = parsed.company;
     current_title = parsed.title;
   } else {
-    const compMatch = snap.bodyText.match(/(?:目前公司|当前公司|所在公司)[:：\s]*([^\n|]{2,40})/);
-    const titleMatch = snap.bodyText.match(/(?:目前职位|当前职位|职位名称)[:：\s]*([^\n|]{2,40})/);
-    if (compMatch) current_company = cleanInline(compMatch[1]);
-    if (titleMatch) current_title = cleanInline(titleMatch[1]);
+    const compMatch = cleanedBody.match(/(?:目前公司|当前公司|所在公司)[:：\s]*([^\n|]{2,40})/);
+    const titleMatch = cleanedBody.match(/(?:目前职位|当前职位|职位名称)[:：\s]*([^\n|]{2,40})/);
+    if (compMatch) current_company = cleanCompanyName(compMatch[1]);
+    if (titleMatch) current_title = cleanJobTitle(titleMatch[1]);
   }
 
-  const rawSource = snap.selectionText.trim() ? snap.selectionText : snap.bodyText;
+  const selectionUsed = Boolean(cleanedSelection);
+  const rawSource = selectionUsed ? cleanedSelection : cleanedBody;
 
-  return {
+  const baseFields: PartialCandidateFields = {
     name,
     age: parseAge(basic) ?? parseAge(allText),
     degree: parseDegree(basic) || parseDegree(eduText) || parseDegree(allText),
-    work_years: parseWorkYears(basic) ?? parseWorkYears(allText),
-    overseas_years: parseOverseasYears(allText),
+    work_years:
+      parseWorkYears(basic) ??
+      parseWorkYears(allText) ??
+      estimateYearsFromDateRanges(snap.workItems),
+    overseas_years:
+      parseOverseasYears([workText, eduText, snap.summaryText].filter(Boolean).join('\n')) ??
+      parseOverseasYears(allText),
     university: parseUniversity(eduText) || parseUniversity(allText),
     current_company,
     current_title,
@@ -83,15 +114,30 @@ export function parseLiepinSnapshot(snap: LiepinSnapshot): PartialCandidateField
     wechat: parseWechat(allText),
     summary: cleanInline(snap.summaryText).slice(0, 500),
     raw_text: truncateRawText(rawSource),
-    selectionUsed: Boolean(snap.selectionText.trim()),
+    selectionUsed,
     fontObfuscationDetected: hasFontObfuscation(snap.bodyText),
+  };
+
+  const detection = evaluateProfileDetection(baseFields, {
+    siteId: 'liepin',
+    url: snap.url,
+    selectionUsed,
+    bodyLength: cleanedBody.length,
+  });
+
+  return {
+    ...baseFields,
+    name: detection.sanitizedName,
+    isProfileDetected: detection.isProfileDetected,
+    profileHint: detection.profileHint,
   };
 }
 
 export const liepinAdapter: SiteAdapter = {
   extract(ctx: AdapterContext): PartialCandidateFields {
-    const { doc, selectionText, bodyText } = ctx;
+    const { doc, url, selectionText, bodyText } = ctx;
     const snap: LiepinSnapshot = {
+      url,
       nameText: queryFirstText(doc, [
         '.resume-name',
         '.candidate-name',
@@ -111,16 +157,24 @@ export const liepinAdapter: SiteAdapter = {
         '.annual-salary',
         '[class*="salary"]',
       ]),
-      workItems: queryAllTexts(doc, [
-        '.work-experience-item',
-        '.resume-work-item',
-        '[class*="work-exp"] [class*="item"]',
-      ], 6),
-      eduItems: queryAllTexts(doc, [
-        '.edu-experience-item',
-        '.resume-edu-item',
-        '[class*="edu-exp"] [class*="item"]',
-      ], 6),
+      workItems: queryAllTexts(
+        doc,
+        [
+          '.work-experience-item',
+          '.resume-work-item',
+          '[class*="work-exp"] [class*="item"]',
+        ],
+        6
+      ),
+      eduItems: queryAllTexts(
+        doc,
+        [
+          '.edu-experience-item',
+          '.resume-edu-item',
+          '[class*="edu-exp"] [class*="item"]',
+        ],
+        6
+      ),
       summaryText: queryFirstText(doc, [
         '.self-evaluation',
         '[class*="self-eval"]',

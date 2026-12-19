@@ -4,6 +4,7 @@ import {
   buildCapturePayload,
   buildRadarPayload,
   createConflictState,
+  isCandidateDirty,
   resolveKnownCandidateId,
   summarizeTrafficLight,
 } from '../src/shared/state.ts';
@@ -212,4 +213,16 @@ test('background API client injects X-Workbench-Token and handles 200 / 401 / ne
     assert.equal(outreachRes.data.is_confidential, true);
     assert.ok(outreachRes.data.script.includes('保密'));
   }
+});
+
+test('isCandidateDirty tracks manual candidate edits and resets cleanly', () => {
+  const original: ExtractedCandidate = { ...SAMPLE_CANDIDATE };
+  const unchanged: ExtractedCandidate = { ...SAMPLE_CANDIDATE, extractedAt: original.extractedAt + 500 };
+  assert.equal(isCandidateDirty(original, unchanged), false);
+
+  const edited: ExtractedCandidate = { ...original, current_title: '首席科学家', work_years: 9 };
+  assert.equal(isCandidateDirty(original, edited), true);
+
+  const reset: ExtractedCandidate = { ...original };
+  assert.equal(isCandidateDirty(original, reset), false);
 });

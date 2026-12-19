@@ -43,6 +43,9 @@ export interface ExtractedCandidate {
   raw_text: string;
   selectionUsed: boolean;
   fontObfuscationDetected: boolean;
+  isProfileDetected?: boolean;
+  profileHint?: string;
+  fingerprint?: string;
   extractedAt: number;
 }
 
@@ -172,9 +175,17 @@ export type BackgroundMessage =
   | { type: 'EXTRACT_ACTIVE_TAB' }
   | { type: 'CAPTURE_SCREENSHOT' };
 
+export type BackgroundErrorCode =
+  | 'UNAUTHORIZED'
+  | 'NETWORK'
+  | 'RESTRICTED_PAGE'
+  | 'TIMEOUT'
+  | 'HTTP_ERROR'
+  | 'UNKNOWN';
+
 export type BackgroundResponse<T = unknown> =
   | { ok: true; data: T }
-  | { ok: false; error: string; code?: 'UNAUTHORIZED' | 'NETWORK' | 'RESTRICTED_PAGE' | 'TIMEOUT' | 'HTTP_ERROR' | 'UNKNOWN'; status?: number };
+  | { ok: false; error: string; code?: BackgroundErrorCode; status?: number };
 
 export interface ActiveTabChangedEvent {
   type: 'ACTIVE_TAB_CHANGED';
@@ -182,6 +193,19 @@ export interface ActiveTabChangedEvent {
   url: string;
   title: string;
 }
+
+export type SpaChangeReason = 'popstate' | 'hashchange' | 'dom_mutation' | 'mock_switch';
+
+export interface PageProfileChangedEvent {
+  type: 'PAGE_PROFILE_CHANGED';
+  url: string;
+  title: string;
+  fingerprint: string;
+  reason: SpaChangeReason;
+  tabId?: number;
+}
+
+export type SidePanelBroadcastEvent = ActiveTabChangedEvent | PageProfileChangedEvent;
 
 export interface ExtractPageMessage {
   type: 'EXTRACT_PAGE';
