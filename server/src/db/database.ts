@@ -2,22 +2,36 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inferSchoolTagsFromProfile } from '../services/universities.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const ROOT_DIR = path.resolve(__dirname, '..', '..', '..');
-export const DATA_DIR = path.join(ROOT_DIR, 'data');
+export const DATA_DIR = process.env.WORKBENCH_DATA_DIR
+  ? path.resolve(process.env.WORKBENCH_DATA_DIR)
+  : path.join(ROOT_DIR, 'data');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+export const SCREENSHOTS_DIR = path.join(UPLOADS_DIR, 'screenshots');
+export const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 export const DB_PATH = path.join(DATA_DIR, 'workbench.db');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);
 
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+
+function ensureColumn(table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 export function initDatabase(): void {
   db.exec(`
@@ -162,7 +176,49 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_recommendations_candidate ON recommendations(candidate_id);
   `);
 
+  // Backward-compatible schema migrations (safe for existing workbench.db)
+  ensureColumn('demands', 'min_overseas_years', 'REAL');
+  ensureColumn('demands', 'deleted_at', 'TEXT DEFAULT NULL');
+  ensureColumn('candidates', 'birth_year', 'INTEGER');
+  ensureColumn('candidates', 'education_history', "TEXT DEFAULT '[]'");
+  ensureColumn('candidates', 'deleted_at', 'TEXT DEFAULT NULL');
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_demands_deleted_at ON demands(deleted_at);
+    CREATE INDEX IF NOT EXISTS idx_candidates_deleted_at ON candidates(deleted_at);
+  `);
+
+  refreshHistoricalSchoolTags();
   seedDefaultProvidersAndSettings();
+}
+
+export function refreshHistoricalSchoolTags(): number {
+  const rows = db
+    .prepare("SELECT id, university, school_tags, education_history FROM candidates WHERE university != ''")
+    .all() as Array<{ id: number; university: string; school_tags: string; education_history: string }>;
+
+  let updatedCount = 0;
+  const updateStmt = db.prepare('UPDATE candidates SET school_tags = ? WHERE id = ?');
+  for (const row of rows) {
+    let existingTags: string[] = [];
+    let eduHistory: any[] = [];
+    try {
+      const parsed = JSON.parse(row.school_tags || '[]');
+      if (Array.isArray(parsed)) existingTags = parsed;
+    } catch {}
+    try {
+      const parsed = JSON.parse(row.education_history || '[]');
+      if (Array.isArray(parsed)) eduHistory = parsed;
+    } catch {}
+
+    const nextTags = inferSchoolTagsFromProfile(row.university, eduHistory, existingTags);
+    const nextJson = JSON.stringify(nextTags);
+    if (nextJson !== row.school_tags) {
+      updateStmt.run(nextJson, row.id);
+      updatedCount++;
+    }
+  }
+  return updatedCount;
 }
 
 function seedDefaultProvidersAndSettings(): void {
@@ -254,6 +310,8 @@ function seedDefaultProvidersAndSettings(): void {
     ['reminder_enabled', 'true'],
     ['reminder_times', '["09:30","14:30","17:30"]'],
     ['stale_demand_days', '5'],
+    ['backup_dir', ''],
+    ['backup_keep_days', '14'],
   ];
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)');

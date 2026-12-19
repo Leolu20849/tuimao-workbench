@@ -1,8 +1,47 @@
 // Built-in university attribute tagger for Chinese 985/211/C9 and QS Top 50/100/200 institutions
 
+export interface EducationEntry {
+  degree?: string;
+  school?: string;
+  major?: string;
+  start_year?: number | null;
+  end_year?: number | null;
+}
+
 const C9_SCHOOLS = [
   '清华大学', '北京大学', '复旦大学', '上海交通大学', '浙江大学',
   '中国科学技术大学', '南京大学', '哈尔滨工业大学', '西安交通大学',
+];
+
+const C9_ALIASES: Array<string | RegExp> = [
+  '清华',
+  '北大',
+  '复旦',
+  '上交大',
+  '上交',
+  '浙大',
+  '中科大',
+  '哈工大',
+  '西交大',
+  '西交',
+  // Avoid matching 河南大学/海南大学/湖南大学/江南大学/中南大学/东南大学/西南大学/云南大学/暨南大学
+  /(?<![\u4e00-\u9fff])南大(?![\u4e00-\u9fff])/,
+  // Domestic English names for C9
+  /\btsinghua\b/i,
+  /\bpeking\s+university\b/i,
+  /\bpku\b/i,
+  /\bfudan\b/i,
+  /\bshanghai\s+jiao\s*tong\b/i,
+  /\bsjtu\b/i,
+  /\bzhejiang\s+university\b/i,
+  /\bzju\b/i,
+  /\bustc\b/i,
+  /\buniversity\s+of\s+science\s+and\s+technology\s+of\s+china\b/i,
+  /\bnanjing\s+university\b/i,
+  /\bnju\b/i,
+  /\bharbin\s+institute\s+of\s+technology\b/i,
+  /\bxi'?an\s+jiao\s*tong\b/i,
+  /\bxjtu\b/i,
 ];
 
 const SCHOOLS_985 = [
@@ -13,6 +52,47 @@ const SCHOOLS_985 = [
   '武汉大学', '华中科技大学', '中南大学', '湖南大学', '国防科技大学', '中山大学',
   '华南理工大学', '四川大学', '电子科技大学', '重庆大学', '西北工业大学',
   '西北农林科技大学', '兰州大学',
+];
+
+const SCHOOLS_985_ALIASES: Array<string | RegExp> = [
+  '北航',
+  '北理工',
+  '北理',
+  '北师大',
+  '南开',
+  '天大',
+  '大连理工',
+  '同济',
+  '华东师大',
+  '厦大',
+  '武大',
+  '华科',
+  '华中科大',
+  '国防科大',
+  '华南理工',
+  '川大',
+  '电子科大',
+  '成电',
+  '西工大',
+  '西农',
+  '兰大',
+  /(?<![\u4e00-\u9fff])人大(?![\u4e00-\u9fff])/,
+  /(?<![\u4e00-\u9fff])山大(?![\u4e00-\u9fff])/,
+  /(?<![\u4e00-\u9fff])吉大(?![\u4e00-\u9fff])/,
+  /(?<![\u4e00-\u9fff])重大(?![\u4e00-\u9fff])/,
+  /\bbeihang\b/i,
+  /\btongji\b/i,
+  /\bwuhan\s+university\b/i,
+  /\bhuazhong\s+university\b/i,
+  /\bhust\b/i,
+  /\bsun\s+yat[- ]sen\b/i,
+  /\bsysu\b/i,
+  /\bnankai\b/i,
+  /\btianjin\s+university\b/i,
+  /\bxiamen\s+university\b/i,
+  /\bsichuan\s+university\b/i,
+  /\buestc\b/i,
+  /\bnorthwestern\s+polytechnical\b/i,
 ];
 
 const SCHOOLS_211_EXTRA = [
@@ -31,6 +111,52 @@ const SCHOOLS_211_EXTRA = [
   '新疆大学', '石河子大学', '中国科学院大学', '南方科技大学', '上海科技大学',
 ];
 
+const SCHOOLS_211_ALIASES: Array<string | RegExp> = [
+  '中科院',
+  '中国科学院',
+  '国科大',
+  '南科大',
+  '上科大',
+  '北邮',
+  '北交大',
+  '北科大',
+  '北化',
+  '央财',
+  '对外经贸',
+  '华电',
+  '哈工程',
+  '华理',
+  '上财',
+  '南航',
+  '南理工',
+  '合工大',
+  '武理',
+  '西南交大',
+  '西电',
+  '陕师大',
+  /\bucas\b/i,
+  /\bchinese\s+academy\s+of\s+sciences\b/i,
+  /\bsustech\b/i,
+  /\bshanghaitech\b/i,
+  /\bbupt\b/i,
+  /\bxidian\b/i,
+];
+
+// Domestic mainland China markers that are NOT 985/211 (prevents false overseas / NTU matches like 南通大学)
+const DOMESTIC_NON_211_MARKERS: Array<string | RegExp> = [
+  '南通大学',
+  '深圳大学',
+  '杭州电子科技大学',
+  '南京邮电大学',
+  '重庆邮电大学',
+  '燕山大学',
+  '湘潭大学',
+  '山西大学',
+  '西湖大学',
+  '鹏城实验室',
+  '之江实验室',
+];
+
 const QS50_PATTERNS: Array<string> = [
   'mit', 'massachusetts institute of technology', '麻省理工',
   'imperial college', '帝国理工',
@@ -38,12 +164,12 @@ const QS50_PATTERNS: Array<string> = [
   'harvard', '哈佛',
   'cambridge', '剑桥',
   'stanford', '斯坦福',
-  'eth zurich', '苏黎世联邦理工',
+  'eth zurich', 'eth', '苏黎世联邦理工',
   'national university of singapore', 'nus', '新加坡国立',
   'ucl', 'university college london', '伦敦大学学院',
   'caltech', 'california institute of technology', '加州理工',
   'upenn', 'university of pennsylvania', '宾夕法尼亚大学',
-  'uc berkeley', 'berkeley', '伯克利',
+  'uc berkeley', 'ucb', 'berkeley', '伯克利',
   'university of melbourne', '墨尔本大学',
   'peking university', '北京大学',
   'nanyang technological', 'ntu', '南洋理工',
@@ -71,7 +197,7 @@ const QS50_PATTERNS: Array<string> = [
   'monash', '莫纳什',
   'ubc', 'british columbia', '英属哥伦比亚',
   'fudan', '复旦大学',
-  'king\'s college london', 'kcl', '伦敦国王学院',
+  "king's college london", 'kcl', '伦敦国王学院',
   'university of queensland', '昆士兰大学',
   'ucla', '加州大学洛杉矶',
   'nyu', 'new york university', '纽约大学',
@@ -116,7 +242,7 @@ const QS100_EXTRA_PATTERNS: Array<string> = [
   'university of adelaide', '阿德莱德大学',
   'university of alberta', '阿尔伯塔大学',
   'heidelberg', '海德堡大学',
-  'rwth aachen', '亚琛工业大学',
+  'rwth aachen', 'rwth', '亚琛工业大学',
   'sorbonne', '索邦大学',
   'lund university', '隆德大学',
   'uppsala', '乌普萨拉大学',
@@ -156,50 +282,154 @@ const QS200_EXTRA_PATTERNS: Array<string> = [
   'harbin institute of technology', '哈尔滨工业大学',
 ];
 
-export function inferSchoolTags(universityRaw: string, existingTags: string[] = []): string[] {
-  const tags = new Set<string>(existingTags.filter(Boolean));
-  const raw = (universityRaw || '').trim();
-  if (!raw) return Array.from(tags);
+// Chinese domestic aliases that also imply QS tiers
+const DOMESTIC_ALIAS_QS50 = ['清华', '北大', '复旦', '上交', '浙大'];
+const DOMESTIC_ALIAS_QS100 = ['中科大', /(?:(?<![\u4e00-\u9fff])南大(?![\u4e00-\u9fff]))/];
+const DOMESTIC_ALIAS_QS200 = ['武大', '同济', '哈工大'];
 
-  const lower = raw.toLowerCase();
+const OVERSEAS_CHINESE_REGEX =
+  /(美国|英国|德国|法国|日本|新加坡|香港|瑞士|荷兰|澳洲|澳大利亚|加拿大|瑞典|韩国|帝国|剑桥|牛津|哈佛|斯坦福|麻省|伯克利|卡内基|慕尼黑|代尔夫特|苏黎世|洛桑|墨尔本|悉尼|南洋|新加坡国立|芝加哥|普林斯顿|耶鲁|哥伦比亚|康奈尔|宾夕法尼亚|多伦多|爱丁堡|麦吉尔|东京|京都|首尔|约翰霍普金斯|曼彻斯特|莫纳什|昆士兰|纽约大学|密歇根|西北大学\(美\)|杜克|布里斯托|华威|德克萨斯|伊利诺伊|华盛顿大学|鲁汶|佐治亚理工|普渡|布朗|海德堡|亚琛|索邦|滑铁卢|卡尔斯鲁厄|柏林工业|埃因霍温|阿尔托|丹麦技术|浦项|延世|高丽|伦敦|巴黎文理|阿姆斯特丹|格拉斯哥|南安普顿|利兹|伯明翰|杜伦|大阪|奥克兰|西澳|阿德莱德|阿尔伯塔|隆德|乌普萨拉|哥本哈根|谢菲尔德|诺丁汉|纽卡斯尔|兰卡斯特|莱斯|南加州|波士顿|威斯康星|马里兰|名古屋)/;
 
-  let isDomestic = false;
-  if (C9_SCHOOLS.some((s) => raw.includes(s))) {
+const OVERSEAS_SHORT_ACRONYM_REGEX =
+  /(?<![a-z0-9])(mit|eth|nus|ntu|cmu|ucl|lse|nyu|ucla|ucb|epfl|kth|tum|rwth|kit|dtu|anu|ubc|kcl|usc|psl|hku|cuhk|hkust|uiuc|ucsd|kaist|lmu|unsw|upenn|caltech|cityu|polyu|postech)(?![a-z0-9])/i;
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function compilePattern(pattern: string): RegExp | string {
+  // Use ASCII word-boundary matching for pure Latin/English patterns to prevent substring false positives (e.g. mit in Smith/Summit)
+  if (/^[a-z0-9\s'.-]+$/i.test(pattern)) {
+    return new RegExp(`(?<![a-z0-9])${escapeRegex(pattern)}(?![a-z0-9])`, 'i');
+  }
+  return pattern;
+}
+
+const QS50_COMPILED = QS50_PATTERNS.map((p) => ({ raw: p, matcher: compilePattern(p) }));
+const QS100_COMPILED = QS100_EXTRA_PATTERNS.map((p) => ({ raw: p, matcher: compilePattern(p) }));
+const QS200_COMPILED = QS200_EXTRA_PATTERNS.map((p) => ({ raw: p, matcher: compilePattern(p) }));
+
+function matchesAny(text: string, patterns: Array<string | RegExp>): boolean {
+  return patterns.some((p) => (typeof p === 'string' ? text.includes(p) : p.test(text)));
+}
+
+function matchesCompiledQS(
+  segment: string,
+  compiled: Array<{ raw: string; matcher: RegExp | string }>,
+  isMainlandDomestic: boolean
+): boolean {
+  return compiled.some(({ raw, matcher }) => {
+    // Prevent "南通大学 (NTU)" from falsely matching Nanyang Technological University
+    if (raw === 'ntu' && isMainlandDomestic) return false;
+    if (typeof matcher === 'string') return segment.includes(matcher);
+    return matcher.test(segment);
+  });
+}
+
+function splitUniversitySegments(raw: string): string[] {
+  return raw
+    .split(/[\/,，、;；|\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function evaluateSegment(segment: string, tags: Set<string>): void {
+  // Explicitly detect foreign homonyms like 美国西北大学 / 西北大学(美) / 日本东北大学 / 东北大学(日)
+  const isForeignHomonym =
+    /(美国.*西北大学|西北大学\s*[\(（]美[\)）]|northwestern\s+university|日本.*东北大学|东北大学\s*[\(（]日[\)）]|tohoku\s+university)/i.test(
+      segment
+    );
+
+  // Check domestic mainland China tiers
+  const isC9 = !isForeignHomonym && (matchesAny(segment, C9_SCHOOLS) || matchesAny(segment, C9_ALIASES));
+  const is985 =
+    !isForeignHomonym &&
+    (isC9 || matchesAny(segment, SCHOOLS_985) || matchesAny(segment, SCHOOLS_985_ALIASES));
+  const is211 =
+    !isForeignHomonym &&
+    (is985 || matchesAny(segment, SCHOOLS_211_EXTRA) || matchesAny(segment, SCHOOLS_211_ALIASES));
+  const isOtherDomestic =
+    !isForeignHomonym &&
+    (matchesAny(segment, DOMESTIC_NON_211_MARKERS) ||
+      // Generic mainland Chinese school name without overseas hints (e.g. 某某大学/学院/研究院)
+      (/[\u4e00-\u9fff]{2,}(?:大学|学院|研究院|实验室|科学院)/.test(segment) && !OVERSEAS_CHINESE_REGEX.test(segment)));
+
+  const isMainlandDomestic = is211 || isOtherDomestic;
+
+  if (isC9) {
     tags.add('C9');
     tags.add('985');
     tags.add('211');
-    isDomestic = true;
-  } else if (SCHOOLS_985.some((s) => raw.includes(s))) {
+  } else if (is985) {
     tags.add('985');
     tags.add('211');
-    isDomestic = true;
-  } else if (SCHOOLS_211_EXTRA.some((s) => raw.includes(s))) {
+  } else if (is211) {
     tags.add('211');
-    isDomestic = true;
   }
 
-  if (QS50_PATTERNS.some((p) => lower.includes(p))) {
+  // Check QS tiers independently per segment
+  const isQs50 =
+    matchesCompiledQS(segment, QS50_COMPILED, isMainlandDomestic) ||
+    matchesAny(segment, DOMESTIC_ALIAS_QS50);
+  const isQs100 =
+    !isQs50 &&
+    (matchesCompiledQS(segment, QS100_COMPILED, isMainlandDomestic) ||
+      matchesAny(segment, DOMESTIC_ALIAS_QS100));
+  const isQs200 =
+    !isQs50 &&
+    !isQs100 &&
+    (matchesCompiledQS(segment, QS200_COMPILED, isMainlandDomestic) ||
+      matchesAny(segment, DOMESTIC_ALIAS_QS200));
+
+  if (isQs50) {
     tags.add('QS50');
     tags.add('QS100');
-  } else if (QS100_EXTRA_PATTERNS.some((p) => lower.includes(p))) {
+  } else if (isQs100) {
     tags.add('QS100');
-  } else if (QS200_EXTRA_PATTERNS.some((p) => lower.includes(p))) {
+  } else if (isQs200) {
     tags.add('QS200');
   }
 
-  // Heuristic for overseas university: contains English words or known foreign country/city markers and not domestic 985/211
-  const looksOverseas =
-    !isDomestic &&
-    (/[a-zA-Z]{4,}/.test(raw) ||
-      /(美国|英国|德国|法国|日本|新加坡|香港|瑞士|荷兰|澳洲|澳大利亚|加拿大|瑞典|韩国|帝国|剑桥|牛津|哈佛|斯坦福|麻省|伯克利|卡内基|慕尼黑|代尔夫特|苏黎世|洛桑|墨尔本|悉尼|南洋|新加坡国立)/.test(
-        raw
-      ));
+  // Determine whether this specific segment is an overseas/HK/foreign university
+  const looksOverseasSegment =
+    !isMainlandDomestic &&
+    (OVERSEAS_CHINESE_REGEX.test(segment) ||
+      OVERSEAS_SHORT_ACRONYM_REGEX.test(segment) ||
+      /[a-zA-Z]{4,}/.test(segment));
 
-  if (looksOverseas) {
+  if (looksOverseasSegment) {
     tags.add('海外高校');
   }
+}
 
-  // Keep canonical order
+export function inferSchoolTags(universityRaw: string, existingTags: string[] = []): string[] {
+  const tags = new Set<string>(existingTags.filter(Boolean));
+  const raw = (universityRaw || '').trim();
+  if (!raw) return sortSchoolTags(tags);
+
+  const segments = splitUniversitySegments(raw);
+  for (const seg of segments) {
+    evaluateSegment(seg, tags);
+  }
+
+  return sortSchoolTags(tags);
+}
+
+export function inferSchoolTagsFromProfile(
+  universityRaw: string,
+  educationHistory: EducationEntry[] = [],
+  existingTags: string[] = []
+): string[] {
+  const schools = [
+    universityRaw,
+    ...(Array.isArray(educationHistory) ? educationHistory.map((e) => e?.school || '') : []),
+  ]
+    .filter(Boolean)
+    .join(' / ');
+  return inferSchoolTags(schools, existingTags);
+}
+
+function sortSchoolTags(tags: Set<string>): string[] {
   const order = ['QS50', 'QS100', 'QS200', 'C9', '985', '211', '海外高校', '双一流'];
   return Array.from(tags).sort((a, b) => {
     const ia = order.indexOf(a);

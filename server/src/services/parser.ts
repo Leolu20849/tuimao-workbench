@@ -3,7 +3,26 @@ import path from 'node:path';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import { callLLMJson, ChatMessage } from './llm.js';
-import { inferSchoolTags } from './universities.js';
+import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
+
+export function getCurrentYear(now: Date = new Date()): number {
+  return now.getFullYear();
+}
+
+export function getCurrentYearMonth(now: Date = new Date()): string {
+  return `${now.getFullYear()}年${now.getMonth() + 1}月`;
+}
+
+export function computeEffectiveAge(
+  age: number | null | undefined,
+  birthYear: number | null | undefined,
+  now: Date = new Date()
+): number | null {
+  if (typeof birthYear === 'number' && Number.isFinite(birthYear) && birthYear >= 1940 && birthYear <= now.getFullYear()) {
+    return now.getFullYear() - Math.trunc(birthYear);
+  }
+  return typeof age === 'number' && Number.isFinite(age) ? age : null;
+}
 
 export interface ParsedDemandRow {
   category: 'non_special' | 'special';
@@ -22,6 +41,7 @@ export interface ParsedDemandRow {
   max_age: number | null;
   min_degree: string;
   min_work_years: number | null;
+  min_overseas_years: number | null;
   salary_min: number | null;
   salary_max: number | null;
   school_requirement: string;
@@ -34,6 +54,7 @@ export function extractHardRulesFromText(requirements: string, notes: string): {
   max_age: number | null;
   min_degree: string;
   min_work_years: number | null;
+  min_overseas_years: number | null;
   salary_min: number | null;
   salary_max: number | null;
   school_requirement: string;
@@ -57,11 +78,29 @@ export function extractHardRulesFromText(requirements: string, notes: string): {
   else if (/硕士/.test(combined)) min_degree = '硕士';
   else if (/本科/.test(combined)) min_degree = '本科';
 
-  // Work years
+  // Overseas years: e.g. 3年以上海外工作经验 / 海外科研不少于2年 / 海外连续工作满3年 / 海外2年以上
+  let min_overseas_years: number | null = null;
+  const overseasMatch =
+    combined.match(
+      /(\d+(?:\.\d+)?)\s*年(?:以上|\+|及以上)?\s*(?:连续)?海外(?:工作|科研|研发|教学|博后|博士后|留学|研究|经历|经验)?/
+    ) ||
+    combined.match(
+      /海外(?:连续)?(?:工作|科研|研发|教学|博后|博士后|留学|研究)?(?:经历|经验|年限)?\s*(?:不少于|不低于|至少|满|需|超过|>=|≥)?\s*(\d+(?:\.\d+)?)\s*年(?:以上|\+|及以上)?/
+    );
+  if (overseasMatch) {
+    min_overseas_years = parseFloat(overseasMatch[1]);
+  }
+
+  // Work years (avoid confusing "3年以上海外工作经验" if that was the only match? Still valid as work years if wording says 工作经验)
   let min_work_years: number | null = null;
-  const yearsMatch = combined.match(/(\d+)\s*年(?:以上|\+|及以上)(?:工作)?经[验历]/);
+  const yearsMatch = combined.match(/(\d+)\s*年(?:以上|\+|及以上)(?:相关|全职|产业|行业)?工作经[验历]/);
   if (yearsMatch) {
     min_work_years = parseInt(yearsMatch[1], 10);
+  } else {
+    const genericYearsMatch = combined.match(/(?<!海外)(\d+)\s*年(?:以上|\+|及以上)(?:工作)?经[验历]/);
+    if (genericYearsMatch) {
+      min_work_years = parseInt(genericYearsMatch[1], 10);
+    }
   }
 
   // Salary range (in 万/年)
@@ -82,9 +121,10 @@ export function extractHardRulesFromText(requirements: string, notes: string): {
   const schoolHints: string[] = [];
   const qsMatch = combined.match(/qs\s*前?\s*(\d{2,3})/i);
   if (qsMatch) schoolHints.push(`QS前${qsMatch[1]}`);
+  if (/\bc9\b/i.test(combined)) schoolHints.push('C9');
   if (/985/.test(combined)) schoolHints.push('985');
   if (/211/.test(combined)) schoolHints.push('211');
-  if (/海外高校|海外背景|海外博士/.test(combined)) schoolHints.push('海外背景');
+  if (/海外高校|海外背景|海外博士|海外名校/.test(combined)) schoolHints.push('海外背景');
   const school_requirement = schoolHints.join(' / ');
 
   // Confidentiality & redlines
@@ -105,6 +145,7 @@ export function extractHardRulesFromText(requirements: string, notes: string): {
     max_age,
     min_degree,
     min_work_years,
+    min_overseas_years,
     salary_min,
     salary_max,
     school_requirement,
@@ -311,6 +352,8 @@ export interface ParsedCandidateResult {
   overseas_years: number | null;
   gender: string;
   age: number | null;
+  birth_year: number | null;
+  education_history: EducationEntry[];
   expected_salary_min: number | null;
   expected_salary_max: number | null;
   expected_salary_text: string;
@@ -325,11 +368,34 @@ export interface ParsedCandidateResult {
   summary: string;
 }
 
+function sanitizeEducationHistory(raw: unknown): EducationEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item: any) => {
+      if (!item || typeof item !== 'object') return null;
+      const school = String(item.school || item.university || '').trim();
+      const degree = String(item.degree || '').trim();
+      const major = String(item.major || '').trim();
+      const startYear =
+        typeof item.start_year === 'number' && Number.isFinite(item.start_year)
+          ? Math.trunc(item.start_year)
+          : null;
+      const endYear =
+        typeof item.end_year === 'number' && Number.isFinite(item.end_year)
+          ? Math.trunc(item.end_year)
+          : null;
+      if (!school && !degree) return null;
+      return { degree, school, major, start_year: startYear, end_year: endYear };
+    })
+    .filter(Boolean) as EducationEntry[];
+}
+
 export async function parseCandidateWithAI(input: {
   text?: string;
   imageDataUrl?: string;
   fileName?: string;
 }): Promise<ParsedCandidateResult> {
+  const currentYear = getCurrentYear();
   const systemPrompt = `你是资深央国企高层次人才引进猎头助理。请从候选人简历中精准提取结构化字段，严格返回合法 JSON 对象（不要输出任何额外解释）。
 JSON Schema：
 {
@@ -337,10 +403,14 @@ JSON Schema：
   "highest_degree": "博士后 | 博士 | 硕士 | 本科 | 其他",
   "university": "最高学历或核心毕业院校（如有多段可写如：清华大学 / 斯坦福大学）",
   "school_tags": ["从以下标签中选取符合项：QS50, QS100, QS200, C9, 985, 211, 海外高校, 双一流"],
+  "education_history": [
+    {"degree": "本科 | 硕士 | 博士 | 博士后", "school": "毕业院校", "major": "专业", "start_year": 2016, "end_year": 2020}
+  ],
   "work_years": 数字或null（总全职工作年限，应届博士填0）,
   "overseas_years": 数字或null（海外留学/博士后/工作年限总计，无则填0）,
   "gender": "男 | 女 | 未知",
-  "age": 数字或null（根据出生年份推算到2026年，未知填null）,
+  "birth_year": 4位出生年份整数或null（如1992，未知填null）,
+  "age": 数字或null（若简历给出出生年份，请按当前年份${currentYear}年推算，未知填null）,
   "expected_salary_min": 数字或null（单位：万/年，例如40）,
   "expected_salary_max": 数字或null（单位：万/年，例如60）,
   "expected_salary_text": "如：45-60万/年 或 面议",
@@ -380,8 +450,15 @@ JSON Schema：
   });
 
   const university = String(data.university || '').trim();
+  const educationHistory = sanitizeEducationHistory(data.education_history);
   const aiTags = Array.isArray(data.school_tags) ? data.school_tags.map(String) : [];
-  const mergedSchoolTags = inferSchoolTags(university, aiTags);
+  const mergedSchoolTags = inferSchoolTagsFromProfile(university, educationHistory, aiTags);
+  const birthYear =
+    typeof data.birth_year === 'number' && Number.isFinite(data.birth_year) && data.birth_year >= 1940 && data.birth_year <= currentYear
+      ? Math.trunc(data.birth_year)
+      : null;
+  const rawAge = typeof data.age === 'number' && Number.isFinite(data.age) ? Math.trunc(data.age) : null;
+  const effectiveAge = computeEffectiveAge(rawAge, birthYear);
 
   return {
     name: String(data.name || input.fileName?.replace(/\.[^.]+$/, '') || '未命名候选人').trim(),
@@ -391,7 +468,9 @@ JSON Schema：
     work_years: typeof data.work_years === 'number' ? data.work_years : null,
     overseas_years: typeof data.overseas_years === 'number' ? data.overseas_years : null,
     gender: String(data.gender || '').trim(),
-    age: typeof data.age === 'number' ? data.age : null,
+    age: effectiveAge,
+    birth_year: birthYear,
+    education_history: educationHistory,
     expected_salary_min: typeof data.expected_salary_min === 'number' ? data.expected_salary_min : null,
     expected_salary_max: typeof data.expected_salary_max === 'number' ? data.expected_salary_max : null,
     expected_salary_text: String(data.expected_salary_text || '').trim(),
@@ -411,15 +490,16 @@ export async function parseDemandWithAI(input: {
   text?: string;
   imageDataUrl?: string;
 }): Promise<Partial<ParsedDemandRow>> {
+  const defaultYearMonth = getCurrentYearMonth();
   const systemPrompt = `你是央国企高层次人才引进猎头助理。请从客户发来的微信需求文字/截图/JD文档中提取结构化需求字段，严格返回合法 JSON：
 {
   "category": "special（涉及CC/BSH/博士后/应届博士/海引专项）或 non_special（普通社招/高管/非专项）",
-  "start_time": "如 2026年12月",
+  "start_time": "如 ${defaultYearMonth}",
   "group_name": "所属集团（如 南网集团、中广核集团等，未知留空）",
   "company_name": "具体招聘公司/研究院名称",
   "priority": "重点关注 | 佛系推进 | 基本无反馈 | 已停止（默认重点关注）",
   "directions": "招聘岗位与技术方向关键词汇总",
-  "requirements": "学历、年龄、院校、工作年限、薪酬等具体要求",
+  "requirements": "学历、年龄、院校、工作年限、海外年限、薪酬等具体要求",
   "location": "工作地点城市",
   "contact_person": "对接人姓名（无则留空）",
   "notes": "补充备注、目标挖猎公司、保密/脱敏要求、补贴说明等",
@@ -456,7 +536,7 @@ export async function parseDemandWithAI(input: {
 
   return {
     category: data.category === 'special' ? 'special' : 'non_special',
-    start_time: String(data.start_time || '2026年12月').trim(),
+    start_time: String(data.start_time || defaultYearMonth).trim(),
     group_name: String(data.group_name || '').trim(),
     company_name: String(data.company_name || '未命名客户').trim(),
     priority: normalizePriority(String(data.priority || '重点关注')),

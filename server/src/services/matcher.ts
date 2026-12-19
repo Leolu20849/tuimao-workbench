@@ -1,5 +1,6 @@
 import { db } from '../db/database.js';
 import { callLLM, callLLMJson, callLLMStream, getActiveProvider } from './llm.js';
+import { computeEffectiveAge, extractHardRulesFromText } from './parser.js';
 
 export interface HardCheckItem {
   label: string;
@@ -27,6 +28,7 @@ export interface MatchResultItem {
   risks: string[];
   confidential_alert: string;
   no_ai_comment: boolean;
+  existing_recommendation_stage?: string | null;
 }
 
 const DEGREE_RANK: Record<string, number> = {
@@ -35,6 +37,39 @@ const DEGREE_RANK: Record<string, number> = {
   博士: 3,
   博士后: 4,
 };
+
+const EXCLUDED_REC_STAGES = new Set(['已推荐', '面试中', '谈薪中', 'Offer', '已入职', '已淘汰']);
+
+const KNOWN_CITIES = [
+  '北京', '上海', '深圳', '广州', '杭州', '南京', '成都', '武汉', '西安', '天津',
+  '重庆', '苏州', '珠海', '雄安', '合肥', '青岛', '大连', '厦门', '长沙', '济南',
+  '郑州', '沈阳', '哈尔滨', '长春', '昆明', '宁波', '无锡', '佛山', '东莞', '福州',
+  '石家庄', '太原', '南昌', '贵阳', '兰州', '南宁', '海口', '呼和浩特', '乌鲁木齐',
+  '香港', '澳门', '台湾', '嘉兴', '常州', '惠州', '中山', '绵阳', '廊坊', '保定',
+];
+
+const RELOCATE_HINTS = /(拟回国|意向回国|回国|可考虑|可调动|不限|全国|海外|新加坡|美国|英国|德国|瑞士|法国|日本|澳洲|澳大利亚|加拿大|荷兰|瑞典|欧洲)/;
+
+const DOMAIN_TERMS = [
+  '人工智能', '大模型', '算力调度', '算电协同', '液冷', '液冷服务器', '具身智能', '具身机器人',
+  '工业大模型', '多模态', '电力电子', '电力系统', '新型电力系统', '电力能源', '变流器', '微电网',
+  '储能', '新能源', '光伏', '风电', '氢能', '核能', '核电', '量子计算', '量子通信', '网络安全',
+  '信息安全', '分布式系统', '云计算', '大数据', '数据中心', '智算中心', '算力装备', '算力运营',
+  '嵌入式', '控制系统', '自动化', '仪控', '芯片', '半导体', '集成电路', '光刻', '先进封装',
+  '机器人', '运动控制', '自动驾驶', '智能驾驶', '视觉感知', '计算机视觉', '自然语言处理',
+  '机器学习', '深度学习', '强化学习', '推荐算法', '搜索引擎', '知识图谱', '结构力学', '流体力学',
+  '材料科学', '航空航天', '海洋装备', '船舶', '声学', '通信工程', '无线通信', '射频', '天线',
+  '生物医药', '合成生物', '基因编辑', '金融科技', '量化交易', '数据库', '操作系统', '编译器',
+  '推理优化', '训练加速', '集群调度', '高性能计算',
+];
+
+const CN_STOP_BIGRAMS = new Set([
+  '以上', '以下', '要求', '经验', '相关', '方向', '岗位', '优先', '具备', '熟悉',
+  '精通', '负责', '从事', '研发', '工作', '人才', '博士', '硕士', '本科', '学历',
+  '年龄', '需要', '能够', '进行', '以及', '或者', '具有', '良好', '优秀', '专业',
+  '领域', '技术', '能力', '项目', '团队', '研究', '开发', '设计', '公司', '单位',
+  '客户', '需求', '入职', '年限', '背景', '条件', '基本', '主要', '核心', '方面',
+]);
 
 function parseJsonArray(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.map(String);
@@ -46,6 +81,12 @@ function parseJsonArray(raw: unknown): string[] {
   }
 }
 
+function extractKnownCities(text: string): string[] {
+  const s = String(text || '');
+  if (!s.trim() || /(不限|全国|待定)/.test(s)) return [];
+  return KNOWN_CITIES.filter((c) => s.includes(c));
+}
+
 export function evaluateHardRules(candidate: any, demand: any): {
   checks: HardCheckItem[];
   hardPass: boolean;
@@ -55,15 +96,16 @@ export function evaluateHardRules(candidate: any, demand: any): {
   let hasFail = false;
   let ruleBonus = 0;
 
-  // 1. Age check
-  if (demand.max_age && candidate.age) {
-    if (candidate.age <= demand.max_age) {
-      checks.push({ label: '年龄红线', status: 'pass', detail: `${candidate.age}岁 ≤ ${demand.max_age}岁` });
+  // 1. Age check (prefer dynamic birth_year calculation when available)
+  const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
+  if (demand.max_age && effectiveAge != null) {
+    if (effectiveAge <= demand.max_age) {
+      checks.push({ label: '年龄红线', status: 'pass', detail: `${effectiveAge}岁 ≤ ${demand.max_age}岁` });
       ruleBonus += 8;
-    } else if (candidate.age <= demand.max_age + 2) {
-      checks.push({ label: '年龄擦边', status: 'warn', detail: `${candidate.age}岁，略超 ${demand.max_age}岁要求` });
+    } else if (effectiveAge <= demand.max_age + 2) {
+      checks.push({ label: '年龄擦边', status: 'warn', detail: `${effectiveAge}岁，略超 ${demand.max_age}岁要求` });
     } else {
-      checks.push({ label: '年龄超限', status: 'fail', detail: `${candidate.age}岁 > ${demand.max_age}岁红线` });
+      checks.push({ label: '年龄超限', status: 'fail', detail: `${effectiveAge}岁 > ${demand.max_age}岁红线` });
       hasFail = true;
     }
   }
@@ -83,31 +125,80 @@ export function evaluateHardRules(candidate: any, demand: any): {
     }
   }
 
-  // 3. School tags check (QS50/100/200, 985, 211)
+  // 3. School tags check — independent parallel checks for QS, Domestic (C9/985/211), and Overseas
   const schoolReq = String(demand.school_requirement || '');
   const candTags = parseJsonArray(candidate.school_tags);
   if (schoolReq) {
     const reqUpper = schoolReq.toUpperCase();
-    let matched = true;
+
+    // 3a. QS ranking check (strictest QS tier mentioned)
+    let qsTarget = '';
+    let qsMatched = false;
     if (reqUpper.includes('QS前50') || reqUpper.includes('QS50')) {
-      matched = candTags.includes('QS50');
+      qsTarget = 'QS前50';
+      qsMatched = candTags.includes('QS50');
     } else if (reqUpper.includes('QS前100') || reqUpper.includes('QS100')) {
-      matched = candTags.includes('QS50') || candTags.includes('QS100');
+      qsTarget = 'QS前100';
+      qsMatched = candTags.includes('QS50') || candTags.includes('QS100');
     } else if (reqUpper.includes('QS前200') || reqUpper.includes('QS200')) {
-      matched = candTags.includes('QS50') || candTags.includes('QS100') || candTags.includes('QS200');
-    } else if (reqUpper.includes('985')) {
-      matched = candTags.includes('985') || candTags.includes('C9');
-    } else if (reqUpper.includes('211')) {
-      matched = candTags.includes('211') || candTags.includes('985') || candTags.includes('C9');
+      qsTarget = 'QS前200';
+      qsMatched = candTags.includes('QS50') || candTags.includes('QS100') || candTags.includes('QS200');
     }
 
-    if (matched) {
-      checks.push({ label: '院校属性', status: 'pass', detail: `命中 ${schoolReq}` });
-      ruleBonus += 10;
-    } else if (candTags.length === 0) {
-      checks.push({ label: '院校待核', status: 'warn', detail: `要求 ${schoolReq}，候选人院校标签未补全` });
-    } else {
-      checks.push({ label: '院校不符', status: 'warn', detail: `要求 ${schoolReq}，当前为 ${candTags.join('/')}` });
+    if (qsTarget) {
+      if (qsMatched) {
+        checks.push({ label: 'QS排名', status: 'pass', detail: `命中 ${qsTarget}` });
+        ruleBonus += 8;
+      } else if (candTags.length === 0) {
+        checks.push({ label: 'QS排名待核', status: 'warn', detail: `要求 ${qsTarget}，候选人院校标签未补全` });
+      } else {
+        checks.push({ label: 'QS排名不符', status: 'warn', detail: `要求 ${qsTarget}，当前为 ${candTags.join('/')}` });
+      }
+    }
+
+    // 3b. Domestic tier check (C9 / 985 / 211) — runs independently of QS!
+    const wantsC9 = /\bC9\b/i.test(schoolReq);
+    const wants985 = /985/.test(schoolReq);
+    const wants211 = /211/.test(schoolReq);
+    if (wantsC9 || wants985 || wants211) {
+      let domTarget = '';
+      let domMatched = false;
+      if (wantsC9 && !wants985 && !wants211) {
+        domTarget = 'C9';
+        domMatched = candTags.includes('C9');
+      } else if (wants985 && wants211) {
+        // "985/211" or "985 / 211" -> 211 and above satisfies
+        domTarget = '985/211';
+        domMatched = candTags.includes('211') || candTags.includes('985') || candTags.includes('C9');
+      } else if (wants985) {
+        domTarget = '985';
+        domMatched = candTags.includes('985') || candTags.includes('C9');
+      } else {
+        domTarget = '211';
+        domMatched = candTags.includes('211') || candTags.includes('985') || candTags.includes('C9');
+      }
+
+      if (domMatched) {
+        checks.push({ label: '国内院校', status: 'pass', detail: `满足 ${domTarget}` });
+        ruleBonus += 6;
+      } else if (candTags.length === 0) {
+        checks.push({ label: '国内院校待核', status: 'warn', detail: `要求 ${domTarget}，候选人院校标签未补全` });
+      } else {
+        checks.push({ label: '国内院校不符', status: 'warn', detail: `要求 ${domTarget}，当前为 ${candTags.join('/')}` });
+      }
+    }
+
+    // 3c. Overseas background check — runs independently of QS and Domestic!
+    if (/海外/.test(schoolReq)) {
+      const hasOverseas =
+        candTags.includes('海外高校') ||
+        (typeof candidate.overseas_years === 'number' && candidate.overseas_years > 0);
+      if (hasOverseas) {
+        checks.push({ label: '海外高校/背景', status: 'pass', detail: '具备海外高校或海外经历' });
+        ruleBonus += 6;
+      } else {
+        checks.push({ label: '海外背景不足', status: 'warn', detail: '需求要求海外高校/背景，当前未标注' });
+      }
     }
   }
 
@@ -121,7 +212,83 @@ export function evaluateHardRules(candidate: any, demand: any): {
     }
   }
 
-  // 5. Salary budget check
+  // 5. Overseas years check
+  const reqOverseasYears =
+    typeof demand.min_overseas_years === 'number' && demand.min_overseas_years > 0
+      ? demand.min_overseas_years
+      : extractHardRulesFromText(demand.requirements || '', demand.notes || '').min_overseas_years;
+
+  if (reqOverseasYears && reqOverseasYears > 0) {
+    if (candidate.overseas_years == null) {
+      checks.push({
+        label: '海外年限待核',
+        status: 'warn',
+        detail: `要求海外≥${reqOverseasYears}年，候选人海外年限未填`,
+      });
+    } else if (candidate.overseas_years >= reqOverseasYears) {
+      checks.push({
+        label: '海外年限',
+        status: 'pass',
+        detail: `海外${candidate.overseas_years}年 ≥ ${reqOverseasYears}年`,
+      });
+      ruleBonus += 8;
+    } else if (candidate.overseas_years >= reqOverseasYears - 0.5) {
+      checks.push({
+        label: '海外年限擦边',
+        status: 'warn',
+        detail: `海外${candidate.overseas_years}年，略低于 ${reqOverseasYears}年要求`,
+      });
+    } else {
+      checks.push({
+        label: '海外年限不足',
+        status: 'fail',
+        detail: `海外${candidate.overseas_years}年 < ${reqOverseasYears}年硬性要求`,
+      });
+      hasFail = true;
+    }
+  }
+
+  // 6. Location check
+  const demandCities = extractKnownCities(demand.location || '');
+  const candLocationText = String(candidate.location || '').trim();
+  if (demandCities.length > 0 && candLocationText) {
+    const candCities = extractKnownCities(candLocationText);
+    const strictLocal = /(仅限本地|必须本地|限当地|必须常驻)/.test(`${demand.requirements || ''} ${demand.notes || ''}`);
+    if (candCities.length > 0) {
+      const overlap = demandCities.filter((c) => candCities.includes(c));
+      if (overlap.length > 0) {
+        checks.push({ label: '城市意向', status: 'pass', detail: `命中 ${overlap.join('/')}` });
+        ruleBonus += 4;
+      } else if (RELOCATE_HINTS.test(candLocationText)) {
+        checks.push({
+          label: '城市待确认',
+          status: 'warn',
+          detail: `岗位在${demandCities.join('/')}，候选人标注「${candLocationText}」`,
+        });
+      } else if (strictLocal) {
+        checks.push({
+          label: '城市不符',
+          status: 'fail',
+          detail: `岗位限本地(${demandCities.join('/')})，候选人在${candCities.join('/')}`,
+        });
+        hasFail = true;
+      } else {
+        checks.push({
+          label: '跨城差异',
+          status: 'warn',
+          detail: `岗位在${demandCities.join('/')}，候选人在${candCities.join('/')}`,
+        });
+      }
+    } else if (RELOCATE_HINTS.test(candLocationText)) {
+      checks.push({
+        label: '城市待确认',
+        status: 'warn',
+        detail: `岗位在${demandCities.join('/')}，候选人当前「${candLocationText}」`,
+      });
+    }
+  }
+
+  // 7. Salary budget check
   if (demand.salary_max && candidate.expected_salary_min) {
     if (candidate.expected_salary_min <= demand.salary_max) {
       checks.push({
@@ -139,7 +306,7 @@ export function evaluateHardRules(candidate: any, demand: any): {
     }
   }
 
-  // 6. Special talent type check (CC / BSH / 应届博士)
+  // 8. Special talent type check (CC / BSH / 应届博士)
   if (demand.category === 'special') {
     const candTypes = parseJsonArray(candidate.talent_types);
     const demandTypes: string[] = [];
@@ -165,25 +332,64 @@ export function evaluateHardRules(candidate: any, demand: any): {
   return { checks, hardPass: !hasFail, ruleBonus };
 }
 
-function computeLocalKeywordScore(candidate: any, demand: any): number {
-  const skills = parseJsonArray(candidate.skills);
-  const candBag = `${candidate.summary || ''} ${candidate.current_title || ''} ${skills.join(' ')} ${candidate.raw_resume_text || ''}`.toLowerCase();
-  const demandText = `${demand.directions || ''} ${demand.requirements || ''} ${demand.doc_summary || ''}`.toLowerCase();
+function extractWeightedKeywords(text: string): Map<string, number> {
+  const weights = new Map<string, number>();
+  const lower = String(text || '').toLowerCase();
 
-  const tokens = demandText
-    .split(/[\s,，、；;。:：()（）/\\|\-\n]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
-
-  const uniqueTokens = Array.from(new Set(tokens));
-  if (uniqueTokens.length === 0) return 35;
-
-  let hits = 0;
-  for (const tk of uniqueTokens) {
-    if (candBag.includes(tk)) hits++;
+  // 1. Domain phrase dictionary (highest signal weight)
+  for (const term of DOMAIN_TERMS) {
+    const termLower = term.toLowerCase();
+    if (lower.includes(termLower)) {
+      weights.set(termLower, Math.max(weights.get(termLower) || 0, 2.5));
+    }
   }
 
-  const ratio = hits / Math.min(uniqueTokens.length, 10);
+  // 2. English / alphanumeric tokens (e.g., llm, vla, icra, infra, gpu, cuda, fpga)
+  const enTokens = lower.match(/[a-z][a-z0-9+#._-]{1,}/g) || [];
+  for (const tk of enTokens) {
+    if (tk.length >= 2 && !['and', 'the', 'for', 'with', 'from', 'that', 'this', 'qs'].includes(tk)) {
+      weights.set(tk, Math.max(weights.get(tk) || 0, 1.8));
+    }
+  }
+
+  // 3. Chinese 2-grams over contiguous Chinese runs (solves unpunctuated long Chinese sentences!)
+  const cnRuns = lower.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  for (const run of cnRuns) {
+    if (run.length <= 4 && !CN_STOP_BIGRAMS.has(run)) {
+      weights.set(run, Math.max(weights.get(run) || 0, 1.4));
+    }
+    for (let i = 0; i <= run.length - 2; i++) {
+      const bg = run.slice(i, i + 2);
+      if (CN_STOP_BIGRAMS.has(bg)) continue;
+      if (!weights.has(bg)) {
+        weights.set(bg, 1.0);
+      }
+    }
+  }
+
+  return weights;
+}
+
+export function computeLocalKeywordScore(candidate: any, demand: any): number {
+  const skills = parseJsonArray(candidate.skills);
+  const candBag = `${candidate.summary || ''} ${candidate.current_title || ''} ${candidate.current_company || ''} ${skills.join(' ')} ${candidate.raw_resume_text || ''}`.toLowerCase();
+  const demandText = `${demand.directions || ''} ${demand.requirements || ''} ${demand.doc_summary || ''}`.toLowerCase();
+
+  const weightedTokens = extractWeightedKeywords(demandText);
+  if (weightedTokens.size === 0) return 35;
+
+  let hitWeight = 0;
+  let totalWeight = 0;
+  for (const [tk, w] of weightedTokens.entries()) {
+    totalWeight += w;
+    if (candBag.includes(tk)) {
+      hitWeight += w;
+    }
+  }
+
+  // Normalize denominator so long JDs don't unfairly dilute strong domain matches
+  const effectiveDenom = Math.min(totalWeight, 14);
+  const ratio = effectiveDenom > 0 ? Math.min(1, hitWeight / effectiveDenom) : 0;
   return Math.min(92, Math.round(35 + ratio * 55));
 }
 
@@ -192,44 +398,74 @@ function clip(s: unknown, max: number): string {
   return clean.length > max ? clean.slice(0, max) + '…' : clean;
 }
 
-export async function matchDemandsForCandidate(candidateId: number): Promise<{
+export async function matchDemandsForCandidate(
+  candidateId: number,
+  options?: { includeRecommended?: boolean }
+): Promise<{
   mode: 'ai' | 'local_rules';
   providerName?: string;
   latencyMs?: number;
   scannedCount: number;
+  excludedCount: number;
   results: MatchResultItem[];
 }> {
-  const candidate = db.prepare('SELECT * FROM candidates WHERE id = ?').get(candidateId) as any;
+  const includeRecommended = Boolean(options?.includeRecommended);
+  const candidate = db
+    .prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL')
+    .get(candidateId) as any;
   if (!candidate) throw new Error('未找到该候选人');
 
   const activeDemands = db
-    .prepare(`SELECT * FROM demands WHERE priority != '已停止' ORDER BY CASE priority WHEN '重点关注' THEN 1 WHEN '佛系推进' THEN 2 ELSE 3 END, id ASC`)
+    .prepare(
+      `SELECT * FROM demands WHERE deleted_at IS NULL AND priority != '已停止' ORDER BY CASE priority WHEN '重点关注' THEN 1 WHEN '佛系推进' THEN 2 ELSE 3 END, id ASC`
+    )
     .all() as any[];
 
   if (activeDemands.length === 0) {
-    return { mode: 'local_rules', scannedCount: 0, results: [] };
+    return { mode: 'local_rules', scannedCount: 0, excludedCount: 0, results: [] };
   }
 
-  // Evaluate deterministic hard rules for every active demand
-  const evaluated = activeDemands.map((d) => {
+  // Query existing recommendations for this candidate
+  const existingRecs = db
+    .prepare('SELECT demand_id, stage FROM recommendations WHERE candidate_id = ?')
+    .all(candidateId) as Array<{ demand_id: number; stage: string }>;
+  const recStageByDemand = new Map<number, string>(existingRecs.map((r) => [r.demand_id, r.stage]));
+
+  let excludedCount = 0;
+  const eligibleDemands = activeDemands.filter((d) => {
+    const existingStage = recStageByDemand.get(d.id);
+    if (!includeRecommended && existingStage && EXCLUDED_REC_STAGES.has(existingStage)) {
+      excludedCount++;
+      return false;
+    }
+    return true;
+  });
+
+  if (eligibleDemands.length === 0) {
+    return { mode: 'local_rules', scannedCount: 0, excludedCount, results: [] };
+  }
+
+  // Evaluate deterministic hard rules + Chinese/English keyword score for every eligible demand
+  const evaluated = eligibleDemands.map((d) => {
     const hard = evaluateHardRules(candidate, d);
     const kwScore = computeLocalKeywordScore(candidate, d);
     const priorityBoost = d.priority === '重点关注' ? 6 : 0;
     const localScore = Math.max(10, Math.min(98, kwScore + hard.ruleBonus + priorityBoost - (hard.hardPass ? 0 : 25)));
-    return { demand: d, hard, localScore };
+    return { demand: d, hard, localScore, existingStage: recStageByDemand.get(d.id) || null };
   });
 
-  // Keep hard-pass demands first so semantic scan covers virtually the whole active ledger (up to 60 compact lines)
-  const hardPassList = evaluated.filter((e) => e.hard.hardPass);
+  // Sort BOTH hard-pass and hard-fail lists by localScore DESC BEFORE truncation!
+  const hardPassList = evaluated.filter((e) => e.hard.hardPass).sort((a, b) => b.localScore - a.localScore);
   const hardFailList = evaluated.filter((e) => !e.hard.hardPass).sort((a, b) => b.localScore - a.localScore);
   const scanPool = [...hardPassList, ...hardFailList].slice(0, 60);
 
   const provider = getActiveProvider('text');
   if (!provider) {
-    const fallback = [...evaluated].sort((a, b) => b.localScore - a.localScore).slice(0, 10);
+    const fallback = scanPool.slice(0, 10);
     return {
       mode: 'local_rules',
       scannedCount: evaluated.length,
+      excludedCount,
       results: fallback.map((item) =>
         buildMatchItem(
           candidate,
@@ -237,19 +473,20 @@ export async function matchDemandsForCandidate(candidateId: number): Promise<{
           item.hard,
           item.localScore,
           '基于硬门槛与关键词规则匹配（配置模型 API Key 后可开启深度语义匹配）',
-          []
+          [],
+          item.existingStage
         )
       ),
     };
   }
 
-  // Ultra-compact candidate profile (only 6 essential dimensions, zero PII/noise)
   const schoolTags = parseJsonArray(candidate.school_tags);
   const skills = parseJsonArray(candidate.skills).slice(0, 8);
   const talentTypes = parseJsonArray(candidate.talent_types);
+  const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
   const candLine = [
     `学历院校: ${candidate.highest_degree || '未知'} | ${candidate.university || '未知'}${schoolTags.length ? ` [${schoolTags.join(',')}]` : ''}`,
-    `年限年龄: ${candidate.age ?? '?'}岁 | 工作${candidate.work_years ?? '?'}年(海外${candidate.overseas_years ?? 0}年) | 期望${candidate.expected_salary_text || `${candidate.expected_salary_min ?? '?'}~${candidate.expected_salary_max ?? '?'}W`}`,
+    `年限年龄: ${effectiveAge ?? '?'}岁 | 工作${candidate.work_years ?? '?'}年(海外${candidate.overseas_years ?? 0}年) | 期望${candidate.expected_salary_text || `${candidate.expected_salary_min ?? '?'}~${candidate.expected_salary_max ?? '?'}W`}`,
     talentTypes.length ? `专项类型: ${talentTypes.join('/')}` : '',
     `现职: ${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 50) || '未知'}`,
     skills.length ? `方向词: ${skills.join('、')}` : '',
@@ -258,7 +495,6 @@ export async function matchDemandsForCandidate(candidateId: number): Promise<{
     .filter(Boolean)
     .join('\n');
 
-  // Ultra-compact pipe-delimited demand lines (saves ~60% tokens vs pretty JSON)
   const demandLines = scanPool
     .map(({ demand, hard }) => {
       const spTypes =
@@ -310,47 +546,79 @@ ${demandLines}`;
         found.hard,
         Math.max(0, Math.min(100, Math.round(Number(item.score) || found.localScore))),
         String(item.reason || ''),
-        Array.isArray(item.risks) ? item.risks.map(String) : []
+        Array.isArray(item.risks) ? item.risks.map(String) : [],
+        found.existingStage
       )
     );
   }
 
   results.sort((a, b) => b.score - a.score);
-  return { mode: 'ai', providerName, latencyMs, scannedCount: scanPool.length, results };
+  return { mode: 'ai', providerName, latencyMs, scannedCount: scanPool.length, excludedCount, results };
 }
 
-export async function matchCandidatesForDemand(demandId: number): Promise<{
+export async function matchCandidatesForDemand(
+  demandId: number,
+  options?: { includeRecommended?: boolean }
+): Promise<{
   mode: 'ai' | 'local_rules';
   providerName?: string;
   latencyMs?: number;
   scannedCount: number;
+  excludedCount: number;
   results: MatchResultItem[];
 }> {
-  const demand = db.prepare('SELECT * FROM demands WHERE id = ?').get(demandId) as any;
+  const includeRecommended = Boolean(options?.includeRecommended);
+  const demand = db
+    .prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL')
+    .get(demandId) as any;
   if (!demand) throw new Error('未找到该客户需求');
 
-  const candidates = db.prepare(`SELECT * FROM candidates WHERE status != '暂不考虑' ORDER BY updated_at DESC`).all() as any[];
+  const candidates = db
+    .prepare(`SELECT * FROM candidates WHERE deleted_at IS NULL AND status != '暂不考虑' ORDER BY updated_at DESC`)
+    .all() as any[];
   if (candidates.length === 0) {
-    return { mode: 'local_rules', scannedCount: 0, results: [] };
+    return { mode: 'local_rules', scannedCount: 0, excludedCount: 0, results: [] };
   }
 
-  const evaluated = candidates.map((c) => {
+  // Query existing recommendations for this demand
+  const existingRecs = db
+    .prepare('SELECT candidate_id, stage FROM recommendations WHERE demand_id = ?')
+    .all(demandId) as Array<{ candidate_id: number; stage: string }>;
+  const recStageByCand = new Map<number, string>(existingRecs.map((r) => [r.candidate_id, r.stage]));
+
+  let excludedCount = 0;
+  const eligibleCandidates = candidates.filter((c) => {
+    const existingStage = recStageByCand.get(c.id);
+    if (!includeRecommended && existingStage && EXCLUDED_REC_STAGES.has(existingStage)) {
+      excludedCount++;
+      return false;
+    }
+    return true;
+  });
+
+  if (eligibleCandidates.length === 0) {
+    return { mode: 'local_rules', scannedCount: 0, excludedCount, results: [] };
+  }
+
+  const evaluated = eligibleCandidates.map((c) => {
     const hard = evaluateHardRules(c, demand);
     const kwScore = computeLocalKeywordScore(c, demand);
     const localScore = Math.max(10, Math.min(98, kwScore + hard.ruleBonus - (hard.hardPass ? 0 : 25)));
-    return { candidate: c, hard, localScore };
+    return { candidate: c, hard, localScore, existingStage: recStageByCand.get(c.id) || null };
   });
 
-  const hardPassList = evaluated.filter((e) => e.hard.hardPass);
+  // Sort BOTH hard-pass and hard-fail lists by localScore DESC BEFORE slicing to 45!
+  const hardPassList = evaluated.filter((e) => e.hard.hardPass).sort((a, b) => b.localScore - a.localScore);
   const hardFailList = evaluated.filter((e) => !e.hard.hardPass).sort((a, b) => b.localScore - a.localScore);
   const scanPool = [...hardPassList, ...hardFailList].slice(0, 45);
 
   const provider = getActiveProvider('text');
   if (!provider) {
-    const fallback = [...evaluated].sort((a, b) => b.localScore - a.localScore).slice(0, 10);
+    const fallback = scanPool.slice(0, 10);
     return {
       mode: 'local_rules',
       scannedCount: evaluated.length,
+      excludedCount,
       results: fallback.map((item) =>
         buildMatchItem(
           item.candidate,
@@ -358,7 +626,8 @@ export async function matchCandidatesForDemand(demandId: number): Promise<{
           item.hard,
           item.localScore,
           '基于硬门槛与关键词规则匹配（配置模型 API Key 后可开启深度语义匹配）',
-          []
+          [],
+          item.existingStage
         )
       ),
     };
@@ -368,11 +637,12 @@ export async function matchCandidatesForDemand(demandId: number): Promise<{
     .map(({ candidate, hard }) => {
       const tags = parseJsonArray(candidate.school_tags);
       const skills = parseJsonArray(candidate.skills).slice(0, 6);
+      const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
       const hardSummary =
         hard.checks.length === 0
           ? '无硬卡'
           : hard.checks.map((c) => `${c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✗'}${c.label}`).join(',');
-      return `${candidate.id}|${candidate.highest_degree || '?'}·${clip(candidate.university, 28)}${tags.length ? `[${tags.join(',')}]` : ''}|${candidate.age ?? '?'}岁/${candidate.work_years ?? '?'}年(海${candidate.overseas_years ?? 0})/${candidate.expected_salary_text || '?'}|${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 35)}|${skills.join('、')}|${clip(candidate.summary, 90)}|${hardSummary}`;
+      return `${candidate.id}|${candidate.highest_degree || '?'}·${clip(candidate.university, 28)}${tags.length ? `[${tags.join(',')}]` : ''}|${effectiveAge ?? '?'}岁/${candidate.work_years ?? '?'}年(海${candidate.overseas_years ?? 0})/${candidate.expected_salary_text || '?'}|${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 35)}|${skills.join('、')}|${clip(candidate.summary, 90)}|${hardSummary}`;
     })
     .join('\n');
 
@@ -414,13 +684,14 @@ ${candLines}`;
         found.hard,
         Math.max(0, Math.min(100, Math.round(Number(item.score) || found.localScore))),
         String(item.reason || ''),
-        Array.isArray(item.risks) ? item.risks.map(String) : []
+        Array.isArray(item.risks) ? item.risks.map(String) : [],
+        found.existingStage
       )
     );
   }
 
   results.sort((a, b) => b.score - a.score);
-  return { mode: 'ai', providerName, latencyMs, scannedCount: scanPool.length, results };
+  return { mode: 'ai', providerName, latencyMs, scannedCount: scanPool.length, excludedCount, results };
 }
 
 function buildMatchItem(
@@ -429,7 +700,8 @@ function buildMatchItem(
   hard: { checks: HardCheckItem[]; hardPass: boolean },
   score: number,
   reason: string,
-  risks: string[]
+  risks: string[],
+  existingStage: string | null = null
 ): MatchResultItem {
   return {
     demand_id: demand.id,
@@ -451,6 +723,7 @@ function buildMatchItem(
     risks,
     confidential_alert: demand.is_confidential ? demand.confidential_note || '该需求涉及保密/脱敏要求，请谨慎转发' : '',
     no_ai_comment: Boolean(demand.no_ai_comment),
+    existing_recommendation_stage: existingStage,
   };
 }
 
@@ -458,10 +731,14 @@ export function buildOutreachPrompt(candidateId: number, demandId?: number): {
   prompt: string;
   confidentialMasked: boolean;
 } {
-  const candidate = db.prepare('SELECT * FROM candidates WHERE id = ?').get(candidateId) as any;
+  const candidate = db
+    .prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL')
+    .get(candidateId) as any;
   if (!candidate) throw new Error('未找到候选人');
 
-  const demand = demandId ? (db.prepare('SELECT * FROM demands WHERE id = ?').get(demandId) as any) : null;
+  const demand = demandId
+    ? (db.prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL').get(demandId) as any)
+    : null;
   const confidentialMasked = Boolean(demand?.is_confidential);
 
   const prompt = `请你以资深高层次人才猎头顾问的口吻，给以下候选人写 2 个版本的破冰私信（适合 BOSS直聘 / 猎聘 / 领英 / 微信）：
@@ -533,8 +810,12 @@ export function buildReportPrompt(candidateId: number, demandId: number): {
   prompt: string;
   noAiCommentWarning: boolean;
 } {
-  const candidate = db.prepare('SELECT * FROM candidates WHERE id = ?').get(candidateId) as any;
-  const demand = db.prepare('SELECT * FROM demands WHERE id = ?').get(demandId) as any;
+  const candidate = db
+    .prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL')
+    .get(candidateId) as any;
+  const demand = db
+    .prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL')
+    .get(demandId) as any;
   if (!candidate || !demand) throw new Error('候选人或客户需求不存在');
 
   const activities = db
@@ -542,6 +823,7 @@ export function buildReportPrompt(candidateId: number, demandId: number): {
     .all(candidateId) as Array<{ content: string; created_at: string }>;
 
   const noAiCommentWarning = Boolean(demand.no_ai_comment);
+  const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
 
   const prompt = `请为以下候选人生成一份专业的《候选人推荐报告》（Markdown 格式），用于推荐给客户对接人。
 ${
@@ -563,7 +845,7 @@ ${demand.group_name} - ${demand.company_name}（${demand.location}）
 备注：${demand.notes}
 
 候选人档案：
-姓名：${candidate.name} | 性别：${candidate.gender} | 年龄：${candidate.age ?? '未知'}
+姓名：${candidate.name} | 性别：${candidate.gender} | 年龄：${effectiveAge ?? '未知'}
 学历：${candidate.highest_degree} | 院校：${candidate.university}（${parseJsonArray(candidate.school_tags).join('、')}）
 工作年限：${candidate.work_years ?? '未知'}年 | 海外经历：${candidate.overseas_years ?? '未知'}年
 期望薪酬：${candidate.expected_salary_text || '待确认'}

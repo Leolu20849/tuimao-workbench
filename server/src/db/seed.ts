@@ -88,9 +88,9 @@ if (existingDemands.c === 0) {
     INSERT INTO demands (
       category, start_time, group_name, company_name, priority, directions, requirements,
       location, contact_person, notes, talent_cc, talent_bsh, talent_phd,
-      max_age, min_degree, min_work_years, salary_min, salary_max, school_requirement,
+      max_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
       is_confidential, confidential_note, no_ai_comment
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   for (const d of sampleDemands) {
@@ -112,6 +112,7 @@ if (existingDemands.c === 0) {
       rules.max_age,
       rules.min_degree,
       rules.min_work_years,
+      rules.min_overseas_years,
       rules.salary_min,
       rules.salary_max,
       rules.school_requirement,
