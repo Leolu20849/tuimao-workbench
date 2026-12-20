@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-20 12:28
+> 最后更新：2026-12-20 12:47
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -31,9 +31,9 @@
   - `server/src/routes/extension.ts`：Chrome 伴侣插件后端契约（`X-Workbench-Token` 鉴权、`/ping`、`/radar` 毫秒级查重/防撞单/Top 3 岗位雷达、`/capture` 三模式采集与自动打卡 `+1`、`/outreach` 保密脱敏破冰话术）
   - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
   - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
-  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C、后端极致打磨、AI 匹配真取消、推进看板未绑定在途候选人及设置页/MiniMax 密钥保护回归测试套件（`npm test`，共 37 项全部通过）
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C、后端极致打磨、AI 匹配真取消、推进看板未绑定在途候选人、设置页/MiniMax 密钥保护及 MiniMax 思考关闭与超长上下文裁剪回归测试套件（`npm test`，共 40 项全部通过）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
-  - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
+  - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，MiniMax 按模型精准抑制/关闭思考参数与 400 自动降级重试，流式/非流式 `<think>` 推理标签剥离兜底）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
   - `server/src/services/parser.ts`：Excel 双表台账解析器（含合并单元格展开与 CC/BSH/博士复选框识别）+ PDF/Word/图片多模态解析器
   - `server/src/services/matcher.ts`：双层人岗匹配引擎 + 破冰话术 + 推荐报告生成器
@@ -118,6 +118,12 @@
   - 已将 `Leolu20849/polish-pipeline-ux`（`--ff-only`）与 `Leolu20849/fix-settings-minimax`（仅 `handover.md` 文档增量合并解决冲突）全部合并至本地 `main`（严格未执行 `git push`）；
   - 完成 `server`（`tsc`）与 `client`（`tsc --noEmit` + Vite）零报错零警告构建，全部 `server` `node:test` 回归测试 **37/37 全绿**；
   - 已以独立会话（`PPID=1`）重启本地生产服务 `http://127.0.0.1:3888`，实测 `/`、`/api/health`（`ok/dbOk/fts5Ok` 全 `true`）、`/api/matching/pipeline`（含 `unlinkedCandidates`）与 `/api/settings/providers`（`minimax-cn` 正常返回且 `has_api_key: true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 零报错。
+- **MiniMax 思考过程抑制/关闭与破冰话术防超限修复（分支 `Leolu20849/fix-minimax-thinking`，2026-12-20）**：
+  - **真实根因定位**：只读排查 `/Users/a1-6/Projects/腿毛工作台/data/workbench.db` 确认默认模型为 `minimax-cn`（`https://api.minimaxi.com/v1` / `MiniMax-M4`），`llm_usage_logs` 第 9 条（`outreach`）实际耗时 `75,162ms` 并报 `MiniMax（国内站） 思考过程耗尽了输出上限，未生成正文内容，请重试或调大 max_tokens`（此前 `matching` 单次 `completion_tokens` 亦高达 2,043~6,763）；实测 `api.minimaxi.com` 确认 `MiniMax-M4` 强制开启自适应思考（传 `thinking: { type: 'disabled' }` 或 `reasoning_effort: 'none'` 返回 HTTP 400 错误码 2013），且未传 `reasoning_effort` 时默认按最高档 `max` 推理，直接吃光 8,192 输出额度；而 `MiniMax-M4` 接受 `reasoning_effort: 'minimal'` 将思考压至最低档，`MiniMax-M2.5` 接受 `thinking: { type: 'disabled' }`（实测 `0 reasoning_tokens`），`MiniMax-M2.7` 接受 `reasoning_effort: 'low'`（实测 `0 reasoning_tokens`）。
+  - **后端网关与 Prompt 全面修复**：
+    - `server/src/services/llm.ts`：新增 `isMiniMaxProvider`（匹配 `vendor`/`id`/`name`/`base_url`/`model_name` 含 `minimax`/`minimaxi`）、`getMiniMaxThinkingParamCandidates`、`buildOpenAICompatibleRequestBody` 与 `resolveMaxTokens`（安全钳制 `[16, 16384]`）；对 `MiniMax-M4`/`M3.1` 首选 `reasoning_effort: 'minimal'`（400/422 自动降级 `low` → 去除该字段），对 `MiniMax-M2.7` 首选 `reasoning_effort: 'low'`，对 `MiniMax-M2.5` 等首选 `thinking: { type: 'disabled' }`（Anthropic 兼容协议亦同步支持 `output_config.effort` / `thinking.disabled` 自动降级）；非流式与流式 `callLLMStream` 均落地 400 自动降级，非 MiniMax 模型零侵入；加固 `stripThinkTags` 兼处理未闭合截断 `<think>...` 与大小写标签，并在输出耗尽报错时保留真实 `usage` 落库。
+    - `server/src/services/matcher.ts` & `server/src/routes/candidates.ts`：为 `buildOutreachPrompt`、`buildReportPrompt` 全部变长字段（`summary`/`raw_resume_text`/`directions`/`requirements`/`notes`/`doc_summary`/沟通记录）增加长度裁剪保护；在 `outreach`/`report`/`matching` 的 System/User Prompt 双重明确「直接输出最终结果，禁止输出思考分析过程」并显式传入充裕 `maxTokens`（`outreach`/`matching` 4096、`report` 6144）；顺手将 `candidates.ts` 流式接口的 `req.on('close')` 修正为 `res.on('close')` 防 Node 26 误中止。
+  - **测试与真实 MiniMax-M4 冒烟验证**：新增 `server/tests/minimax-thinking.test.mjs`（3 项回归测试，覆盖 MiniMax/非 MiniMax 构造、非流式/流式/Anthropic 400 自动降级与超长简历摘要裁剪），`server` (`tsc`) 与全量 `node:test` **40/40 全绿**；在隔离临时库使用本机已配置真实 `minimax-cn`（`MiniMax-M4`）实测 `generateOutreachMessage`（HTTP 200，`18.9s`，`prompt=499 / completion=1796 / total=2295`，247 字无 `<think>`）与 `streamOutreachMessage`（HTTP 200，**`5.1s`**，213 字无 `<think>`），较修复前 `75.2s` 耗尽输出报错显著提速且稳定成功（若希望完全零思考 `<1s`，亦可在设置页将模型名切换为 `MiniMax-M2.5`）。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
