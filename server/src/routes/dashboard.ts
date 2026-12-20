@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db, getSetting } from '../db/database.js';
 import { classifyTaskBucket, scanAndGenerateTasks } from '../services/taskEngine.js';
-import { DASHBOARD_PERIOD_SET } from '../utils/validate.js';
+import { DASHBOARD_PERIOD_SET, toText } from '../utils/validate.js';
 
 export const dashboardRouter = Router();
 
@@ -296,14 +296,14 @@ dashboardRouter.get('/', (req, res) => {
       FROM candidate_activities a
       JOIN candidates c ON c.id = a.candidate_id
       WHERE c.deleted_at IS NULL
-      ORDER BY a.created_at DESC
+      ORDER BY a.created_at DESC, a.id DESC
       LIMIT 10
     `)
     .all();
 
   // Check if any provider has an API key configured
   const configuredProviders = db
-    .prepare(`SELECT COUNT(*) as c FROM model_providers WHERE enabled = 1 AND api_key != ''`)
+    .prepare(`SELECT COUNT(*) as c FROM model_providers WHERE enabled = 1 AND TRIM(api_key) != ''`)
     .get() as { c: number };
 
   // Unread background pre-match alerts count
@@ -365,9 +365,16 @@ dashboardRouter.get('/', (req, res) => {
 
 dashboardRouter.post('/checkin', (req, res) => {
   const b = req.body || {};
-  const today = b.date || getTodayDateString();
-  if (b.date && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.date))) {
-    return res.status(400).json({ error: '无效的寻访日期格式，应为 YYYY-MM-DD' });
+  let today = getTodayDateString();
+  if (b.date !== undefined && b.date !== null && b.date !== '') {
+    if (typeof b.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(b.date)) {
+      return res.status(400).json({ error: '无效的寻访日期格式，应为 YYYY-MM-DD' });
+    }
+    const parsed = new Date(`${b.date}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== b.date) {
+      return res.status(400).json({ error: '无效的寻访日期格式，应为 YYYY-MM-DD' });
+    }
+    today = b.date;
   }
   const targetCount = Number(getSetting('daily_outreach_target', '50')) || 50;
 
@@ -380,20 +387,30 @@ dashboardRouter.post('/checkin', (req, res) => {
   let linkedin = existing?.linkedin_count || 0;
   let maimai = existing?.maimai_count || 0;
   let wechat = existing?.wechat_count || 0;
-  const note = b.note !== undefined ? String(b.note) : existing?.note || '';
+  const note = b.note !== undefined ? toText(b.note) : existing?.note || '';
+  const toInt = (value: unknown): number | null => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    return Math.trunc(value);
+  };
 
-  if (b.channel && typeof b.delta === 'number') {
-    if (b.channel === 'boss') boss = Math.max(0, boss + b.delta);
-    if (b.channel === 'liepin') liepin = Math.max(0, liepin + b.delta);
-    if (b.channel === 'linkedin') linkedin = Math.max(0, linkedin + b.delta);
-    if (b.channel === 'maimai') maimai = Math.max(0, maimai + b.delta);
-    if (b.channel === 'wechat' || b.channel === 'other') wechat = Math.max(0, wechat + b.delta);
+  const delta = toInt(b.delta);
+  if (b.channel && delta !== null) {
+    if (b.channel === 'boss') boss = Math.max(0, boss + delta);
+    if (b.channel === 'liepin') liepin = Math.max(0, liepin + delta);
+    if (b.channel === 'linkedin') linkedin = Math.max(0, linkedin + delta);
+    if (b.channel === 'maimai') maimai = Math.max(0, maimai + delta);
+    if (b.channel === 'wechat' || b.channel === 'other') wechat = Math.max(0, wechat + delta);
   } else {
-    if (typeof b.boss_count === 'number') boss = Math.max(0, b.boss_count);
-    if (typeof b.liepin_count === 'number') liepin = Math.max(0, b.liepin_count);
-    if (typeof b.linkedin_count === 'number') linkedin = Math.max(0, b.linkedin_count);
-    if (typeof b.maimai_count === 'number') maimai = Math.max(0, b.maimai_count);
-    if (typeof b.wechat_count === 'number') wechat = Math.max(0, b.wechat_count);
+    const bossCount = toInt(b.boss_count);
+    const liepinCount = toInt(b.liepin_count);
+    const linkedinCount = toInt(b.linkedin_count);
+    const maimaiCount = toInt(b.maimai_count);
+    const wechatCount = toInt(b.wechat_count);
+    if (bossCount !== null) boss = Math.max(0, bossCount);
+    if (liepinCount !== null) liepin = Math.max(0, liepinCount);
+    if (linkedinCount !== null) linkedin = Math.max(0, linkedinCount);
+    if (maimaiCount !== null) maimai = Math.max(0, maimaiCount);
+    if (wechatCount !== null) wechat = Math.max(0, wechatCount);
   }
 
   db.prepare(`

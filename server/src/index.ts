@@ -6,7 +6,8 @@ import { startTaskEngineScheduler, stopTaskEngineScheduler } from './services/ta
 
 initDatabase();
 
-const PORT = Number(process.env.PORT) || 3888;
+const requestedPort = Number(process.env.PORT);
+const PORT = Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort < 65536 ? requestedPort : 3888;
 const app = createApp(PORT);
 
 const server = app.listen(PORT, '127.0.0.1', () => {

@@ -170,6 +170,47 @@ export function validateDemandNumericFields(body: Record<string, any>): string |
   return null;
 }
 
+export function toText(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  return typeof value === 'string' ? value : String(value);
+}
+
+export function toNullableNumber(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function toFlag(value: unknown): number {
+  if (typeof value === 'string') {
+    const s = value.trim().toLowerCase();
+    return s === '' || s === '0' || s === 'false' || s === 'off' || s === '否' ? 0 : 1;
+  }
+  return value ? 1 : 0;
+}
+
+export function parseBooleanInput(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const s = value.trim().toLowerCase();
+    if (['true', '1', 'yes', 'on'].includes(s)) return true;
+    if (['false', '0', 'no', 'off', ''].includes(s)) return false;
+  }
+  return null;
+}
+
+export function isValidHttpUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Safely resolves a relative path inside baseDir and defends against directory traversal,
  * null bytes, and sibling-directory prefix collisions (e.g. /uploads vs /uploads-evil).

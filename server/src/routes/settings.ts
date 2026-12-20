@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db, generateExtensionToken, getSetting, setSetting } from '../db/database.js';
+import { db, generateExtensionToken, getSetting, runInTransaction, setSetting } from '../db/database.js';
 import { callSpecificProvider, ModelProvider } from '../services/llm.js';
 import { sendMacNotification } from '../services/notifier.js';
 import { createDatabaseBackup, getBackupStatus } from '../services/backup.js';
@@ -9,7 +9,14 @@ import {
   testEmbeddingConnection,
 } from '../services/search.js';
 import { detectAsrEnvironment, getAsrConfig } from '../services/audio.js';
-import { isMaskedApiKey, maskApiKey } from '../utils/validate.js';
+import {
+  isMaskedApiKey,
+  isValidHttpUrl,
+  maskApiKey,
+  parseBooleanInput,
+  toFlag,
+  toText,
+} from '../utils/validate.js';
 
 export const settingsRouter = Router();
 
@@ -80,46 +87,53 @@ settingsRouter.get('/providers', (_req, res) => {
 });
 
 settingsRouter.post('/providers', (req, res) => {
-  const {
-    name,
-    vendor = 'custom',
-    base_url,
-    api_key = '',
-    model_name,
-    supports_vision = true,
-    is_default_text = false,
-    is_default_vision = false,
-  } = req.body || {};
-  if (!name || !String(name).trim() || !base_url || !String(base_url).trim() || !model_name || !String(model_name).trim()) {
+  const b = req.body || {};
+  if (typeof b.name !== 'string' || typeof b.base_url !== 'string' || typeof b.model_name !== 'string') {
     return res.status(400).json({ error: '请填写厂商名称、Base URL 和模型名称' });
   }
-  const id = `custom-${Date.now()}`;
-  const cleanKey = typeof api_key === 'string' && !isMaskedApiKey(api_key) ? api_key.trim() : '';
-
-  if (is_default_text) {
-    db.prepare('UPDATE model_providers SET is_default_text = 0').run();
+  const name = b.name.trim();
+  const baseUrl = b.base_url.trim();
+  const modelName = b.model_name.trim();
+  if (!name || !baseUrl || !modelName) {
+    return res.status(400).json({ error: '请填写厂商名称、Base URL 和模型名称' });
   }
-  if (is_default_vision) {
-    db.prepare('UPDATE model_providers SET is_default_vision = 0').run();
+  if (!isValidHttpUrl(baseUrl)) {
+    return res.status(400).json({ error: 'Base URL 必须是有效的 http(s) 地址' });
   }
+  const cleanKey =
+    typeof b.api_key === 'string' && !isMaskedApiKey(b.api_key) ? b.api_key.trim() : '';
+  const vendor = typeof b.vendor === 'string' && b.vendor.trim() ? b.vendor.trim() : 'custom';
+  const supportsVision = b.supports_vision !== undefined ? toFlag(b.supports_vision) : 1;
+  const isDefaultText = toFlag(b.is_default_text);
+  const isDefaultVision = toFlag(b.is_default_vision);
+  const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-  db.prepare(`
-    INSERT INTO model_providers (
-      id, name, vendor, base_url, api_key, model_name,
-      supports_vision, enabled, is_default_text, is_default_vision
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-  `).run(
-    id,
-    String(name).trim(),
-    String(vendor || 'custom').trim() || 'custom',
-    String(base_url).trim(),
-    cleanKey,
-    String(model_name).trim(),
-    supports_vision ? 1 : 0,
-    is_default_text ? 1 : 0,
-    is_default_vision ? 1 : 0
-  );
+  runInTransaction(() => {
+    if (isDefaultText) {
+      db.prepare('UPDATE model_providers SET is_default_text = 0').run();
+    }
+    if (isDefaultVision) {
+      db.prepare('UPDATE model_providers SET is_default_vision = 0').run();
+    }
+
+    db.prepare(`
+      INSERT INTO model_providers (
+        id, name, vendor, base_url, api_key, model_name,
+        supports_vision, enabled, is_default_text, is_default_vision
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(
+      id,
+      name,
+      vendor,
+      baseUrl,
+      cleanKey,
+      modelName,
+      supportsVision,
+      isDefaultText,
+      isDefaultVision
+    );
+  });
 
   const created = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
   res.status(201).json({ id, provider: created ? serializeProvider(created) : undefined });
@@ -131,6 +145,22 @@ settingsRouter.put('/providers/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: '模型配置不存在' });
 
   const b = req.body || {};
+  if (b.name !== undefined && (typeof b.name !== 'string' || !b.name.trim())) {
+    return res.status(400).json({ error: '厂商名称不能为空' });
+  }
+  if (b.model_name !== undefined && (typeof b.model_name !== 'string' || !b.model_name.trim())) {
+    return res.status(400).json({ error: '模型名称不能为空' });
+  }
+  if (
+    b.base_url !== undefined &&
+    (typeof b.base_url !== 'string' || !isValidHttpUrl(b.base_url.trim()))
+  ) {
+    return res.status(400).json({ error: 'Base URL 必须是有效的 http(s) 地址' });
+  }
+  if (b.api_key !== undefined && b.api_key !== null && typeof b.api_key !== 'string') {
+    return res.status(400).json({ error: 'API Key 格式不正确' });
+  }
+
   let nextApiKey = existing.api_key;
   let updatedNewKey = false;
   if (b.clear_api_key === true || b.api_key === null) {
@@ -147,41 +177,40 @@ settingsRouter.put('/providers/:id', (req, res) => {
   const nextModelName =
     typeof b.model_name === 'string' && b.model_name.trim() !== '' ? b.model_name.trim() : existing.model_name;
 
-  const promotedDefault = Boolean(b.is_default_text || b.is_default_vision);
+  const defaultTextFlag = b.is_default_text !== undefined ? toFlag(b.is_default_text) : undefined;
+  const defaultVisionFlag = b.is_default_vision !== undefined ? toFlag(b.is_default_vision) : undefined;
+  const enabledFlag = b.enabled !== undefined ? toFlag(b.enabled) : undefined;
+  const promotedDefault = Boolean(defaultTextFlag || defaultVisionFlag);
   const nextEnabled =
-    b.enabled !== undefined
-      ? b.enabled
-        ? 1
-        : 0
-      : promotedDefault || updatedNewKey
-        ? 1
-        : existing.enabled;
+    enabledFlag !== undefined ? enabledFlag : promotedDefault || updatedNewKey ? 1 : existing.enabled;
 
-  if (b.is_default_text) {
-    db.prepare('UPDATE model_providers SET is_default_text = 0').run();
-  }
-  if (b.is_default_vision) {
-    db.prepare('UPDATE model_providers SET is_default_vision = 0').run();
-  }
+  runInTransaction(() => {
+    if (defaultTextFlag) {
+      db.prepare('UPDATE model_providers SET is_default_text = 0').run();
+    }
+    if (defaultVisionFlag) {
+      db.prepare('UPDATE model_providers SET is_default_vision = 0').run();
+    }
 
-  db.prepare(`
-    UPDATE model_providers SET
-      name = ?, base_url = ?, api_key = ?, model_name = ?,
-      supports_vision = ?, enabled = ?,
-      is_default_text = ?, is_default_vision = ?,
-      updated_at = datetime('now', 'localtime')
-    WHERE id = ?
-  `).run(
-    nextName,
-    nextBaseUrl,
-    nextApiKey,
-    nextModelName,
-    b.supports_vision !== undefined ? (b.supports_vision ? 1 : 0) : existing.supports_vision,
-    nextEnabled,
-    b.is_default_text !== undefined ? (b.is_default_text ? 1 : 0) : existing.is_default_text,
-    b.is_default_vision !== undefined ? (b.is_default_vision ? 1 : 0) : existing.is_default_vision,
-    id
-  );
+    db.prepare(`
+      UPDATE model_providers SET
+        name = ?, base_url = ?, api_key = ?, model_name = ?,
+        supports_vision = ?, enabled = ?,
+        is_default_text = ?, is_default_vision = ?,
+        updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(
+      nextName,
+      nextBaseUrl,
+      nextApiKey,
+      nextModelName,
+      b.supports_vision !== undefined ? toFlag(b.supports_vision) : existing.supports_vision,
+      nextEnabled,
+      defaultTextFlag !== undefined ? defaultTextFlag : existing.is_default_text,
+      defaultVisionFlag !== undefined ? defaultVisionFlag : existing.is_default_vision,
+      id
+    );
+  });
 
   const updated = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
   res.json({ ok: true, provider: updated ? serializeProvider(updated) : undefined });
@@ -198,11 +227,21 @@ settingsRouter.post('/providers/:id/test', async (req, res) => {
     const existing = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
     if (!existing) return res.status(404).json({ error: '模型配置不存在' });
 
-    const providedKey = typeof req.body?.api_key === 'string' ? req.body.api_key.trim() : '';
+    const b = req.body || {};
+    if (b.base_url !== undefined && (typeof b.base_url !== 'string' || !isValidHttpUrl(b.base_url.trim()))) {
+      return res.status(400).json({ ok: false, error: 'Base URL 必须是有效的 http(s) 地址' });
+    }
+    if (b.model_name !== undefined && typeof b.model_name !== 'string') {
+      return res.status(400).json({ ok: false, error: '模型名称格式不正确' });
+    }
+    if (b.api_key !== undefined && b.api_key !== null && typeof b.api_key !== 'string') {
+      return res.status(400).json({ ok: false, error: 'API Key 格式不正确' });
+    }
+    const providedKey = typeof b.api_key === 'string' ? b.api_key.trim() : '';
     const testProvider: ModelProvider = {
       ...existing,
-      base_url: req.body?.base_url || existing.base_url,
-      model_name: req.body?.model_name || existing.model_name,
+      base_url: typeof b.base_url === 'string' && b.base_url.trim() ? b.base_url.trim() : existing.base_url,
+      model_name: typeof b.model_name === 'string' && b.model_name.trim() ? b.model_name.trim() : existing.model_name,
       api_key: providedKey && !isMaskedApiKey(providedKey) ? providedKey : existing.api_key,
     };
 
@@ -225,50 +264,97 @@ settingsRouter.post('/providers/:id/test', async (req, res) => {
 });
 
 settingsRouter.put('/app', (req, res) => {
-  const {
-    daily_outreach_target,
-    reminder_enabled,
-    reminder_times,
-    stale_demand_days,
-    client_nudge_days,
-    backup_dir,
-    backup_keep_days,
-    embedding_base_url,
-    embedding_api_key,
-    clear_embedding_api_key,
-    embedding_model,
-    asr_provider,
-    asr_local_bin,
-    asr_local_model,
-    asr_base_url,
-    asr_api_key,
-    clear_asr_api_key,
-    asr_model,
-  } = req.body || {};
-  if (daily_outreach_target !== undefined) setSetting('daily_outreach_target', String(Math.max(1, Number(daily_outreach_target) || 50)));
-  if (reminder_enabled !== undefined) setSetting('reminder_enabled', String(Boolean(reminder_enabled)));
-  if (Array.isArray(reminder_times)) setSetting('reminder_times', JSON.stringify(reminder_times));
-  if (stale_demand_days !== undefined) setSetting('stale_demand_days', String(Math.max(1, Number(stale_demand_days) || 5)));
-  if (client_nudge_days !== undefined) setSetting('client_nudge_days', String(Math.max(1, Number(client_nudge_days) || 3)));
-  if (backup_dir !== undefined) setSetting('backup_dir', String(backup_dir).trim());
-  if (backup_keep_days !== undefined) setSetting('backup_keep_days', String(Math.max(1, Number(backup_keep_days) || 14)));
-  if (embedding_base_url !== undefined) setSetting('embedding_base_url', String(embedding_base_url).trim());
-  if (embedding_model !== undefined) setSetting('embedding_model', String(embedding_model).trim() || 'bge-m3');
-  if (clear_embedding_api_key === true || embedding_api_key === null) {
-    setSetting('embedding_api_key', '');
-  } else if (typeof embedding_api_key === 'string' && embedding_api_key.trim() !== '' && !isMaskedApiKey(embedding_api_key)) {
-    setSetting('embedding_api_key', embedding_api_key.trim());
+  const b = req.body || {};
+  const updates: Array<[string, string]> = [];
+
+  if (b.daily_outreach_target !== undefined) {
+    const target = Number(b.daily_outreach_target);
+    if (!Number.isFinite(target) || target <= 0) {
+      return res.status(400).json({ error: '每日寻访目标必须为正整数' });
+    }
+    updates.push(['daily_outreach_target', String(Math.trunc(target))]);
   }
-  if (asr_provider !== undefined) setSetting('asr_provider', String(asr_provider).trim() || 'auto');
-  if (asr_local_bin !== undefined) setSetting('asr_local_bin', String(asr_local_bin).trim());
-  if (asr_local_model !== undefined) setSetting('asr_local_model', String(asr_local_model).trim() || 'small');
-  if (asr_base_url !== undefined) setSetting('asr_base_url', String(asr_base_url).trim());
-  if (asr_model !== undefined) setSetting('asr_model', String(asr_model).trim() || 'whisper-1');
-  if (clear_asr_api_key === true || asr_api_key === null) {
-    setSetting('asr_api_key', '');
-  } else if (typeof asr_api_key === 'string' && asr_api_key.trim() !== '' && !isMaskedApiKey(asr_api_key)) {
-    setSetting('asr_api_key', asr_api_key.trim());
+  if (b.reminder_enabled !== undefined) {
+    const enabled = parseBooleanInput(b.reminder_enabled);
+    if (enabled === null) return res.status(400).json({ error: '提醒开关格式不正确' });
+    updates.push(['reminder_enabled', String(enabled)]);
   }
+  if (b.reminder_times !== undefined) {
+    if (
+      !Array.isArray(b.reminder_times) ||
+      !b.reminder_times.every(
+        (t: unknown) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)
+      )
+    ) {
+      return res.status(400).json({ error: '提醒时间格式应为 HH:MM' });
+    }
+    updates.push(['reminder_times', JSON.stringify(b.reminder_times)]);
+  }
+  if (b.stale_demand_days !== undefined) {
+    const days = Number(b.stale_demand_days);
+    if (!Number.isFinite(days) || days <= 0) {
+      return res.status(400).json({ error: '停滞天数必须为正整数' });
+    }
+    updates.push(['stale_demand_days', String(Math.trunc(days))]);
+  }
+  if (b.client_nudge_days !== undefined) {
+    const days = Number(b.client_nudge_days);
+    if (!Number.isFinite(days) || days <= 0) {
+      return res.status(400).json({ error: '客户跟进提醒天数必须为正整数' });
+    }
+    updates.push(['client_nudge_days', String(Math.trunc(days))]);
+  }
+  if (b.backup_keep_days !== undefined) {
+    const days = Number(b.backup_keep_days);
+    if (!Number.isFinite(days) || days <= 0) {
+      return res.status(400).json({ error: '备份保留天数必须为正整数' });
+    }
+    updates.push(['backup_keep_days', String(Math.trunc(days))]);
+  }
+  if (b.backup_dir !== undefined) updates.push(['backup_dir', toText(b.backup_dir).trim()]);
+  if (b.embedding_base_url !== undefined) {
+    updates.push(['embedding_base_url', toText(b.embedding_base_url).trim()]);
+  }
+  if (b.embedding_model !== undefined) {
+    updates.push(['embedding_model', toText(b.embedding_model).trim() || 'bge-m3']);
+  }
+  if (b.clear_embedding_api_key === true || b.embedding_api_key === null) {
+    updates.push(['embedding_api_key', '']);
+  } else if (
+    typeof b.embedding_api_key === 'string' &&
+    b.embedding_api_key.trim() !== '' &&
+    !isMaskedApiKey(b.embedding_api_key)
+  ) {
+    updates.push(['embedding_api_key', b.embedding_api_key.trim()]);
+  }
+  if (b.asr_provider !== undefined) {
+    updates.push(['asr_provider', toText(b.asr_provider).trim() || 'auto']);
+  }
+  if (b.asr_local_bin !== undefined) {
+    updates.push(['asr_local_bin', toText(b.asr_local_bin).trim()]);
+  }
+  if (b.asr_local_model !== undefined) {
+    updates.push(['asr_local_model', toText(b.asr_local_model).trim() || 'small']);
+  }
+  if (b.asr_base_url !== undefined) {
+    updates.push(['asr_base_url', toText(b.asr_base_url).trim()]);
+  }
+  if (b.asr_model !== undefined) {
+    updates.push(['asr_model', toText(b.asr_model).trim() || 'whisper-1']);
+  }
+  if (b.clear_asr_api_key === true || b.asr_api_key === null) {
+    updates.push(['asr_api_key', '']);
+  } else if (
+    typeof b.asr_api_key === 'string' &&
+    b.asr_api_key.trim() !== '' &&
+    !isMaskedApiKey(b.asr_api_key)
+  ) {
+    updates.push(['asr_api_key', b.asr_api_key.trim()]);
+  }
+
+  runInTransaction(() => {
+    for (const [k, v] of updates) setSetting(k, v);
+  });
   res.json({ ok: true, backup: getBackupStatus(), asr: detectAsrEnvironment() });
 });
 

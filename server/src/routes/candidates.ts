@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -15,9 +15,12 @@ import {
   parsePositiveIntId,
   RECOMMENDATION_STAGE_SET,
   resolveSafePath,
+  toNullableNumber,
+  toText,
   validateCandidateNumericFields,
   validateEnumValue,
 } from '../utils/validate.js';
+import { upload } from '../services/uploads.js';
 import {
   computeEffectiveAge,
   extractTextFromFile,
@@ -48,15 +51,6 @@ import {
 import { naturalLanguageSearchCandidates } from '../services/search.js';
 
 export const candidatesRouter = Router();
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
-  },
-});
-const upload = multer({ storage, limits: { fileSize: 30 * 1024 * 1024 } });
 
 const ALLOWED_AUDIO_EXTS = new Set(['.m4a', '.mp3', '.wav', '.ogg', '.webm', '.aac', '.flac', '.mp4']);
 const audioStorage = multer.diskStorage({
@@ -169,6 +163,15 @@ function safeUnlinkUploadRelative(relPath?: string | null): void {
   safeUnlink(full);
 }
 
+function createSseSender(res: Response) {
+  return (obj: Record<string, any>) => {
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      res.write(`data: ${JSON.stringify(obj)}\n\n`);
+    } catch {}
+  };
+}
+
 export function saveDataUrlScreenshot(imageDataUrl: string): string {
   const match = imageDataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/i);
   if (!match) {
@@ -218,64 +221,66 @@ function sanitizeEduList(raw: unknown): EducationEntry[] {
 }
 
 export function insertNewCandidate(payload: Record<string, any>, activityNote: string) {
-  const university = String(payload.university || '').trim();
+  const university = toText(payload.university).trim();
   const eduHistory = sanitizeEduList(payload.education_history);
   const inputTags = Array.isArray(payload.school_tags) ? payload.school_tags.map(String) : [];
   const schoolTags = inferSchoolTagsFromProfile(university, eduHistory, inputTags);
   const birthYear = parseBirthYear(payload.birth_year);
-  const rawAge =
-    payload.age !== undefined && payload.age !== null && payload.age !== '' && Number.isFinite(Number(payload.age))
-      ? Math.trunc(Number(payload.age))
-      : null;
+  const rawAgeNum = toNullableNumber(payload.age);
+  const rawAge = rawAgeNum !== null ? Math.trunc(rawAgeNum) : null;
   const effectiveAge = computeEffectiveAge(rawAge, birthYear);
-  const status = payload.status || '新入库';
+  const rawStatus = typeof payload.status === 'string' ? payload.status.trim() : '';
+  const status = CANDIDATE_STATUS_SET.has(rawStatus) ? rawStatus : '新入库';
 
-  const info = db
-    .prepare(`
-      INSERT INTO candidates (
-        name, status, highest_degree, university, school_tags, work_years, overseas_years,
-        gender, age, birth_year, education_history,
-        expected_salary_min, expected_salary_max, expected_salary_text,
-        talent_types, current_company, current_title, location, phone, email, wechat,
-        skills, summary, raw_resume_text, resume_file_name, resume_stored_path, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
-      String(payload.name || '未命名候选人').trim(),
-      status,
-      String(payload.highest_degree || '').trim(),
-      university,
-      JSON.stringify(schoolTags),
-      payload.work_years ?? null,
-      payload.overseas_years ?? null,
-      String(payload.gender || '').trim(),
-      effectiveAge,
-      birthYear,
-      JSON.stringify(eduHistory),
-      payload.expected_salary_min ?? null,
-      payload.expected_salary_max ?? null,
-      String(payload.expected_salary_text || '').trim(),
-      JSON.stringify(Array.isArray(payload.talent_types) ? payload.talent_types : []),
-      String(payload.current_company || '').trim(),
-      String(payload.current_title || '').trim(),
-      String(payload.location || '').trim(),
-      String(payload.phone || '').trim(),
-      String(payload.email || '').trim(),
-      String(payload.wechat || '').trim(),
-      JSON.stringify(Array.isArray(payload.skills) ? payload.skills : []),
-      String(payload.summary || '').trim(),
-      String(payload.raw_resume_text || ''),
-      String(payload.resume_file_name || ''),
-      String(payload.resume_stored_path || ''),
-      String(payload.notes || '').trim()
-    );
+  const newId = runInTransaction(() => {
+    const info = db
+      .prepare(`
+        INSERT INTO candidates (
+          name, status, highest_degree, university, school_tags, work_years, overseas_years,
+          gender, age, birth_year, education_history,
+          expected_salary_min, expected_salary_max, expected_salary_text,
+          talent_types, current_company, current_title, location, phone, email, wechat,
+          skills, summary, raw_resume_text, resume_file_name, resume_stored_path, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        toText(payload.name || '未命名候选人').trim(),
+        status,
+        toText(payload.highest_degree).trim(),
+        university,
+        JSON.stringify(schoolTags),
+        toNullableNumber(payload.work_years),
+        toNullableNumber(payload.overseas_years),
+        toText(payload.gender).trim(),
+        effectiveAge,
+        birthYear,
+        JSON.stringify(eduHistory),
+        toNullableNumber(payload.expected_salary_min),
+        toNullableNumber(payload.expected_salary_max),
+        toText(payload.expected_salary_text).trim(),
+        JSON.stringify(Array.isArray(payload.talent_types) ? payload.talent_types : []),
+        toText(payload.current_company).trim(),
+        toText(payload.current_title).trim(),
+        toText(payload.location).trim(),
+        toText(payload.phone).trim(),
+        toText(payload.email).trim(),
+        toText(payload.wechat).trim(),
+        JSON.stringify(Array.isArray(payload.skills) ? payload.skills : []),
+        toText(payload.summary).trim(),
+        toText(payload.raw_resume_text),
+        toText(payload.resume_file_name),
+        toText(payload.resume_stored_path),
+        toText(payload.notes).trim()
+      );
 
-  db.prepare(`
-    INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, new_status)
-    VALUES (?, '系统', '状态变更', ?, ?)
-  `).run(info.lastInsertRowid, activityNote, status);
+    db.prepare(`
+      INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, new_status)
+      VALUES (?, '系统', '状态变更', ?, ?)
+    `).run(info.lastInsertRowid, activityNote, status);
 
-  const newId = Number(info.lastInsertRowid);
+    return Number(info.lastInsertRowid);
+  });
+
   syncCandidateIndex(newId);
   triggerPreMatchForCandidateAsync(newId);
 
@@ -776,7 +781,7 @@ candidatesRouter.get('/:id', (req, res) => {
 
 candidatesRouter.post('/', (req, res) => {
   const b = req.body || {};
-  if (!b.name || !String(b.name).trim()) {
+  if (typeof b.name !== 'string' || !b.name.trim()) {
     return res.status(400).json({ error: '请填写候选人姓名' });
   }
   if (b.status !== undefined && String(b.status).trim() !== '') {
@@ -827,13 +832,16 @@ candidatesRouter.put('/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: '候选人不存在' });
 
   const b = req.body || {};
+  if (b.name !== undefined && (typeof b.name !== 'string' || !b.name.trim())) {
+    return res.status(400).json({ error: '请填写候选人姓名' });
+  }
   if (b.status !== undefined) {
     const statusCheck = validateEnumValue(b.status, CANDIDATE_STATUS_SET, '候选人状态');
     if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
   }
   const numErr = validateCandidateNumericFields(b);
   if (numErr) return res.status(400).json({ error: numErr });
-  const university = b.university !== undefined ? String(b.university).trim() : existing.university;
+  const university = b.university !== undefined ? toText(b.university).trim() : existing.university;
   const existingEdu = (() => {
     try {
       const a = JSON.parse(existing.education_history || '[]');
@@ -864,53 +872,55 @@ candidatesRouter.put('/:id', (req, res) => {
   const schoolTags = inferSchoolTagsFromProfile(university, eduHistory, baseTags);
 
   const nextBirthYear = b.birth_year !== undefined ? parseBirthYear(b.birth_year) : existing.birth_year;
-  const rawAge = b.age !== undefined ? b.age : existing.age;
+  const rawAge = b.age !== undefined ? toNullableNumber(b.age) : existing.age;
   const nextAge = computeEffectiveAge(rawAge, nextBirthYear);
   const newStatus = b.status ?? existing.status;
 
-  db.prepare(`
-    UPDATE candidates SET
-      name = ?, status = ?, highest_degree = ?, university = ?, school_tags = ?,
-      work_years = ?, overseas_years = ?, gender = ?, age = ?, birth_year = ?, education_history = ?,
-      expected_salary_min = ?, expected_salary_max = ?, expected_salary_text = ?,
-      talent_types = ?, current_company = ?, current_title = ?, location = ?,
-      phone = ?, email = ?, wechat = ?, skills = ?, summary = ?, notes = ?,
-      updated_at = datetime('now', 'localtime')
-    WHERE id = ?
-  `).run(
-    b.name !== undefined ? String(b.name).trim() || existing.name : existing.name,
-    newStatus,
-    b.highest_degree ?? existing.highest_degree,
-    university,
-    JSON.stringify(schoolTags),
-    b.work_years !== undefined ? b.work_years : existing.work_years,
-    b.overseas_years !== undefined ? b.overseas_years : existing.overseas_years,
-    b.gender ?? existing.gender,
-    nextAge,
-    nextBirthYear,
-    JSON.stringify(eduHistory),
-    b.expected_salary_min !== undefined ? b.expected_salary_min : existing.expected_salary_min,
-    b.expected_salary_max !== undefined ? b.expected_salary_max : existing.expected_salary_max,
-    b.expected_salary_text ?? existing.expected_salary_text,
-    b.talent_types !== undefined ? JSON.stringify(b.talent_types) : existing.talent_types,
-    b.current_company ?? existing.current_company,
-    b.current_title ?? existing.current_title,
-    b.location ?? existing.location,
-    b.phone ?? existing.phone,
-    b.email ?? existing.email,
-    b.wechat ?? existing.wechat,
-    b.skills !== undefined ? JSON.stringify(b.skills) : existing.skills,
-    b.summary ?? existing.summary,
-    b.notes ?? existing.notes,
-    id
-  );
-
-  if (newStatus !== existing.status) {
+  runInTransaction(() => {
     db.prepare(`
-      INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, old_status, new_status)
-      VALUES (?, '系统', '状态变更', ?, ?, ?)
-    `).run(id, `状态由「${existing.status}」更新为「${newStatus}」`, existing.status, newStatus);
-  }
+      UPDATE candidates SET
+        name = ?, status = ?, highest_degree = ?, university = ?, school_tags = ?,
+        work_years = ?, overseas_years = ?, gender = ?, age = ?, birth_year = ?, education_history = ?,
+        expected_salary_min = ?, expected_salary_max = ?, expected_salary_text = ?,
+        talent_types = ?, current_company = ?, current_title = ?, location = ?,
+        phone = ?, email = ?, wechat = ?, skills = ?, summary = ?, notes = ?,
+        updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(
+      b.name !== undefined ? b.name.trim() : existing.name,
+      newStatus,
+      b.highest_degree !== undefined ? toText(b.highest_degree) : existing.highest_degree,
+      university,
+      JSON.stringify(schoolTags),
+      b.work_years !== undefined ? toNullableNumber(b.work_years) : existing.work_years,
+      b.overseas_years !== undefined ? toNullableNumber(b.overseas_years) : existing.overseas_years,
+      b.gender !== undefined ? toText(b.gender) : existing.gender,
+      nextAge,
+      nextBirthYear,
+      JSON.stringify(eduHistory),
+      b.expected_salary_min !== undefined ? toNullableNumber(b.expected_salary_min) : existing.expected_salary_min,
+      b.expected_salary_max !== undefined ? toNullableNumber(b.expected_salary_max) : existing.expected_salary_max,
+      b.expected_salary_text !== undefined ? toText(b.expected_salary_text) : existing.expected_salary_text,
+      Array.isArray(b.talent_types) ? JSON.stringify(b.talent_types) : existing.talent_types,
+      b.current_company !== undefined ? toText(b.current_company) : existing.current_company,
+      b.current_title !== undefined ? toText(b.current_title) : existing.current_title,
+      b.location !== undefined ? toText(b.location) : existing.location,
+      b.phone !== undefined ? toText(b.phone) : existing.phone,
+      b.email !== undefined ? toText(b.email) : existing.email,
+      b.wechat !== undefined ? toText(b.wechat) : existing.wechat,
+      Array.isArray(b.skills) ? JSON.stringify(b.skills) : existing.skills,
+      b.summary !== undefined ? toText(b.summary) : existing.summary,
+      b.notes !== undefined ? toText(b.notes) : existing.notes,
+      id
+    );
+
+    if (newStatus !== existing.status) {
+      db.prepare(`
+        INSERT INTO candidate_activities (candidate_id, channel, activity_type, content, old_status, new_status)
+        VALUES (?, '系统', '状态变更', ?, ?, ?)
+      `).run(id, `状态由「${existing.status}」更新为「${newStatus}」`, existing.status, newStatus);
+    }
+  });
 
   syncCandidateIndex(id);
 
@@ -1127,7 +1137,7 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
               fileName: originalName,
             })
           : {
-              name: originalName.replace(/\.[^.]+$/, ''),
+              name: originalName.replace(/\.[^.]+$/, '') || '新候选人(待补充)',
               highest_degree: '',
               university: '',
               school_tags: [],
@@ -1283,8 +1293,8 @@ candidatesRouter.post('/:id/wechat-update', wechatUpload, async (req, res) => {
     const candidate = db.prepare('SELECT * FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id) as any;
     if (!candidate) return res.status(404).json({ error: '候选人不存在' });
 
-    const text = String(req.body.text || '').trim();
-    const channel = String(req.body.channel || '微信');
+    const text = toText(req.body?.text).trim();
+    const channel = toText(req.body?.channel) || '微信';
     const imageDataUrlsForAI: string[] = [];
 
     // 1. Collect multipart uploaded files ('files' and/or legacy 'file')
@@ -1352,85 +1362,88 @@ candidatesRouter.post('/:id/wechat-update', wechatUpload, async (req, res) => {
     const primaryScreenshot = savedScreenshotRelPaths[0] || '';
 
     if (autoApply) {
-      const nextStatus = parsed.suggested_status || candidate.status;
-      db.prepare(`
-        UPDATE candidates SET
-          status = ?,
-          expected_salary_min = COALESCE(?, expected_salary_min),
-          expected_salary_max = COALESCE(?, expected_salary_max),
-          expected_salary_text = CASE WHEN ? != '' THEN ? ELSE expected_salary_text END,
-          updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(
-        nextStatus,
-        parsed.expected_salary_min,
-        parsed.expected_salary_max,
-        parsed.expected_salary_text,
-        parsed.expected_salary_text,
-        id
-      );
+      runInTransaction(() => {
+        const suggested = typeof parsed.suggested_status === 'string' ? parsed.suggested_status.trim() : '';
+        const nextStatus = CANDIDATE_STATUS_SET.has(suggested) ? suggested : candidate.status;
+        db.prepare(`
+          UPDATE candidates SET
+            status = ?,
+            expected_salary_min = COALESCE(?, expected_salary_min),
+            expected_salary_max = COALESCE(?, expected_salary_max),
+            expected_salary_text = CASE WHEN ? != '' THEN ? ELSE expected_salary_text END,
+            updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(
+          nextStatus,
+          parsed.expected_salary_min,
+          parsed.expected_salary_max,
+          parsed.expected_salary_text,
+          parsed.expected_salary_text,
+          id
+        );
 
-      const content = parsed.next_action
-        ? `${parsed.summary}\n下一步：${parsed.next_action}`
-        : parsed.summary;
+        const content = parsed.next_action
+          ? `${parsed.summary}\n下一步：${parsed.next_action}`
+          : parsed.summary;
 
-      db.prepare(`
-        INSERT INTO candidate_activities (
-          candidate_id, channel, activity_type, content, old_status, new_status, screenshot_path, screenshots_json
-        ) VALUES (?, ?, '截图解析', ?, ?, ?, ?, ?)
-      `).run(
-        id,
-        channel,
-        content,
-        candidate.status,
-        nextStatus,
-        primaryScreenshot,
-        JSON.stringify(savedScreenshotRelPaths)
-      );
-      persistedInDb = true;
-      syncCandidateIndex(id);
+        db.prepare(`
+          INSERT INTO candidate_activities (
+            candidate_id, channel, activity_type, content, old_status, new_status, screenshot_path, screenshots_json
+          ) VALUES (?, ?, '截图解析', ?, ?, ?, ?, ?)
+        `).run(
+          id,
+          channel,
+          content,
+          candidate.status,
+          nextStatus,
+          primaryScreenshot,
+          JSON.stringify(savedScreenshotRelPaths)
+        );
+        syncCandidateIndex(id);
 
-      // Optional recommendation stage sync (explicit params or AI-detected when syncRecommendation !== false)
-      const explicitRecId = Number(req.body.recommendationId || req.body.matched_recommendation_id || 0);
-      const explicitRecStage = String(
-        req.body.recommendationStage || req.body.suggested_recommendation_stage || ''
-      ).trim();
-      const targetRecId = explicitRecId || parsed.matched_recommendation_id || 0;
-      const targetRecStage = explicitRecStage || parsed.suggested_recommendation_stage || '';
-      const shouldSyncRec =
-        req.body.syncRecommendation === true ||
-        req.body.syncRecommendation === 'true' ||
-        (req.body.syncRecommendation !== false &&
-          req.body.syncRecommendation !== 'false' &&
-          Boolean(explicitRecId && explicitRecStage));
+        // Optional recommendation stage sync (explicit params or AI-detected when syncRecommendation !== false)
+        const explicitRecId = Number(req.body.recommendationId || req.body.matched_recommendation_id || 0);
+        const explicitRecStage = String(
+          req.body.recommendationStage || req.body.suggested_recommendation_stage || ''
+        ).trim();
+        const targetRecId = explicitRecId || parsed.matched_recommendation_id || 0;
+        const targetRecStage = explicitRecStage || parsed.suggested_recommendation_stage || '';
+        const shouldSyncRec =
+          req.body.syncRecommendation === true ||
+          req.body.syncRecommendation === 'true' ||
+          (req.body.syncRecommendation !== false &&
+            req.body.syncRecommendation !== 'false' &&
+            Boolean(explicitRecId && explicitRecStage));
 
-      if (shouldSyncRec && targetRecId && targetRecStage) {
-        const syncRes = syncRecommendationStageFromFollowUp(id, targetRecId, targetRecStage);
-        updatedRecommendation = syncRes.recommendation;
-      }
-
-      // Optional auto-creation of follow-up task when requested
-      if (req.body.createTask === true || req.body.createTask === 'true') {
-        const taskTitle = String(req.body.taskTitle || parsed.suggested_task?.title || '').trim();
-        const taskDueAt = String(req.body.taskDueAt || parsed.suggested_task?.due_at || '').trim();
-        if (taskTitle && taskDueAt) {
-          const tInfo = db
-            .prepare(`
-              INSERT INTO follow_up_tasks (title, task_type, candidate_id, recommendation_id, due_at, priority, status, note)
-              VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-            `)
-            .run(
-              taskTitle,
-              parsed.suggested_task?.task_type || 'follow_up',
-              id,
-              targetRecId || null,
-              taskDueAt,
-              parsed.suggested_task?.priority || 'normal',
-              parsed.suggested_task?.note || parsed.next_action || ''
-            );
-          createdTask = db.prepare('SELECT * FROM follow_up_tasks WHERE id = ?').get(tInfo.lastInsertRowid);
+        if (shouldSyncRec && targetRecId && targetRecStage) {
+          const syncRes = syncRecommendationStageFromFollowUp(id, targetRecId, targetRecStage);
+          updatedRecommendation = syncRes.recommendation;
         }
-      }
+
+        // Optional auto-creation of follow-up task when requested
+        if (req.body.createTask === true || req.body.createTask === 'true') {
+          const taskTitle = String(req.body.taskTitle || parsed.suggested_task?.title || '').trim();
+          const taskDueAt = String(req.body.taskDueAt || parsed.suggested_task?.due_at || '').trim();
+          if (taskTitle && taskDueAt) {
+            const tInfo = db
+              .prepare(`
+                INSERT INTO follow_up_tasks (title, task_type, candidate_id, recommendation_id, due_at, priority, status, note)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+              `)
+              .run(
+                taskTitle,
+                parsed.suggested_task?.task_type || 'follow_up',
+                id,
+                targetRecId || null,
+                taskDueAt,
+                parsed.suggested_task?.priority || 'normal',
+                parsed.suggested_task?.note || parsed.next_action || ''
+              );
+            createdTask = db.prepare('SELECT * FROM follow_up_tasks WHERE id = ?').get(tInfo.lastInsertRowid);
+          }
+        }
+      });
+      persistedInDb = true;
     }
 
     const updated = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id);
@@ -1834,7 +1847,7 @@ candidatesRouter.post('/:id/activities', (req, res) => {
     const statusCheck = validateEnumValue(new_status, CANDIDATE_STATUS_SET, '候选人状态');
     if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
   }
-  const trimmedContent = String(content || '').trim();
+  const trimmedContent = toText(content).trim();
   const rawImages: string[] = Array.isArray(imageDataUrls) && imageDataUrls.length > 0
     ? imageDataUrls.map(String).filter((s: string) => s.trim()).slice(0, 6)
     : imageDataUrl && String(imageDataUrl).trim()
@@ -1857,45 +1870,92 @@ candidatesRouter.post('/:id/activities', (req, res) => {
   const screenshotPath = savedScreenshots[0] || '';
 
   const targetStatus = new_status || candidate.status;
-  if (new_status && new_status !== candidate.status) {
-    db.prepare(`UPDATE candidates SET status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
-      new_status,
-      id
-    );
-  } else {
-    db.prepare(`UPDATE candidates SET updated_at = datetime('now', 'localtime') WHERE id = ?`).run(id);
+  const channelText = toText(channel) || '微信';
+  try {
+    const created = runInTransaction(() => {
+      if (new_status && new_status !== candidate.status) {
+        db.prepare(`UPDATE candidates SET status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
+          new_status,
+          id
+        );
+      } else {
+        db.prepare(`UPDATE candidates SET updated_at = datetime('now', 'localtime') WHERE id = ?`).run(id);
+      }
+
+      const info = db
+        .prepare(`
+          INSERT INTO candidate_activities (
+            candidate_id, channel, activity_type, content, old_status, new_status, screenshot_path, screenshots_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          id,
+          channelText,
+          savedScreenshots.length > 0 ? '截图记录' : '跟进记录',
+          trimmedContent || `已上传 ${savedScreenshots.length} 张沟通截图`,
+          candidate.status,
+          targetStatus,
+          screenshotPath,
+          JSON.stringify(savedScreenshots)
+        );
+
+      return hydrateActivityRow(
+        db.prepare('SELECT * FROM candidate_activities WHERE id = ?').get(info.lastInsertRowid)
+      );
+    });
+    res.status(201).json(created);
+  } catch (err: any) {
+    for (const s of savedScreenshots) safeUnlinkUploadRelative(s);
+    res.status(500).json({ error: err.message || '保存跟进记录失败' });
   }
-
-  const info = db
-    .prepare(`
-      INSERT INTO candidate_activities (
-        candidate_id, channel, activity_type, content, old_status, new_status, screenshot_path, screenshots_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
-      id,
-      channel,
-      savedScreenshots.length > 0 ? '截图记录' : '跟进记录',
-      trimmedContent || `已上传 ${savedScreenshots.length} 张沟通截图`,
-      candidate.status,
-      targetStatus,
-      screenshotPath,
-      JSON.stringify(savedScreenshots)
-    );
-
-  const created = hydrateActivityRow(
-    db.prepare('SELECT * FROM candidate_activities WHERE id = ?').get(info.lastInsertRowid)
-  );
-  res.status(201).json(created);
 });
+
+function resolveOptionalDemandId(
+  rawDemandId: unknown
+): { ok: true; demandId: number | undefined } | { ok: false; status: number; error: string } {
+  if (rawDemandId === undefined || rawDemandId === null || rawDemandId === '') {
+    return { ok: true, demandId: undefined };
+  }
+  const demandId = parsePositiveIntId(rawDemandId);
+  if (!demandId) return { ok: false, status: 400, error: '目标客户需求不合法' };
+  const demand = db.prepare('SELECT id FROM demands WHERE id = ? AND deleted_at IS NULL').get(demandId);
+  if (!demand) return { ok: false, status: 404, error: '目标客户需求不存在' };
+  return { ok: true, demandId };
+}
+
+function resolveReportTargets(
+  req: Request,
+  res: Response
+): { candidateId: number; demandId: number } | null {
+  const id = parseIdOr400(res, req.params.id);
+  if (id === null) return null;
+  const candidate = db.prepare('SELECT id FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id);
+  if (!candidate) {
+    res.status(404).json({ error: '候选人不存在' });
+    return null;
+  }
+  const demandId = parsePositiveIntId(req.body?.demandId);
+  if (!demandId) {
+    res.status(400).json({ error: '请选择有效的目标客户需求' });
+    return null;
+  }
+  const demand = db.prepare('SELECT id FROM demands WHERE id = ? AND deleted_at IS NULL').get(demandId);
+  if (!demand) {
+    res.status(404).json({ error: '目标客户需求不存在' });
+    return null;
+  }
+  return { candidateId: id, demandId };
+}
 
 candidatesRouter.post('/:id/outreach', async (req, res) => {
   try {
     const id = parseIdOr400(res, req.params.id);
     if (id === null) return;
-    const demandId = req.body?.demandId ? parsePositiveIntId(req.body.demandId) ?? undefined : undefined;
-    if (req.body?.demandId && !demandId) return res.status(400).json({ error: '无效的 demandId' });
-    const result = await generateOutreachMessage(id, demandId);
+    const candidate = db.prepare('SELECT id FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id);
+    if (!candidate) return res.status(404).json({ error: '候选人不存在' });
+    const target = resolveOptionalDemandId(req.body?.demandId);
+    if (!target.ok) return res.status(target.status).json({ error: target.error });
+    const result = await generateOutreachMessage(id, target.demandId);
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message || '生成触达话术失败' });
@@ -1905,8 +1965,11 @@ candidatesRouter.post('/:id/outreach', async (req, res) => {
 candidatesRouter.post('/:id/outreach/stream', async (req, res) => {
   const id = parseIdOr400(res, req.params.id);
   if (id === null) return;
-  const demandId = req.body?.demandId ? parsePositiveIntId(req.body.demandId) ?? undefined : undefined;
-  if (req.body?.demandId && !demandId) return res.status(400).json({ error: '无效的 demandId' });
+  const candidate = db.prepare('SELECT id FROM candidates WHERE id = ? AND deleted_at IS NULL').get(id);
+  if (!candidate) return res.status(404).json({ error: '候选人不存在' });
+  const target = resolveOptionalDemandId(req.body?.demandId);
+  if (!target.ok) return res.status(target.status).json({ error: target.error });
+  const demandId = target.demandId;
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
@@ -1914,13 +1977,12 @@ candidatesRouter.post('/:id/outreach/stream', async (req, res) => {
   res.flushHeaders?.();
 
   const ac = new AbortController();
-  res.on('close', () => {
+  const onClose = () => {
     if (!res.writableEnded) ac.abort();
-  });
-
-  const sendEvent = (obj: Record<string, any>) => {
-    if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);
   };
+  res.on('close', onClose);
+
+  const sendEvent = createSseSender(res);
 
   try {
     await streamOutreachMessage(id, demandId, {
@@ -1935,17 +1997,16 @@ candidatesRouter.post('/:id/outreach/stream', async (req, res) => {
       sendEvent({ type: 'error', error: err.message || '生成触达话术失败' });
     }
   } finally {
+    res.removeListener('close', onClose);
     if (!res.writableEnded) res.end();
   }
 });
 
 candidatesRouter.post('/:id/report', async (req, res) => {
   try {
-    const id = parseIdOr400(res, req.params.id);
-    if (id === null) return;
-    const demandId = parsePositiveIntId(req.body?.demandId);
-    if (!demandId) return res.status(400).json({ error: '请选择有效的目标客户需求' });
-    const result = await generateRecommendationReport(id, demandId);
+    const target = resolveReportTargets(req, res);
+    if (!target) return;
+    const result = await generateRecommendationReport(target.candidateId, target.demandId);
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message || '生成推荐报告失败' });
@@ -1953,10 +2014,8 @@ candidatesRouter.post('/:id/report', async (req, res) => {
 });
 
 candidatesRouter.post('/:id/report/stream', async (req, res) => {
-  const id = parseIdOr400(res, req.params.id);
-  if (id === null) return;
-  const demandId = parsePositiveIntId(req.body?.demandId);
-  if (!demandId) return res.status(400).json({ error: '请选择有效的目标客户需求' });
+  const target = resolveReportTargets(req, res);
+  if (!target) return;
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
@@ -1964,16 +2023,15 @@ candidatesRouter.post('/:id/report/stream', async (req, res) => {
   res.flushHeaders?.();
 
   const ac = new AbortController();
-  res.on('close', () => {
+  const onClose = () => {
     if (!res.writableEnded) ac.abort();
-  });
-
-  const sendEvent = (obj: Record<string, any>) => {
-    if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);
   };
+  res.on('close', onClose);
+
+  const sendEvent = createSseSender(res);
 
   try {
-    await streamRecommendationReport(id, demandId, {
+    await streamRecommendationReport(target.candidateId, target.demandId, {
       signal: ac.signal,
       onMeta: (meta) => sendEvent({ type: 'meta', ...meta }),
       onThinking: () => sendEvent({ type: 'thinking' }),
@@ -1985,6 +2043,7 @@ candidatesRouter.post('/:id/report/stream', async (req, res) => {
       sendEvent({ type: 'error', error: err.message || '生成推荐报告失败' });
     }
   } finally {
+    res.removeListener('close', onClose);
     if (!res.writableEnded) res.end();
   }
 });

@@ -574,12 +574,15 @@ ${demandLines}`;
   for (const item of Array.isArray(aiList) ? aiList : []) {
     const found = poolMap.get(Number(item.demand_id));
     if (!found) continue;
+    const scoreVal: unknown = item.score;
+    const rawScore = scoreVal === null || scoreVal === undefined || scoreVal === '' ? NaN : Number(scoreVal);
+    const score = Number.isFinite(rawScore) ? rawScore : found.localScore;
     results.push(
       buildMatchItem(
         candidate,
         found.demand,
         found.hard,
-        Math.max(0, Math.min(100, Math.round(Number(item.score) || found.localScore))),
+        Math.max(0, Math.min(100, Math.round(score))),
         String(item.reason || ''),
         Array.isArray(item.risks) ? item.risks.map(String) : [],
         found.existingStage
@@ -747,12 +750,15 @@ ${candLines}`;
   for (const item of Array.isArray(aiList) ? aiList : []) {
     const found = poolMap.get(Number(item.candidate_id));
     if (!found) continue;
+    const scoreVal: unknown = item.score;
+    const rawScore = scoreVal === null || scoreVal === undefined || scoreVal === '' ? NaN : Number(scoreVal);
+    const score = Number.isFinite(rawScore) ? rawScore : found.localScore;
     results.push(
       buildMatchItem(
         found.candidate,
         demand,
         found.hard,
-        Math.max(0, Math.min(100, Math.round(Number(item.score) || found.localScore))),
+        Math.max(0, Math.min(100, Math.round(score))),
         String(item.reason || ''),
         Array.isArray(item.risks) ? item.risks.map(String) : [],
         found.existingStage
@@ -817,6 +823,7 @@ export function buildOutreachPrompt(candidateId: number, demandId?: number): {
   const demand = demandId
     ? (db.prepare('SELECT * FROM demands WHERE id = ? AND deleted_at IS NULL').get(demandId) as any)
     : null;
+  if (demandId && !demand) throw new Error('未找到该客户需求');
   const confidentialMasked = Boolean(demand?.is_confidential);
 
   const candName = clip(candidate.name, 60);
@@ -916,7 +923,9 @@ export function buildReportPrompt(candidateId: number, demandId: number): {
   if (!candidate || !demand) throw new Error('候选人或客户需求不存在');
 
   const activities = db
-    .prepare('SELECT content, created_at FROM candidate_activities WHERE candidate_id = ? ORDER BY created_at DESC LIMIT 8')
+    .prepare(
+      'SELECT content, created_at FROM candidate_activities WHERE candidate_id = ? ORDER BY created_at DESC, id DESC LIMIT 8'
+    )
     .all(candidateId) as Array<{ content: string; created_at: string }>;
 
   const noAiCommentWarning = Boolean(demand.no_ai_comment);
@@ -1018,6 +1027,7 @@ export interface FastDemandMatchItem {
   priority: string;
   location: string;
   directions: string;
+  direction: string;
   score: number;
   hardPass: boolean;
   hardFails: string[];
@@ -1110,6 +1120,7 @@ export function fastMatchDemandsForCandidate(
       priority: d.priority,
       location: d.location || '',
       directions: d.directions || '',
+      direction: d.directions || '',
       score,
       hardPass: hard.hardPass,
       hardFails,

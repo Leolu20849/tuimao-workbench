@@ -1,6 +1,4 @@
 import { Router, Request, Response } from 'express';
-import multer from 'multer';
-import path from 'node:path';
 import fs from 'node:fs';
 import { db, runInTransaction, syncDemandIndex, UPLOADS_DIR } from '../db/database.js';
 import {
@@ -12,27 +10,21 @@ import {
 } from '../services/parser.js';
 import { callLLM, getActiveProvider } from '../services/llm.js';
 import { triggerPreMatchForDemandAsync } from '../services/matcher.js';
+import { upload } from '../services/uploads.js';
 import {
   decodeOriginalName,
   DEMAND_CATEGORY_SET,
   DEMAND_PRIORITY_SET,
   parseIdOr400,
   resolveSafePath,
+  toFlag,
+  toNullableNumber,
+  toText,
   validateDemandNumericFields,
   validateEnumValue,
 } from '../utils/validate.js';
 
 export const demandsRouter = Router();
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-    cb(null, safeName);
-  },
-});
-const upload = multer({ storage, limits: { fileSize: 30 * 1024 * 1024 } });
 
 function safeUnlink(filePath?: string | null): void {
   if (!filePath) return;
@@ -160,7 +152,7 @@ demandsRouter.get('/:id', (req, res) => {
   if (!demand) return res.status(404).json({ error: '需求不存在' });
 
   const attachments = db
-    .prepare('SELECT * FROM demand_attachments WHERE demand_id = ? ORDER BY created_at DESC')
+    .prepare('SELECT * FROM demand_attachments WHERE demand_id = ? ORDER BY created_at DESC, id DESC')
     .all(id);
 
   const recommendations = (
@@ -170,7 +162,7 @@ demandsRouter.get('/:id', (req, res) => {
         FROM recommendations r
         JOIN candidates c ON c.id = r.candidate_id
         WHERE r.demand_id = ? AND c.deleted_at IS NULL
-        ORDER BY r.updated_at DESC
+        ORDER BY r.updated_at DESC, r.id DESC
       `)
       .all(id) as any[]
   ).map((r) => ({
@@ -183,7 +175,8 @@ demandsRouter.get('/:id', (req, res) => {
 
 demandsRouter.post('/', (req, res) => {
   const b = req.body || {};
-  if (!b.company_name || !String(b.company_name).trim()) {
+  const companyName = typeof b.company_name === 'string' ? b.company_name.trim() : '';
+  if (!companyName) {
     return res.status(400).json({ error: '请填写客户公司名称' });
   }
   if (b.category !== undefined && String(b.category).trim() !== '') {
@@ -201,7 +194,10 @@ demandsRouter.post('/', (req, res) => {
   const numErr = validateDemandNumericFields(b);
   if (numErr) return res.status(400).json({ error: numErr });
 
-  const autoRules = extractHardRulesFromText(b.requirements || '', b.notes || '');
+  const requirements = toText(b.requirements);
+  const notes = toText(b.notes);
+  const autoRules = extractHardRulesFromText(requirements, notes);
+  const priority = b.priority && String(b.priority).trim() ? String(b.priority).trim() : '重点关注';
 
   const stmt = db.prepare(`
     INSERT INTO demands (
@@ -214,33 +210,33 @@ demandsRouter.post('/', (req, res) => {
 
   const info = stmt.run(
     b.category === 'special' ? 'special' : 'non_special',
-    b.start_time || '',
-    b.group_name || '',
-    String(b.company_name).trim(),
-    b.priority || '重点关注',
-    b.directions || '',
-    b.requirements || '',
-    b.location || '',
-    b.contact_person || '',
-    b.notes || '',
-    b.talent_cc ? 1 : 0,
-    b.talent_bsh ? 1 : 0,
-    b.talent_phd ? 1 : 0,
-    b.max_age !== undefined ? b.max_age : autoRules.max_age,
-    b.min_degree !== undefined ? b.min_degree : autoRules.min_degree,
-    b.min_work_years !== undefined ? b.min_work_years : autoRules.min_work_years,
-    b.min_overseas_years !== undefined ? b.min_overseas_years : autoRules.min_overseas_years,
-    b.salary_min !== undefined ? b.salary_min : autoRules.salary_min,
-    b.salary_max !== undefined ? b.salary_max : autoRules.salary_max,
-    b.school_requirement !== undefined ? b.school_requirement : autoRules.school_requirement,
-    b.is_confidential !== undefined ? (b.is_confidential ? 1 : 0) : autoRules.is_confidential,
-    b.confidential_note !== undefined ? b.confidential_note : autoRules.confidential_note,
-    b.no_ai_comment !== undefined ? (b.no_ai_comment ? 1 : 0) : autoRules.no_ai_comment
+    toText(b.start_time),
+    toText(b.group_name),
+    companyName,
+    priority,
+    toText(b.directions),
+    requirements,
+    toText(b.location),
+    toText(b.contact_person),
+    notes,
+    toFlag(b.talent_cc),
+    toFlag(b.talent_bsh),
+    toFlag(b.talent_phd),
+    b.max_age !== undefined ? toNullableNumber(b.max_age) : autoRules.max_age,
+    b.min_degree !== undefined ? toText(b.min_degree) : autoRules.min_degree,
+    b.min_work_years !== undefined ? toNullableNumber(b.min_work_years) : autoRules.min_work_years,
+    b.min_overseas_years !== undefined ? toNullableNumber(b.min_overseas_years) : autoRules.min_overseas_years,
+    b.salary_min !== undefined ? toNullableNumber(b.salary_min) : autoRules.salary_min,
+    b.salary_max !== undefined ? toNullableNumber(b.salary_max) : autoRules.salary_max,
+    b.school_requirement !== undefined ? toText(b.school_requirement) : autoRules.school_requirement,
+    b.is_confidential !== undefined ? toFlag(b.is_confidential) : autoRules.is_confidential,
+    b.confidential_note !== undefined ? toText(b.confidential_note) : autoRules.confidential_note,
+    b.no_ai_comment !== undefined ? toFlag(b.no_ai_comment) : autoRules.no_ai_comment
   );
 
   const newId = Number(info.lastInsertRowid);
   syncDemandIndex(newId);
-  if ((b.priority || '重点关注') === '重点关注') {
+  if (priority === '重点关注') {
     triggerPreMatchForDemandAsync(newId);
   }
 
@@ -255,6 +251,9 @@ demandsRouter.put('/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: '需求不存在' });
 
   const b = req.body || {};
+  if (b.company_name !== undefined && (typeof b.company_name !== 'string' || !b.company_name.trim())) {
+    return res.status(400).json({ error: '请填写客户公司名称' });
+  }
   if (b.category !== undefined) {
     const catCheck = validateEnumValue(b.category, DEMAND_CATEGORY_SET, '需求分类');
     if (!catCheck.valid) return res.status(400).json({ error: catCheck.error });
@@ -269,18 +268,12 @@ demandsRouter.put('/:id', (req, res) => {
   }
   const numErr = validateDemandNumericFields(b);
   if (numErr) return res.status(400).json({ error: numErr });
-  const reqText = b.requirements !== undefined ? String(b.requirements) : existing.requirements;
-  const notesText = b.notes !== undefined ? String(b.notes) : existing.notes;
+  const reqText = b.requirements !== undefined ? toText(b.requirements) : existing.requirements;
+  const notesText = b.notes !== undefined ? toText(b.notes) : existing.notes;
   const reqChanged = b.requirements !== undefined && reqText !== existing.requirements;
   const notesChanged = b.notes !== undefined && notesText !== existing.notes;
   const shouldReExtract = (reqChanged || notesChanged) && !b.rules_locked;
   const autoRules = shouldReExtract ? extractHardRulesFromText(reqText, notesText) : null;
-
-  const pickRule = <T>(explicitVal: T | undefined, existingVal: T, autoVal: T): T => {
-    if (explicitVal !== undefined) return explicitVal;
-    if (shouldReExtract && autoRules) return autoVal;
-    return existingVal;
-  };
 
   db.prepare(`
     UPDATE demands SET
@@ -294,49 +287,65 @@ demandsRouter.put('/:id', (req, res) => {
     WHERE id = ?
   `).run(
     b.category ?? existing.category,
-    b.start_time ?? existing.start_time,
-    b.group_name ?? existing.group_name,
-    b.company_name !== undefined ? String(b.company_name).trim() || existing.company_name : existing.company_name,
+    b.start_time !== undefined ? toText(b.start_time) : existing.start_time,
+    b.group_name !== undefined ? toText(b.group_name) : existing.group_name,
+    b.company_name !== undefined ? b.company_name.trim() : existing.company_name,
     b.priority ?? existing.priority,
-    b.directions ?? existing.directions,
+    b.directions !== undefined ? toText(b.directions) : existing.directions,
     reqText,
-    b.location ?? existing.location,
-    b.contact_person ?? existing.contact_person,
+    b.location !== undefined ? toText(b.location) : existing.location,
+    b.contact_person !== undefined ? toText(b.contact_person) : existing.contact_person,
     notesText,
-    b.talent_cc !== undefined ? (b.talent_cc ? 1 : 0) : existing.talent_cc,
-    b.talent_bsh !== undefined ? (b.talent_bsh ? 1 : 0) : existing.talent_bsh,
-    b.talent_phd !== undefined ? (b.talent_phd ? 1 : 0) : existing.talent_phd,
-    pickRule(b.max_age, existing.max_age, autoRules?.max_age ?? existing.max_age),
-    pickRule(b.min_degree, existing.min_degree, autoRules?.min_degree ?? existing.min_degree),
-    pickRule(b.min_work_years, existing.min_work_years, autoRules?.min_work_years ?? existing.min_work_years),
-    pickRule(
-      b.min_overseas_years,
-      existing.min_overseas_years,
-      autoRules?.min_overseas_years ?? existing.min_overseas_years
-    ),
-    pickRule(b.salary_min, existing.salary_min, autoRules?.salary_min ?? existing.salary_min),
-    pickRule(b.salary_max, existing.salary_max, autoRules?.salary_max ?? existing.salary_max),
-    pickRule(
-      b.school_requirement,
-      existing.school_requirement,
-      autoRules?.school_requirement ?? existing.school_requirement
-    ),
+    b.talent_cc !== undefined ? toFlag(b.talent_cc) : existing.talent_cc,
+    b.talent_bsh !== undefined ? toFlag(b.talent_bsh) : existing.talent_bsh,
+    b.talent_phd !== undefined ? toFlag(b.talent_phd) : existing.talent_phd,
+    b.max_age !== undefined
+      ? toNullableNumber(b.max_age)
+      : shouldReExtract && autoRules
+        ? autoRules.max_age
+        : existing.max_age,
+    b.min_degree !== undefined
+      ? toText(b.min_degree)
+      : shouldReExtract && autoRules
+        ? autoRules.min_degree
+        : existing.min_degree,
+    b.min_work_years !== undefined
+      ? toNullableNumber(b.min_work_years)
+      : shouldReExtract && autoRules?.min_work_years !== undefined
+        ? autoRules.min_work_years
+        : existing.min_work_years,
+    b.min_overseas_years !== undefined
+      ? toNullableNumber(b.min_overseas_years)
+      : shouldReExtract && autoRules?.min_overseas_years !== undefined
+        ? autoRules.min_overseas_years
+        : existing.min_overseas_years,
+    b.salary_min !== undefined
+      ? toNullableNumber(b.salary_min)
+      : shouldReExtract && autoRules?.salary_min !== undefined
+        ? autoRules.salary_min
+        : existing.salary_min,
+    b.salary_max !== undefined
+      ? toNullableNumber(b.salary_max)
+      : shouldReExtract && autoRules?.salary_max !== undefined
+        ? autoRules.salary_max
+        : existing.salary_max,
+    b.school_requirement !== undefined
+      ? toText(b.school_requirement)
+      : shouldReExtract && autoRules
+        ? autoRules.school_requirement
+        : existing.school_requirement,
     b.is_confidential !== undefined
-      ? b.is_confidential
-        ? 1
-        : 0
+      ? toFlag(b.is_confidential)
       : shouldReExtract && autoRules
         ? autoRules.is_confidential
         : existing.is_confidential,
-    pickRule(
-      b.confidential_note,
-      existing.confidential_note,
-      autoRules?.confidential_note ?? existing.confidential_note
-    ),
+    b.confidential_note !== undefined
+      ? toText(b.confidential_note)
+      : shouldReExtract && autoRules
+        ? autoRules.confidential_note
+        : existing.confidential_note,
     b.no_ai_comment !== undefined
-      ? b.no_ai_comment
-        ? 1
-        : 0
+      ? toFlag(b.no_ai_comment)
       : shouldReExtract && autoRules
         ? autoRules.no_ai_comment
         : existing.no_ai_comment,
@@ -678,8 +687,8 @@ demandsRouter.post('/import-excel', upload.single('file'), handleImportDemandsEx
 
 demandsRouter.post('/parse-ai', upload.single('file'), async (req, res) => {
   try {
-    let text = String(req.body.text || '').trim();
-    let imageDataUrl = String(req.body.imageDataUrl || '').trim();
+    let text = toText(req.body?.text).trim();
+    let imageDataUrl = toText(req.body?.imageDataUrl).trim();
 
     if (req.file) {
       const extracted = await extractTextFromFile(req.file.path, req.file.mimetype);
@@ -748,25 +757,26 @@ demandsRouter.post('/:id/attachments', upload.single('file'), async (req, res) =
       aiSummary = extracted.text.slice(0, 500);
     }
 
-    const info = db
-      .prepare(`
-        INSERT INTO demand_attachments (demand_id, file_name, stored_path, file_size, mime_type, extracted_text, ai_summary)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        demandId,
-        originalName,
-        req.file.filename,
-        req.file.size,
-        req.file.mimetype,
-        extracted.text.slice(0, 50000),
-        aiSummary
-      );
+    const created = runInTransaction(() => {
+      const info = db
+        .prepare(`
+          INSERT INTO demand_attachments (demand_id, file_name, stored_path, file_size, mime_type, extracted_text, ai_summary)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          demandId,
+          originalName,
+          req.file!.filename,
+          req.file!.size,
+          req.file!.mimetype,
+          extracted.text.slice(0, 50000),
+          aiSummary
+        );
+      refreshDemandDocSummary(demandId);
+      return db.prepare('SELECT * FROM demand_attachments WHERE id = ?').get(info.lastInsertRowid);
+    });
     savedToDb = true;
 
-    refreshDemandDocSummary(demandId);
-
-    const created = db.prepare('SELECT * FROM demand_attachments WHERE id = ?').get(info.lastInsertRowid);
     res.status(201).json(created);
   } catch (err: any) {
     res.status(500).json({ error: err.message || '附件上传解析失败' });
@@ -787,9 +797,11 @@ demandsRouter.delete('/:demandId/attachments/:attId', (req, res) => {
     .get(attId, demandId) as any;
 
   if (att) {
+    const nextSummary = runInTransaction(() => {
+      db.prepare('DELETE FROM demand_attachments WHERE id = ?').run(attId);
+      return refreshDemandDocSummary(demandId);
+    });
     safeUnlinkUploadRelative(att.stored_path);
-    db.prepare('DELETE FROM demand_attachments WHERE id = ?').run(attId);
-    const nextSummary = refreshDemandDocSummary(demandId);
     return res.json({ ok: true, doc_summary: nextSummary });
   }
   res.json({ ok: true });

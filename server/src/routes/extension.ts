@@ -132,6 +132,7 @@ extensionRouter.post('/radar', (req, res) => {
       demand_id: number;
       company_name: string;
       group_name: string;
+      direction: string;
       stage: string;
       updated_at: string;
       is_rejected: boolean;
@@ -152,6 +153,7 @@ extensionRouter.post('/radar', (req, res) => {
             r.created_at,
             d.company_name,
             d.group_name,
+            d.directions,
             CAST((julianday('now', 'localtime') - julianday(COALESCE(r.updated_at, r.created_at))) AS INTEGER) as days_ago
           FROM recommendations r
           JOIN candidates c ON c.id = r.candidate_id
@@ -175,6 +177,7 @@ extensionRouter.post('/radar', (req, res) => {
           demand_id: row.demand_id,
           company_name: row.company_name,
           group_name: row.group_name || '',
+          direction: row.directions || '',
           stage: row.stage,
           updated_at: row.updated_at,
           is_rejected: isRejected,

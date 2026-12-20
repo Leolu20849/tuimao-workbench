@@ -8,6 +8,8 @@ import {
   parseIdOr400,
   parsePositiveIntId,
   RECOMMENDATION_STAGE_SET,
+  toNullableNumber,
+  toText,
   VALID_RECOMMENDATION_STAGES,
   validateEnumValue,
 } from '../utils/validate.js';
@@ -23,6 +25,19 @@ const ADVANCING_STAGE_RANK: Record<string, number> = {
 };
 
 const ADVANCING_STATUS_SET = new Set<string>(Object.keys(ADVANCING_STAGE_RANK));
+
+const RECOMMENDATION_STAGE_RANK: Record<string, number> = {
+  待推荐: 0,
+  已推荐: 1,
+  面试中: 2,
+  谈薪中: 3,
+  Offer: 4,
+  已入职: 5,
+};
+
+function recommendationStageRank(stage: string): number {
+  return RECOMMENDATION_STAGE_RANK[stage] ?? -1;
+}
 
 /**
  * Bidirectional candidate status synchronization:
@@ -428,6 +443,8 @@ matchingRouter.post('/candidate/:candidateId', async (req, res) => {
   try {
     const candidateId = parseIdOr400(res, req.params.candidateId);
     if (candidateId === null) return;
+    const exists = db.prepare('SELECT id FROM candidates WHERE id = ? AND deleted_at IS NULL').get(candidateId);
+    if (!exists) return res.status(404).json({ error: '未找到该候选人' });
     const includeRecommended =
       req.body?.includeRecommended === true || req.query.includeRecommended === 'true';
     const result = await matchDemandsForCandidate(candidateId, {
@@ -456,6 +473,8 @@ matchingRouter.post('/demand/:demandId', async (req, res) => {
   try {
     const demandId = parseIdOr400(res, req.params.demandId);
     if (demandId === null) return;
+    const exists = db.prepare('SELECT id FROM demands WHERE id = ? AND deleted_at IS NULL').get(demandId);
+    if (!exists) return res.status(404).json({ error: '未找到该客户需求' });
     const includeRecommended =
       req.body?.includeRecommended === true || req.query.includeRecommended === 'true';
     const result = await matchCandidatesForDemand(demandId, {
@@ -490,11 +509,11 @@ matchingRouter.get('/conflict-check', (req, res) => {
 });
 
 matchingRouter.post('/recommend', (req, res) => {
+  const b = req.body || {};
   const {
     candidate_id,
     demand_id,
     stage = '已推荐',
-    match_score = null,
     match_reason = '',
     risk_notes = '',
     report_content = '',
@@ -503,7 +522,7 @@ matchingRouter.post('/recommend', (req, res) => {
     client_feedback = '',
     reject_reason = '',
     force = false,
-  } = req.body || {};
+  } = b;
 
   const candId = parsePositiveIntId(candidate_id);
   const demId = parsePositiveIntId(demand_id);
@@ -516,6 +535,18 @@ matchingRouter.post('/recommend', (req, res) => {
     return res.status(400).json({ error: stageCheck.error });
   }
   const validStage = stageCheck.value;
+
+  const matchScore = toNullableNumber(b.match_score);
+  if (b.match_score !== undefined && b.match_score !== null && b.match_score !== '' && matchScore === null) {
+    return res.status(400).json({ error: '匹配分数格式不正确' });
+  }
+  const matchReason = toText(match_reason);
+  const riskNotesText = toText(risk_notes);
+  const reportContent = toText(report_content);
+  const notesText = toText(notes);
+  const interviewAt = toText(interview_at);
+  const clientFeedback = toText(client_feedback);
+  const rejectReason = toText(reject_reason);
 
   const demand = db
     .prepare('SELECT company_name, group_name FROM demands WHERE id = ? AND deleted_at IS NULL')
@@ -546,6 +577,16 @@ matchingRouter.post('/recommend', (req, res) => {
       .prepare('SELECT id, stage FROM recommendations WHERE candidate_id = ? AND demand_id = ?')
       .get(candId, demId) as { id: number; stage: string } | undefined;
 
+    // Re-submitting a recommendation must not regress an already-advanced stage.
+    // Historical rejections (已淘汰) may be re-engaged explicitly with force.
+    const effectiveStage =
+      prev &&
+      prev.stage !== '已淘汰' &&
+      validStage !== '已淘汰' &&
+      recommendationStageRank(prev.stage) > recommendationStageRank(validStage)
+        ? prev.stage
+        : validStage;
+
     db.prepare(`
       INSERT INTO recommendations (
         candidate_id, demand_id, stage, match_score, match_reason, risk_notes, report_content,
@@ -567,26 +608,26 @@ matchingRouter.post('/recommend', (req, res) => {
     `).run(
       candId,
       demId,
-      validStage,
-      match_score,
-      String(match_reason || ''),
-      String(risk_notes || ''),
-      String(report_content || ''),
-      String(notes || ''),
-      String(interview_at || ''),
-      String(client_feedback || ''),
-      String(reject_reason || '')
+      effectiveStage,
+      matchScore,
+      matchReason,
+      riskNotesText,
+      reportContent,
+      notesText,
+      interviewAt,
+      clientFeedback,
+      rejectReason
     );
 
     const savedRec = db
       .prepare('SELECT * FROM recommendations WHERE candidate_id = ? AND demand_id = ?')
       .get(candId, demId) as any;
 
-    if (!prev || prev.stage !== validStage) {
+    if (!prev || prev.stage !== effectiveStage) {
       recordRecommendationStageLog(
         savedRec.id,
         prev?.stage || '',
-        validStage,
+        effectiveStage,
         conflictCheck.hasConflict ? '已确认风险继续推荐' : ''
       );
     }
@@ -598,11 +639,11 @@ matchingRouter.post('/recommend', (req, res) => {
       VALUES (?, '系统', '推荐记录', ?, ?, ?)
     `).run(
       candId,
-      `关联推荐至「${demand.group_name ? demand.group_name + '-' : ''}${demand.company_name}」（阶段：${validStage}）${
+      `关联推荐至「${demand.group_name ? demand.group_name + '-' : ''}${demand.company_name}」（阶段：${effectiveStage}）${
         conflictCheck.hasConflict ? ' [已确认风险继续推荐]' : ''
       }`,
       candidate.status || '',
-      nextCandidateStatus || validStage
+      nextCandidateStatus || effectiveStage
     );
 
     // Mark any matching pre-match alert as read once recommended
@@ -633,14 +674,14 @@ function handleUpdateRecommendation(req: Request, res: Response) {
     nextStage = check.value;
   }
 
-  const nextReport = b.report_content !== undefined ? String(b.report_content) : existing.report_content;
-  const nextNotes = b.notes !== undefined ? String(b.notes) : existing.notes || '';
-  const nextRiskNotes = b.risk_notes !== undefined ? String(b.risk_notes) : existing.risk_notes || '';
-  const nextInterviewAt = b.interview_at !== undefined ? String(b.interview_at ?? '') : existing.interview_at || '';
+  const nextReport = b.report_content !== undefined ? toText(b.report_content) : existing.report_content;
+  const nextNotes = b.notes !== undefined ? toText(b.notes) : existing.notes || '';
+  const nextRiskNotes = b.risk_notes !== undefined ? toText(b.risk_notes) : existing.risk_notes || '';
+  const nextInterviewAt = b.interview_at !== undefined ? toText(b.interview_at) : existing.interview_at || '';
   const nextClientFeedback =
-    b.client_feedback !== undefined ? String(b.client_feedback ?? '') : existing.client_feedback || '';
+    b.client_feedback !== undefined ? toText(b.client_feedback) : existing.client_feedback || '';
   const nextRejectReason =
-    b.reject_reason !== undefined ? String(b.reject_reason ?? '') : existing.reject_reason || '';
+    b.reject_reason !== undefined ? toText(b.reject_reason) : existing.reject_reason || '';
   const stageChanged = nextStage !== existing.stage;
 
   const { updated, candidateStatus } = runInTransaction(() => {

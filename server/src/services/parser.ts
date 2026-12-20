@@ -160,13 +160,22 @@ export function extractHardRulesFromText(requirements: string, notes: string): {
   };
 }
 
-function normalizePriority(raw: string): string {
+export function normalizePriority(raw: string): string {
   const s = (raw || '').trim();
   if (s.includes('重点')) return '重点关注';
   if (s.includes('停止')) return '已停止';
   if (s.includes('无反馈')) return '基本无反馈';
   if (s.includes('佛系')) return '佛系推进';
-  return s || '佛系推进';
+  return '佛系推进';
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value.trim());
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 function isCheckedCell(val: unknown): number {
@@ -793,11 +802,13 @@ JSON Schema：
   const educationHistory = sanitizeEducationHistory(data.education_history);
   const aiTags = Array.isArray(data.school_tags) ? data.school_tags.map(String) : [];
   const mergedSchoolTags = inferSchoolTagsFromProfile(university, educationHistory, aiTags);
+  const rawBirthYear = numberOrNull(data.birth_year);
   const birthYear =
-    typeof data.birth_year === 'number' && Number.isFinite(data.birth_year) && data.birth_year >= 1940 && data.birth_year <= currentYear
-      ? Math.trunc(data.birth_year)
+    rawBirthYear !== null && rawBirthYear >= 1940 && rawBirthYear <= currentYear
+      ? Math.trunc(rawBirthYear)
       : null;
-  const rawAge = typeof data.age === 'number' && Number.isFinite(data.age) ? Math.trunc(data.age) : null;
+  const rawAgeNum = numberOrNull(data.age);
+  const rawAge = rawAgeNum !== null ? Math.trunc(rawAgeNum) : null;
   const effectiveAge = computeEffectiveAge(rawAge, birthYear);
 
   return {
@@ -805,14 +816,14 @@ JSON Schema：
     highest_degree: String(data.highest_degree || '').trim(),
     university,
     school_tags: mergedSchoolTags,
-    work_years: typeof data.work_years === 'number' ? data.work_years : null,
-    overseas_years: typeof data.overseas_years === 'number' ? data.overseas_years : null,
+    work_years: numberOrNull(data.work_years),
+    overseas_years: numberOrNull(data.overseas_years),
     gender: String(data.gender || '').trim(),
     age: effectiveAge,
     birth_year: birthYear,
     education_history: educationHistory,
-    expected_salary_min: typeof data.expected_salary_min === 'number' ? data.expected_salary_min : null,
-    expected_salary_max: typeof data.expected_salary_max === 'number' ? data.expected_salary_max : null,
+    expected_salary_min: numberOrNull(data.expected_salary_min),
+    expected_salary_max: numberOrNull(data.expected_salary_max),
     expected_salary_text: String(data.expected_salary_text || '').trim(),
     talent_types: Array.isArray(data.talent_types) ? data.talent_types.map(String) : [],
     current_company: String(data.current_company || '').trim(),
@@ -886,9 +897,9 @@ export async function parseDemandWithAI(input: {
     location: String(data.location || '').trim(),
     contact_person: String(data.contact_person || '').trim(),
     notes,
-    talent_cc: data.talent_cc ? 1 : 0,
-    talent_bsh: data.talent_bsh ? 1 : 0,
-    talent_phd: data.talent_phd ? 1 : 0,
+    talent_cc: Number(data.talent_cc) ? 1 : 0,
+    talent_bsh: Number(data.talent_bsh) ? 1 : 0,
+    talent_phd: Number(data.talent_phd) ? 1 : 0,
     ...rules,
   };
 }
@@ -1310,8 +1321,8 @@ export async function parseWechatUpdateWithAI(input: {
   return {
     summary: String(data.summary || '已记录沟通进展').trim(),
     suggested_status: String(data.suggested_status || input.currentStatus).trim(),
-    expected_salary_min: typeof data.expected_salary_min === 'number' ? data.expected_salary_min : null,
-    expected_salary_max: typeof data.expected_salary_max === 'number' ? data.expected_salary_max : null,
+    expected_salary_min: numberOrNull(data.expected_salary_min),
+    expected_salary_max: numberOrNull(data.expected_salary_max),
     expected_salary_text: String(data.expected_salary_text || '').trim(),
     next_action: nextAction,
     suggested_task: suggestedTask,

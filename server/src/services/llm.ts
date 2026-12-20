@@ -151,7 +151,7 @@ export function getActiveProvider(mode: 'text' | 'vision' = 'text', providerId?:
 
   const col = mode === 'vision' ? 'is_default_vision' : 'is_default_text';
   const preferred = db
-    .prepare(`SELECT * FROM model_providers WHERE ${col} = 1 AND enabled = 1 AND api_key != '' LIMIT 1`)
+    .prepare(`SELECT * FROM model_providers WHERE ${col} = 1 AND enabled = 1 AND TRIM(api_key) != '' LIMIT 1`)
     .get() as ModelProvider | undefined;
   if (preferred) return preferred;
 
@@ -159,8 +159,8 @@ export function getActiveProvider(mode: 'text' | 'vision' = 'text', providerId?:
   const fallback = db
     .prepare(
       mode === 'vision'
-        ? `SELECT * FROM model_providers WHERE enabled = 1 AND api_key != '' ORDER BY supports_vision DESC, is_default_text DESC LIMIT 1`
-        : `SELECT * FROM model_providers WHERE enabled = 1 AND api_key != '' ORDER BY is_default_text DESC LIMIT 1`
+        ? `SELECT * FROM model_providers WHERE enabled = 1 AND TRIM(api_key) != '' ORDER BY supports_vision DESC, is_default_text DESC LIMIT 1`
+        : `SELECT * FROM model_providers WHERE enabled = 1 AND TRIM(api_key) != '' ORDER BY is_default_text DESC LIMIT 1`
     )
     .get() as ModelProvider | undefined;
 
@@ -291,33 +291,40 @@ function isParamCompatErrorStatus(status: number): boolean {
 }
 
 export function extractJsonFromText<T>(raw: string): T {
-  const cleaned = stripThinkTags(raw);
+  const cleaned = stripThinkTags(raw).replace(/^﻿/, '');
 
   // Try direct parse
   try {
     return JSON.parse(cleaned) as T;
-  } catch {
-    // Try fenced ```json ... ```
-    const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenced?.[1]) {
-      return JSON.parse(fenced[1].trim()) as T;
-    }
+  } catch {}
 
-    // Try outermost { ... } or [ ... ]
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    const firstBracket = cleaned.indexOf('[');
-    const lastBracket = cleaned.lastIndexOf(']');
-
-    if (firstBrace !== -1 && lastBrace > firstBrace && (firstBracket === -1 || firstBrace < firstBracket)) {
-      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
-    }
-    if (firstBracket !== -1 && lastBracket > firstBracket) {
-      return JSON.parse(cleaned.slice(firstBracket, lastBracket + 1)) as T;
-    }
-
-    throw new Error(`模型返回内容无法解析为 JSON：${cleaned.slice(0, 240)}`);
+  // Try fenced ```json ... ``` blocks, skipping invalid ones
+  for (const match of cleaned.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    if (!match[1]) continue;
+    try {
+      return JSON.parse(match[1].trim()) as T;
+    } catch {}
   }
+
+  // Try outermost { ... } and [ ... ] candidates independently
+  const candidates: string[] = [];
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
+  }
+  const firstBracket = cleaned.indexOf('[');
+  const lastBracket = cleaned.lastIndexOf(']');
+  if (firstBracket !== -1 && lastBracket > firstBracket) {
+    candidates.push(cleaned.slice(firstBracket, lastBracket + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate) as T;
+    } catch {}
+  }
+
+  throw new Error(`模型返回内容无法解析为 JSON：${cleaned.slice(0, 240)}`);
 }
 
 export async function callLLM(options: {
@@ -339,6 +346,16 @@ export async function callLLM(options: {
   return callSpecificProvider(provider, options);
 }
 
+function parseExtraHeaders(raw: string | null | undefined): Record<string, string> {
+  try {
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>;
+    }
+  } catch {}
+  return {};
+}
+
 async function executeNonStreamAttempt(
   provider: ModelProvider,
   options: {
@@ -355,12 +372,7 @@ async function executeNonStreamAttempt(
   const baseUrl = provider.base_url.replace(/\/+$/, '');
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs);
   const combinedSignal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
-  let extraHeaders: Record<string, string> = {};
-  try {
-    extraHeaders = provider.extra_headers ? JSON.parse(provider.extra_headers) : {};
-  } catch {
-    extraHeaders = {};
-  }
+  const extraHeaders = parseExtraHeaders(provider.extra_headers);
 
   // Anthropic Claude native protocol support (including MiniMax Anthropic-compatible endpoints)
   if (
@@ -719,10 +731,7 @@ export async function callLLMStream(options: {
   const thinkingCandidates = getMiniMaxThinkingParamCandidates(provider, 'openai');
   const maxTokens = resolveMaxTokens(options.maxTokens, 4096);
 
-  let extraHeaders: Record<string, string> = {};
-  try {
-    extraHeaders = provider.extra_headers ? JSON.parse(provider.extra_headers) : {};
-  } catch {}
+  const extraHeaders = parseExtraHeaders(provider.extra_headers);
 
   console.log(
     `[LLM Stream] -> ${provider.name} (${provider.model_name}) max_tokens=${maxTokens}` +
@@ -864,6 +873,29 @@ export async function callLLMStream(options: {
     }
   };
 
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const payload = trimmed.slice(5).trim();
+    if (payload === '[DONE]') return;
+    try {
+      const json = JSON.parse(payload);
+      if (json?.usage) {
+        usage = normalizeUsage(json.usage);
+      }
+      const delta = json?.choices?.[0]?.delta;
+      if (!delta) return;
+      if (delta.reasoning_content) {
+        options.onThinking?.();
+      }
+      if (typeof delta.content === 'string' && delta.content.length > 0) {
+        emitFiltered(delta.content);
+      }
+    } catch {
+      // Ignore partial SSE JSON lines
+    }
+  };
+
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -872,29 +904,11 @@ export async function callLLMStream(options: {
 
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        const payload = trimmed.slice(5).trim();
-        if (payload === '[DONE]') continue;
-        try {
-          const json = JSON.parse(payload);
-          if (json?.usage) {
-            usage = normalizeUsage(json.usage);
-          }
-          const delta = json?.choices?.[0]?.delta;
-          if (!delta) continue;
-          if (delta.reasoning_content) {
-            options.onThinking?.();
-          }
-          if (typeof delta.content === 'string' && delta.content.length > 0) {
-            emitFiltered(delta.content);
-          }
-        } catch {
-          // Ignore partial SSE JSON lines
-        }
-      }
+      for (const line of lines) processLine(line);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split('\n')) processLine(line);
     }
 
     if (!inThinkBlock && pendingTagBuf) {
@@ -923,15 +937,30 @@ export async function callLLMStream(options: {
       usage,
     };
   } catch (err: any) {
+    try {
+      await reader.cancel();
+    } catch {}
+    let finalErr: any = err;
+    if (options.signal?.aborted) {
+      finalErr = createAbortError();
+    } else if (timeoutSignal.aborted) {
+      finalErr = new Error(
+        `${provider.name} (${provider.model_name}) 流式响应超时（${Math.round(timeoutMs / 1000)}秒）`
+      );
+    }
     recordLlmUsageLog({
       providerName: provider.name,
       model: provider.model_name,
       scene,
       durationMs: Date.now() - start,
       status: 'error',
-      errorMessage: err?.message || String(err),
+      errorMessage: finalErr?.message || String(finalErr),
     });
-    throw err;
+    throw finalErr;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
   }
 }
 
