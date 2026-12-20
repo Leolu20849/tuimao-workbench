@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Target,
   Flame,
@@ -86,8 +86,10 @@ export function DashboardPage({
   const [period, setPeriod] = useState<DashboardPeriod>('all');
   const [periodLoading, setPeriodLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
   const [creatingTask, setCreatingTask] = useState(false);
+  const loadSeqRef = useRef(0);
 
   // 待办事项 state
   const [tasks, setTasks] = useState<FollowUpTask[]>([]);
@@ -118,27 +120,37 @@ export function DashboardPage({
   const [alerts, setAlerts] = useState<MatchAlert[]>([]);
 
   const load = async (targetPeriod: DashboardPeriod = period, isPeriodSwitch = false) => {
+    const seq = ++loadSeqRef.current;
     if (isPeriodSwitch) setPeriodLoading(true);
+    setLoadError('');
     try {
       const [dashRes, tasksRes, alertsRes] = await Promise.all([
         api.getDashboard(targetPeriod),
         api.getTasks({ status: 'active' }),
         api.getMatchAlerts(true),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setData(dashRes);
       setTasks(tasksRes);
       setAlerts(alertsRes.alerts || []);
       onAlertsChanged?.();
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) return;
+      setLoadError(e.message || '加载失败');
       toast('error', e.message);
     } finally {
-      setLoading(false);
-      setPeriodLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setPeriodLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     void load('all', false);
+    return () => {
+      loadSeqRef.current++;
+    };
   }, []);
 
   useEffect(() => {
@@ -150,15 +162,18 @@ export function DashboardPage({
 
   const handlePeriodChange = async (nextPeriod: DashboardPeriod) => {
     if (nextPeriod === period) return;
+    const seq = ++loadSeqRef.current;
     setPeriod(nextPeriod);
     setPeriodLoading(true);
     try {
       const dashRes = await api.getDashboard(nextPeriod);
+      if (seq !== loadSeqRef.current) return;
       setData(dashRes);
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) return;
       toast('error', e.message);
     } finally {
-      setPeriodLoading(false);
+      if (seq === loadSeqRef.current) setPeriodLoading(false);
     }
   };
 
@@ -284,6 +299,7 @@ export function DashboardPage({
   };
 
   const handleDelta = async (channel: 'boss' | 'liepin' | 'linkedin' | 'maimai' | 'wechat', delta: number) => {
+    if (busyChannel) return;
     setBusyChannel(channel);
     try {
       const prevTotal = data?.today.total || 0;
@@ -326,6 +342,30 @@ export function DashboardPage({
   };
 
   if (loading || !data) {
+    if (!loading && !data) {
+      return (
+        <div className="p-6 lg:p-8 max-w-[1440px] mx-auto">
+          <div className="bg-rose-50 rounded-2xl border border-rose-200 p-5 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-800">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">工作总览数据加载失败</div>
+                <div className="mt-0.5">{loadError || '请确认本地服务已启动后重试'}</div>
+              </div>
+            </div>
+            <button
+              onClick={() => {
+                setLoading(true);
+                void load();
+              }}
+              className="px-3.5 py-2 rounded-xl bg-white border border-rose-200 text-rose-700 font-medium hover:bg-rose-100 transition-colors"
+            >
+              重新加载
+            </button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="p-6 lg:p-8 max-w-[1440px] mx-auto space-y-6">
         <div className="flex items-center justify-between">
@@ -846,7 +886,7 @@ export function DashboardPage({
                       {ch.count}
                     </span>
                     <button
-                      disabled={busyChannel === ch.key || ch.count === 0}
+                      disabled={busyChannel !== null || ch.count === 0}
                       onClick={() => handleDelta(ch.key, -1)}
                       className="w-6 h-6 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50 disabled:opacity-40 flex items-center justify-center transition-colors"
                       title="减 1"
@@ -854,21 +894,21 @@ export function DashboardPage({
                       <Minus className="w-3 h-3" />
                     </button>
                     <button
-                      disabled={busyChannel === ch.key}
+                      disabled={busyChannel !== null}
                       onClick={() => handleDelta(ch.key, 1)}
                       className="px-2 h-6 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:border-blue-300 hover:text-blue-700 transition-colors flex items-center"
                     >
                       +1
                     </button>
                     <button
-                      disabled={busyChannel === ch.key}
+                      disabled={busyChannel !== null}
                       onClick={() => handleDelta(ch.key, 5)}
                       className="px-2 h-6 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 hover:border-blue-300 transition-colors"
                     >
                       +5
                     </button>
                     <button
-                      disabled={busyChannel === ch.key}
+                      disabled={busyChannel !== null}
                       onClick={() => handleDelta(ch.key, 10)}
                       className="px-2 h-6 rounded-lg bg-slate-900 text-[11px] font-medium text-white hover:bg-slate-800 transition-colors"
                     >

@@ -266,6 +266,7 @@ export function SettingsPage() {
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [backingUp, setBackingUp] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [drafts, setDrafts] = useState<Record<string, ProviderDraft>>({});
   const [showKey, setShowKey] = useState<Record<string, boolean>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -321,6 +322,7 @@ export function SettingsPage() {
   };
 
   const load = async () => {
+    setLoadError('');
     try {
       const [res, tokenRes, asrRes, tplRes, healthRes, usageRes] = await Promise.all([
         api.getSettings(),
@@ -354,6 +356,7 @@ export function SettingsPage() {
       }
       setDrafts(nextDrafts);
     } catch (e: any) {
+      setLoadError(e.message || '配置加载失败');
       toast('error', e.message);
     } finally {
       setLoading(false);
@@ -514,6 +517,7 @@ export function SettingsPage() {
   };
 
   const handleTest = async (p: ModelProvider) => {
+    if (testingId) return;
     const d = drafts[p.id];
     setTestingId(p.id);
     setTestResults((prev) => ({ ...prev, [p.id]: { ok: true, text: '正在测试连通性...' } }));
@@ -529,15 +533,22 @@ export function SettingsPage() {
           [p.id]: { ok: true, text: `连通成功 · ${res.latencyMs}ms · 回复：${res.reply}` },
         }));
         toast('success', `${p.name} 连通成功 (${res.latencyMs}ms)`);
+      } else {
+        const msg = res.error || '连通性测试失败';
+        setTestResults((prev) => ({
+          ...prev,
+          [p.id]: { ok: false, text: msg },
+        }));
+        toast('error', `${p.name} 连通失败：${msg}`);
       }
     } catch (e: any) {
       setTestResults((prev) => ({
         ...prev,
-        [p.id]: { ok: false, text: e.message },
+        [p.id]: { ok: false, text: e.message || '连通性测试失败' },
       }));
       toast('error', `${p.name} 连通失败`);
     } finally {
-      setTestingId(null);
+      setTestingId((prev) => (prev === p.id ? null : prev));
     }
   };
 
@@ -566,10 +577,19 @@ export function SettingsPage() {
   };
 
   const handleSaveAppSettings = async (successMsg = '设置已保存') => {
+    const target = Number(appSettings.daily_outreach_target);
+    if (!Number.isInteger(target) || target < 5 || target > 500) {
+      toast('error', '每日寻访消息目标需为 5 至 500 之间的整数');
+      return;
+    }
+    if (appSettings.reminder_enabled && appSettings.reminder_times.length === 0) {
+      toast('error', '已开启定时提醒，请至少添加一个提醒时间点');
+      return;
+    }
     setSavingApp(true);
     try {
       const res = await api.updateAppSettings({
-        daily_outreach_target: appSettings.daily_outreach_target,
+        daily_outreach_target: target,
         reminder_enabled: appSettings.reminder_enabled,
         reminder_times: appSettings.reminder_times,
         stale_demand_days: appSettings.stale_demand_days,
@@ -816,6 +836,22 @@ export function SettingsPage() {
         </div>
       </div>
 
+      {loadError && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex flex-wrap items-center justify-between gap-3">
+          <span>模型配置加载失败：{loadError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void load();
+            }}
+            className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 font-medium hover:bg-rose-100"
+          >
+            重新加载
+          </button>
+        </div>
+      )}
+
       {/* ==================== TAB 1: AI 模型 ==================== */}
       {activeTab === 'models' && (
         <div className="space-y-4" data-testid="settings-panel-models">
@@ -947,7 +983,7 @@ export function SettingsPage() {
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          disabled={testingId === p.id || (!p.has_api_key && !d.api_key.trim())}
+                          disabled={testingId !== null || (!p.has_api_key && !d.api_key.trim())}
                           onClick={() => void handleTest(p)}
                           title={!p.has_api_key && !d.api_key.trim() ? '请先配置 API Key' : '发送轻量连通性测试'}
                           className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1 transition-colors"

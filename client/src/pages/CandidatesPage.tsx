@@ -104,6 +104,9 @@ export function CandidatesPage({
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [demands, setDemands] = useState<Demand[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const loadSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
   const [statusFilter, setStatusFilter] = useState('all');
   const [degreeFilter, setDegreeFilter] = useState('all');
   const [schoolTagFilter, setSchoolTagFilter] = useState('all');
@@ -245,6 +248,7 @@ export function CandidatesPage({
   const [toolElapsed, setToolElapsed] = useState(0);
   const streamAbortRef = useRef<AbortController | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
+  const copiedTimerRef = useRef<number | null>(null);
 
   const emptyForm: Partial<Candidate> = {
     name: '',
@@ -354,21 +358,29 @@ export function CandidatesPage({
   };
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadError('');
     try {
       const list = await api.getCandidates(buildCurrentFilters());
+      if (seq !== loadSeqRef.current) return;
       setCandidates(list);
       setSelectedIds((prev) => prev.filter((id) => list.some((c) => c.id === id)));
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) return;
+      setLoadError(e.message || '加载失败');
       toast('error', e.message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (nlResult) return;
     void load();
+    return () => {
+      loadSeqRef.current++;
+    };
   }, [
     statusFilter,
     degreeFilter,
@@ -415,33 +427,73 @@ export function CandidatesPage({
     api.getAsrStatus().then(setAsrStatus).catch(() => {});
   }, []);
 
-  const copyText = (val: string, key: string, label: string) => {
+  const copyText = async (val: string, key: string, label: string) => {
     if (!val) return;
-    navigator.clipboard.writeText(val);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 1600);
-    toast('success', `已复制${label}`);
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedKey(key);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedKey((prev) => (prev === key ? '' : prev));
+      }, 1600);
+      toast('success', `已复制${label}`);
+    } catch {
+      toast('error', '复制失败，请手动选择文本复制');
+    }
   };
 
-  const openDetail = async (id: number, syncHash = true) => {
+  const stopActiveStream = (silent = false) => {
+    const ac = streamAbortRef.current;
+    if (!ac) return;
+    streamAbortRef.current = null;
+    ac.abort();
+    if (silent) setToolLoading(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      detailSeqRef.current++;
+      stopActiveStream(true);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const openDetail = async (id: number, syncHash = true, options?: { preserveTools?: boolean }) => {
+    const seq = ++detailSeqRef.current;
+    const preserveTools = options?.preserveTools === true;
     try {
       const detail = await api.getCandidateDetail(id);
+      if (seq !== detailSeqRef.current) return;
+      if (!preserveTools) {
+        stopActiveStream(true);
+        setGeneratedOutput(null);
+        setWxText('');
+        setWxImages([]);
+        setWxPending(null);
+        setInterviewDraft(null);
+        setAudioTranscriptInput('');
+        setCandidateSelfComment('');
+        setToolHintError('');
+        setCopiedKey('');
+      }
       setSelected(detail);
       setIsEditing(false);
-      setGeneratedOutput(null);
-      setWxText('');
-      setWxImages([]);
-      setWxPending(null);
-      setInterviewDraft(null);
-      setAudioTranscriptInput('');
-      setCandidateSelfComment('');
       if (syncHash) onSelectCandidateId?.(id);
     } catch (e: any) {
+      if (seq !== detailSeqRef.current) return;
       toast('error', e.message);
     }
   };
 
   const closeDetail = () => {
+    detailSeqRef.current++;
+    stopActiveStream(true);
     setSelected(null);
     setIsEditing(false);
     onSelectCandidateId?.(null);
@@ -946,7 +998,7 @@ export function CandidatesPage({
       setWxPending(null);
       setWxText('');
       setWxImages([]);
-      await openDetail(selected.id);
+      await openDetail(selected.id, true, { preserveTools: true });
       await load();
     } catch (e: any) {
       toast('error', e.message);
@@ -966,7 +1018,7 @@ export function CandidatesPage({
       setWxText('');
       setWxImages([]);
       toast('success', '跟进记录已保存');
-      await openDetail(selected.id);
+      await openDetail(selected.id, true, { preserveTools: true });
     } catch (e: any) {
       toast('error', e.message);
     }
@@ -1079,6 +1131,11 @@ export function CandidatesPage({
     streamAbortRef.current?.abort();
     const ac = new AbortController();
     streamAbortRef.current = ac;
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    setCopiedKey('');
 
     setToolHintError('');
     setToolLoading(true);
@@ -1113,6 +1170,10 @@ export function CandidatesPage({
 
       while (true) {
         const { done, value } = await reader.read();
+        if (streamAbortRef.current !== ac) {
+          await reader.cancel().catch(() => {});
+          return;
+        }
         if (done) break;
         buf += decoder.decode(value, { stream: true });
         const lines = buf.split('\n');
@@ -1123,7 +1184,12 @@ export function CandidatesPage({
           if (!trimmed.startsWith('data:')) continue;
           const raw = trimmed.slice(5).trim();
           if (!raw) continue;
-          const ev = JSON.parse(raw);
+          let ev: any;
+          try {
+            ev = JSON.parse(raw);
+          } catch {
+            continue;
+          }
 
           if (ev.type === 'meta') {
             let warning: string | undefined;
@@ -1146,16 +1212,20 @@ export function CandidatesPage({
         }
       }
     } catch (e: any) {
+      if (streamAbortRef.current !== ac) return;
       if (e?.name === 'AbortError') {
         toast('info', '已停止生成');
+        setGeneratedOutput((prev) => (prev && prev.content ? prev : null));
       } else {
         toast('error', e.message || '生成失败');
         setGeneratedOutput((prev) => (prev && prev.content ? prev : null));
       }
     } finally {
       window.clearInterval(timer);
-      setToolLoading(false);
-      streamAbortRef.current = null;
+      if (streamAbortRef.current === ac) {
+        setToolLoading(false);
+        streamAbortRef.current = null;
+      }
     }
   };
 
@@ -1750,6 +1820,18 @@ export function CandidatesPage({
         )}
       </div>
 
+      {loadError && !loading && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex flex-wrap items-center justify-between gap-3">
+          <span>人才库加载失败：{loadError}</span>
+          <button
+            onClick={() => void load()}
+            className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 font-medium hover:bg-rose-100"
+          >
+            重新加载
+          </button>
+        </div>
+      )}
+
       {/* Table with all 8 core fields + batch selection */}
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
         {loading ? (
@@ -1856,9 +1938,15 @@ export function CandidatesPage({
                       <select
                         value={c.status}
                         onChange={async (e) => {
-                          await api.updateCandidate(c.id, { status: e.target.value });
-                          toast('success', `${c.name} 状态已更新为「${e.target.value}」`);
-                          await load();
+                          const nextStatus = e.target.value;
+                          try {
+                            await api.updateCandidate(c.id, { status: nextStatus });
+                            toast('success', `${c.name} 状态已更新为「${nextStatus}」`);
+                            await load();
+                          } catch (err: any) {
+                            toast('error', err.message || '状态更新失败');
+                            await load();
+                          }
                         }}
                         className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-blue-500"
                       >
@@ -2414,7 +2502,7 @@ export function CandidatesPage({
               <button
                 onClick={() => {
                   const id = selected.id;
-                  setSelected(null);
+                  closeDetail();
                   onOpenMatchCandidate(id);
                 }}
                 className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 flex items-center gap-1"
@@ -2431,10 +2519,14 @@ export function CandidatesPage({
                     danger: true,
                   });
                   if (!ok) return;
-                  await api.deleteCandidate(selected.id);
-                  closeDetail();
-                  toast('info', '候选人已移入回收站');
-                  await load();
+                  try {
+                    await api.deleteCandidate(selected.id);
+                    closeDetail();
+                    toast('info', '候选人已移入回收站');
+                    await load();
+                  } catch (err: any) {
+                    toast('error', err.message || '删除失败');
+                  }
                 }}
                 title="移入回收站"
                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
@@ -3849,10 +3941,16 @@ export function CandidatesPage({
                           <select
                             value={rec.stage}
                             onChange={async (e) => {
-                              await api.updateRecommendationStage(rec.id, e.target.value);
-                              toast('success', `推荐进展已更新为「${e.target.value}」`);
-                              await openDetail(selected.id);
-                              await load();
+                              const nextStage = e.target.value;
+                              try {
+                                await api.updateRecommendationStage(rec.id, nextStage);
+                                toast('success', `推荐进展已更新为「${nextStage}」`);
+                                await openDetail(selected.id, true, { preserveTools: true });
+                                await load();
+                              } catch (err: any) {
+                                toast('error', err.message || '推荐进展更新失败');
+                                await openDetail(selected.id, true, { preserveTools: true });
+                              }
                             }}
                             className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white"
                           >

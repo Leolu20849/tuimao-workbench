@@ -69,6 +69,9 @@ export function DemandsPage({
   const { toast, confirm } = useToast();
   const [demands, setDemands] = useState<Demand[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const loadSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
   const [tab, setTab] = useState<'all' | 'non_special' | 'special' | 'gap'>('all');
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -144,7 +147,9 @@ export function DemandsPage({
   }, [query]);
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadError('');
     try {
       const list = await api.getDemands({
         category: tab === 'non_special' || tab === 'special' ? tab : 'all',
@@ -152,16 +157,22 @@ export function DemandsPage({
         q: debouncedQuery,
         only_gap: tab === 'gap',
       });
+      if (seq !== loadSeqRef.current) return;
       setDemands(list);
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) return;
+      setLoadError(e.message || '加载失败');
       toast('error', e.message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current++;
+    };
   }, [tab, priorityFilter, debouncedQuery]);
 
   // Deep link: auto-open demand drawer when initialDemandId changes
@@ -181,17 +192,21 @@ export function DemandsPage({
   }, [initialOpenImport]);
 
   const openDetail = async (id: number, syncHash = true) => {
+    const seq = ++detailSeqRef.current;
     try {
       const detail = await api.getDemandDetail(id);
+      if (seq !== detailSeqRef.current) return;
       setSelectedDemand(detail);
       setIsEditing(false);
       if (syncHash) onSelectDemandId?.(id);
     } catch (e: any) {
+      if (seq !== detailSeqRef.current) return;
       toast('error', e.message);
     }
   };
 
   const closeDetail = () => {
+    detailSeqRef.current++;
     setSelectedDemand(null);
     setIsEditing(false);
     onSelectDemandId?.(null);
@@ -501,6 +516,18 @@ export function DemandsPage({
         </div>
       </div>
 
+      {loadError && !loading && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex flex-wrap items-center justify-between gap-3">
+          <span>职位列表加载失败：{loadError}</span>
+          <button
+            onClick={() => void load()}
+            className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 font-medium hover:bg-rose-100"
+          >
+            重新加载
+          </button>
+        </div>
+      )}
+
       {/* Demands List */}
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
         {loading ? (
@@ -644,7 +671,9 @@ export function DemandsPage({
       {/* AI Paste Demand Modal */}
       <Modal
         open={aiModalOpen}
-        onClose={() => setAiModalOpen(false)}
+        onClose={() => {
+          if (!aiParsing) setAiModalOpen(false);
+        }}
         title="AI 智能解析职位需求"
         subtitle="将微信需求文字粘贴至此处，或直接按 Cmd+V 粘贴客户聊天截图，自动提取全部字段与保密红线"
       >
@@ -678,8 +707,9 @@ export function DemandsPage({
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
+              disabled={aiParsing}
               onClick={() => setAiModalOpen(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-600"
+              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-600 disabled:opacity-50"
             >
               取消
             </button>
@@ -1127,7 +1157,7 @@ export function DemandsPage({
                   <button
                     onClick={() => {
                       const id = selectedDemand.id;
-                      setSelectedDemand(null);
+                      closeDetail();
                       onOpenMatchDemand(id);
                     }}
                     className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
@@ -1143,10 +1173,14 @@ export function DemandsPage({
                         danger: true,
                       });
                       if (!ok) return;
-                      await api.deleteDemand(selectedDemand.id);
-                      closeDetail();
-                      toast('info', '职位已移入回收站');
-                      await load();
+                      try {
+                        await api.deleteDemand(selectedDemand.id);
+                        closeDetail();
+                        toast('info', '职位已移入回收站');
+                        await load();
+                      } catch (e: any) {
+                        toast('error', e.message || '删除失败');
+                      }
                     }}
                     title="移入回收站"
                     className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
@@ -1466,10 +1500,17 @@ export function DemandsPage({
                     <button
                       key={p}
                       onClick={async () => {
-                        const updated = await api.updateDemand(selectedDemand.id, { priority: p });
-                        setSelectedDemand({ ...selectedDemand, ...updated });
-                        toast('success', `优先级已切换为「${formatPriorityLabel(p)}」`);
-                        await load();
+                        if (selectedDemand.priority === p) return;
+                        try {
+                          const updated = await api.updateDemand(selectedDemand.id, { priority: p });
+                          setSelectedDemand((prev) =>
+                            prev && prev.id === updated.id ? { ...prev, ...updated } : prev
+                          );
+                          toast('success', `优先级已切换为「${formatPriorityLabel(p)}」`);
+                          await load();
+                        } catch (e: any) {
+                          toast('error', e.message || '优先级更新失败');
+                        }
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
                         selectedDemand.priority === p
@@ -1591,10 +1632,14 @@ export function DemandsPage({
                           </a>
                           <button
                             onClick={async () => {
-                              await api.deleteDemandAttachment(selectedDemand.id, att.id);
-                              toast('info', '附件已删除并刷新摘要');
-                              await openDetail(selectedDemand.id);
-                              await load();
+                              try {
+                                await api.deleteDemandAttachment(selectedDemand.id, att.id);
+                                toast('info', '附件已删除并刷新摘要');
+                                await openDetail(selectedDemand.id);
+                                await load();
+                              } catch (e: any) {
+                                toast('error', e.message || '附件删除失败');
+                              }
                             }}
                             className="text-slate-400 hover:text-rose-600"
                           >
@@ -1660,10 +1705,16 @@ export function DemandsPage({
                           <select
                             value={rec.stage}
                             onChange={async (e) => {
-                              await api.updateRecommendationStage(rec.id, e.target.value);
-                              toast('success', `推荐进展已更新为「${e.target.value}」`);
-                              await openDetail(selectedDemand.id);
-                              await load();
+                              const nextStage = e.target.value;
+                              try {
+                                await api.updateRecommendationStage(rec.id, nextStage);
+                                toast('success', `推荐进展已更新为「${nextStage}」`);
+                                await openDetail(selectedDemand.id);
+                                await load();
+                              } catch (err: any) {
+                                toast('error', err.message || '推荐进展更新失败');
+                                await openDetail(selectedDemand.id);
+                              }
                             }}
                             className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white"
                           >

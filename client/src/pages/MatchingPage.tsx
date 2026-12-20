@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles,
   UserCheck,
@@ -73,6 +73,7 @@ export function MatchingPage({
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [demands, setDemands] = useState<Demand[]>([]);
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const recommendInFlightRef = useRef<Set<string>>(new Set());
   const [alerts, setAlerts] = useState<MatchAlert[]>([]);
   const [reportTemplates, setReportTemplates] = useState<ReportTemplate[]>([]);
 
@@ -183,6 +184,8 @@ export function MatchingPage({
 
   const submitRecommend = async (item: MatchResultItem, stage: '待推荐' | '已推荐' = '已推荐', force = false) => {
     const key = `${item.candidate_id}-${item.demand_id}`;
+    if (recommendInFlightRef.current.has(key)) return;
+    recommendInFlightRef.current.add(key);
     setBusyActionKey(`${key}-${stage}`);
     try {
       await api.createRecommendation({
@@ -211,6 +214,7 @@ export function MatchingPage({
         toast('error', e.message);
       }
     } finally {
+      recommendInFlightRef.current.delete(key);
       setBusyActionKey(null);
     }
   };
@@ -1078,6 +1082,8 @@ export function MatchingPage({
             const activeRecStage = recommendedStages[key] || item.existing_recommendation_stage || null;
             const isShortlisted = activeRecStage === '待推荐';
             const isAdvancedRec = Boolean(activeRecStage && activeRecStage !== '待推荐');
+            const itemBusy =
+              busyActionKey === `${key}-待推荐` || busyActionKey === `${key}-已推荐`;
             const scoreColor =
               item.score >= 85
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -1304,7 +1310,7 @@ export function MatchingPage({
                     </button>
                     <button
                       type="button"
-                      disabled={isShortlisted || isAdvancedRec || busyActionKey === `${key}-待推荐`}
+                      disabled={isShortlisted || isAdvancedRec || itemBusy}
                       onClick={() => void handleRecommend(item, '待推荐')}
                       className={`px-2.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors border ${
                         isShortlisted
@@ -1321,7 +1327,7 @@ export function MatchingPage({
                     </button>
                     <button
                       type="button"
-                      disabled={isAdvancedRec || busyActionKey === `${key}-已推荐`}
+                      disabled={isAdvancedRec || itemBusy}
                       onClick={() => void handleRecommend(item, '已推荐')}
                       className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
                         isAdvancedRec
