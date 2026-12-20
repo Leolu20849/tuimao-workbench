@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 21:04
+> 最后更新：2026-12-20 12:15
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -102,6 +102,11 @@
   - **前端全局任务中心与零隐式 Token 铁律**：新增全局 `client/src/components/MatchingContext.tsx` 挂载于 `App.tsx` 顶层，彻底隔离 `candidate` 与 `demand` 两套任务/选中目标/结果/元信息/筛选/展开卡片状态，内置 `${mode}:${targetId}` 会话内存缓存（命中即零 Token 展示「缓存结果 · HH:MM 生成」+「重新 AI 匹配」按钮）、单飞锁防重、基于真实 `Date.now()` 时间戳的连续计时、以及左侧菜单栏「AI 人岗匹配」实时运行转圈秒数与后台完成绿点「结果就绪」提示；彻底移除所有 `useEffect` 自动匹配逻辑，点「库内捞人」或「一鱼多吃」仅 0-Token 预选并展示目标摘要卡与本地预检，需手动点击「开始 AI 匹配」才调用大模型。
   - **构建与真机 Headless Chrome CDP 验收**：`server` (`tsc` + 32/32 测试全绿)、`client` (`tsc --noEmit` + Vite 零警告构建)；在独立临时端口 `3898`（隔离数据库 + 4.5s Mock LLM）经 Headless Chrome CDP 网络拦截实测证明：① 点「库内捞人」跳转匹配页 AI 匹配请求严格为 `0` 次且正确预选；② 手动点击「开始 AI 匹配」后切去「人才库」停留 2s 再切回，AI 匹配请求总数严格为 `1` 次、耗时由 `1s → 3s` 连续递增不归零并完整展示结果；③ 「岗找人 → 人找岗 → 岗找人」切换 100% 保留结果与元信息；④ 复访已匹配职位命中会话缓存（0 额外请求）、点「取消匹配」上游 LLM 立即中止（`mockLlmAborts=1`）、后台跑完侧边栏亮起「结果就绪」，全程 0 console error / 0 uncaught exception。
   - **本地 `main` 快进合并与生产发布（2026-12-19）**：已将 `Leolu20849/fix-matching-ux` 快进合入本地 `main`（严格未执行 `git push`）；重编 `server` (`tsc`) 与 `client` (`tsc --noEmit` + Vite 零错误零警告)，`server` 32/32 `node:test` 全绿；已优雅停止旧服务并以独立会话（`PPID=1`）重启本地生产服务 `http://127.0.0.1:3888`，`/`、`/api/health`、`/api/demands`、`/api/matching/pipeline` 均返回 HTTP 200 且日志零报错。
+- **MiniMax 模型配置排查与设置页极致轻量化重构（分支 `Leolu20849/fix-settings-minimax`，2026-12-20）**：
+  - **MiniMax 配置核查结论（数据 100% 完好，无需覆写数据库）**：只读核查 `/Users/a1-6/Projects/腿毛工作台/data/workbench.db` 与 `data/backups/workbench-2026-12-19.db` 确认 `minimax-cn`（`MiniMax（国内站）`、`https://api.minimaxi.com/v1`、`MiniMax-M4`、`enabled=1`、`is_default_text=1`、`is_default_vision=1`，125 字符密钥脱敏形式 `sk-c****5MdI`）与全部业务数据（9 条需求、3 名候选人、5 条推荐）均完整保留，`llm_usage_logs` 亦记录到 6 次成功调用；此前造成“密钥仿佛丢失”的根因是旧版脱敏改造后密码输入框 `value=""` 仅显示浅灰 placeholder 且点小眼睛无任何内容。
+  - **后端设置接口加固与回归测试**：加固 `server/src/routes/settings.ts`（`PUT /api/settings/providers/:id` 留空/空白/掩码 `api_key` 严格保留原密钥、空 `base_url`/`model_name` 不覆盖既有值、切默认模型自动 `enabled=1`；`POST /api/settings/providers` 支持创建时指定默认；`GET /api/settings` 补充 `embedding_enabled`）与 `server/src/db/database.ts`（默认预设补齐 Anthropic Claude）；新增 `server/tests/settings-regression.test.mjs`（3 项回归测试，覆盖原密钥零丢失、常用预设创建及无 Embedding 优雅降级，全量扩展至 35/35 全绿）。
+  - **设置页 Apple / Linear 风格 4 分段轻量化重构（`client/src/pages/SettingsPage.tsx`）**：由 1,917 行 8 卡堆叠重构为 4 个清爽分段 Tab（支持 `#/settings` 与 `?tab=`/`sessionStorage` 子 Tab 记忆）：① **AI 模型**（默认一屏内完成，整页高 817px：顶部「当前生效」文本/视觉快捷切换摘要条 + 「我的模型」已配置置顶且默认折叠单行列表，点「配置」展开后以绿条醒目展示 `已保存密钥 (sk-****xxxx)，留空不修改` + 底部收起式 `+ 添加自定义模型` 含 MiniMax/DeepSeek/通义千问/OpenAI/Claude/Gemini 一键预设 + 「高级：语义向量 Embedding（完全可选）」默认单行中性灰折叠条零红字）；② **提醒与规则**（定时打卡提醒开关/目标/时间点 + 重点职位停滞预警天数 + 已推荐未反馈催促天数）；③ **扩展与工具**（Chrome 伴侣插件配对 + 推荐报告 Word 模板 + 默认单行收起式电话录音转写 Whisper/ASR）；④ **数据与用量**（本地备份 + 近 7/30 天 LLM Token/耗时统计 + `/api/health` 系统运行状态行）。
+  - **构建与独立端口 CDP 验收**：`server` (`tsc` + 35/35 测试全绿)、`client` (`tsc --noEmit` + Vite 零警告构建)；在独立临时端口 `3896`（隔离临时 DB，未动 `3888` 与主库）经 Headless Chrome CDP 验证全部 4 个 Tab 切换、MiniMax 折叠展开与改模型名保存后密钥 100% 保留、Embedding 默认折叠零红字、重载子 Tab 记忆，全程 **0 console error、0 uncaught exception、0 失败请求**。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
