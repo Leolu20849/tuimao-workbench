@@ -134,7 +134,7 @@ function findBinary(names: string[], extraBinPath = ''): DetectedBinary {
 }
 
 const BACKEND_LABELS: Record<AsrBackendType, string> = {
-  local_mlx: 'Mac 本机 MLX-Whisper（Apple Silicon 极速离线）',
+  local_mlx: 'Mac 本机 MLX-Whisper（Apple Silicon 高效离线）',
   local_whisper_cpp: 'Mac 本机 whisper.cpp（离线本地转写）',
   local_whisper: '本机 OpenAI Whisper Python CLI（离线转写）',
   cloud_asr: '云端 Whisper 兼容 ASR 接口',
@@ -187,7 +187,7 @@ export function detectAsrEnvironment(): AsrStatusResult {
     },
     installGuides: [
       {
-        title: 'Apple Silicon (M1–M4) 推荐：安装 mlx-whisper（极速 GPU 加速）',
+        title: 'Apple Silicon (M1–M4) 推荐：安装 mlx-whisper（高效 GPU 加速）',
         recommended: true,
         command: 'brew install ffmpeg pipx && pipx install mlx-whisper',
         note: '原生利用 Mac Mini 统一内存与 Metal 加速，10 分钟中文电话录音约 15 秒完成离线转写，隐私不出本机。',
@@ -506,7 +506,7 @@ export async function summarizeInterviewTranscript(
   "compensation": "2. 当前薪资包与底线期望：现有结构、期望涨幅/总包底线",
   "location_constraints": "3. 家庭/配偶/落户/子女教育等城市约束与回国意向",
   "competing_processes": "4. 手头其他面试流程/竞品 Offer 及时间节点",
-  "key_achievements": "5. 学术/项目硬核业绩数字（论文、专利、带队规模、核心技术指标）",
+  "key_achievements": "5. 学术/项目核心业绩数字（论文、专利、带队规模、核心技术指标）",
   "risks_and_next_action": "6. 核心风险点与下一步推进动作",
   "extracted_salary_min": 数字或null（期望年薪下限，单位万/年）,
   "extracted_salary_max": 数字或null（期望年薪上限，单位万/年）,
@@ -589,7 +589,7 @@ export function formatInterviewSummaryForActivity(summary: InterviewSummary6D): 
     `2. 薪酬期望：${summary.compensation || '—'}`,
     `3. 城市/家庭约束：${summary.location_constraints || '—'}`,
     `4. 竞品/其他流程：${summary.competing_processes || '—'}`,
-    `5. 硬核业绩亮点：${summary.key_achievements || '—'}`,
+    `5. 核心业绩亮点：${summary.key_achievements || '—'}`,
     `6. 风险与下一步：${summary.risks_and_next_action || '—'}`,
   ].join('\n');
 }

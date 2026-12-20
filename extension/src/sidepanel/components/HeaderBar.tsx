@@ -39,7 +39,7 @@ export function HeaderBar({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="text-[13px] font-semibold tracking-tight text-slate-900 truncate">
-                腿毛雷达
+                腿毛伴侣
               </span>
               <span
                 className="relative flex h-2 w-2 shrink-0"
@@ -79,7 +79,7 @@ export function HeaderBar({
             onClick={onRescan}
             disabled={scanning || !connected}
             className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-700 bg-slate-100/90 hover:bg-slate-200/80 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-            title="重新扫描当前页面并刷新雷达（快捷键 R）"
+            title="重新扫描当前页面并刷新匹配结果（快捷键 R）"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin text-blue-600' : ''}`} />
             <span>扫描</span>

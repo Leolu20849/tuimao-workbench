@@ -500,7 +500,7 @@ export async function matchDemandsForCandidate(
           item.demand,
           item.hard,
           item.localScore,
-          '基于硬门槛与关键词规则匹配（配置模型 API Key 后可开启深度语义匹配）',
+          '基于硬性条件与关键词规则匹配（配置模型 API Key 后可开启深度语义匹配）',
           [],
           item.existingStage
         )
@@ -535,21 +535,21 @@ export async function matchDemandsForCandidate(
           : '非专项';
       const hardSummary =
         hard.checks.length === 0
-          ? '无硬卡'
+          ? '无硬性条件'
           : hard.checks.map((c) => `${c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✗'}${c.label}`).join(',');
       const noteSnippet = clip(demand.notes || demand.doc_summary, 65);
       return `${demand.id}|${demand.group_name ? demand.group_name + '-' : ''}${demand.company_name}(${spTypes})|${clip(demand.location, 15)}|${clip(demand.directions, 100)}|${clip(demand.requirements, 80)}|${noteSnippet}|${hardSummary}`;
     })
     .join('\n');
 
-  const prompt = `你是资深央国企高层次人才猎头。根据候选人画像，从下方客户需求中做深度语义匹配，选出最契合的 Top 8（实现一鱼多吃）。
+  const prompt = `你是资深央国企高层次人才猎头。根据候选人画像，从下方客户需求中做深度语义匹配，选出最契合的 Top 8（实现多岗匹配）。
 要求：直接输出最终的合法 JSON 数组，禁止输出思考分析过程或多余解释；每条 reason 35~65 字，risks 最多 2 条简短提醒。
 输出格式：[{"demand_id":数字,"score":0-100整数,"reason":"契合亮点","risks":["风险点"]}]
 
 【候选人】
 ${candLine}
 
-【客户需求列表（格式：ID|单位(类型)|地点|方向|要求|备注雷区|硬门槛）】
+【客户需求列表（格式：ID|单位(类型)|地点|方向|要求|备注限制|硬性条件）】
 ${demandLines}`;
 
   const { data: aiList, providerName, latencyMs } = await callLLMJson<
@@ -688,7 +688,7 @@ export async function matchCandidatesForDemand(
           demand,
           item.hard,
           item.localScore,
-          '基于硬门槛与关键词规则匹配（配置模型 API Key 后可开启深度语义匹配）',
+          '基于硬性条件与关键词规则匹配（配置模型 API Key 后可开启深度语义匹配）',
           [],
           item.existingStage
         )
@@ -705,7 +705,7 @@ export async function matchCandidatesForDemand(
       const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
       const hardSummary =
         hard.checks.length === 0
-          ? '无硬卡'
+          ? '无硬性条件'
           : hard.checks.map((c) => `${c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✗'}${c.label}`).join(',');
       return `${candidate.id}|${candidate.highest_degree || '?'}·${clip(candidate.university, 28)}${tags.length ? `[${tags.join(',')}]` : ''}|${effectiveAge ?? '?'}岁/${candidate.work_years ?? '?'}年(海${candidate.overseas_years ?? 0})/${candidate.expected_salary_text || '?'}|${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 35)}|${skills.join('、')}|${clip(candidate.summary, 90)}|${hardSummary}`;
     })
@@ -722,7 +722,7 @@ export async function matchCandidatesForDemand(
 备注：${clip(demand.notes, 100)}
 ${demand.doc_summary ? `附件要点：${clip(demand.doc_summary, 240)}` : ''}
 
-【候选人列表（格式：ID|学历院校[属性]|年龄/年限/薪资|现职|技能|亮点|硬门槛）】
+【候选人列表（格式：ID|学历院校[属性]|年龄/年限/薪资|现职|技能|亮点|硬性条件）】
 ${candLines}`;
 
   const { data: aiList, providerName, latencyMs } = await callLLMJson<
@@ -835,10 +835,10 @@ export function buildOutreachPrompt(candidateId: number, demandId?: number): {
 要求与亮点：${clip(`${demand.requirements || ''} ${demand.notes || ''}`, 320)}${demandDocSnippet ? `\n附件要点：${demandDocSnippet}` : ''}`
     : '目标机会：头部央国企高层次人才引进专项机会';
 
-  const prompt = `请你以资深高层次人才猎头顾问的口吻，给以下候选人写 2 个版本的破冰私信（适合 BOSS直聘 / 猎聘 / 领英 / 微信）：
+  const prompt = `请你以资深高层次人才猎头顾问的口吻，给以下候选人写 2 个版本的首次触达私信（适合 BOSS直聘 / 猎聘 / 领英 / 微信）：
 - 版本一：简短专业版（80字内，适合招聘平台首次打招呼）
-- 版本二：深度定制版（160字内，点出候选人具体亮点与岗位契合点，不像群发）
-要求：直接输出最终的两个版本破冰话术，禁止输出思考分析过程。
+- 版本二：深度定制版（160字内，点出候选人具体亮点与岗位契合点，避免群发感）
+要求：直接输出最终的两个版本触达话术，禁止输出思考分析过程。
 
 ${confidentialMasked ? '⚠️ 重要保密红线：该客户需求要求保密/脱敏，请绝对不要透露客户具体公司名称，统一用「某头部央企核心研究院/集团」替代！' : ''}
 
@@ -862,7 +862,7 @@ export async function generateOutreachMessage(candidateId: number, demandId?: nu
     messages: [
       {
         role: 'system',
-        content: '你是高情商、极专业的猎头顾问，文风克制真诚，绝不油腻，不堆砌感叹号和Emoji。直接输出最终结果，禁止输出思考分析过程。',
+        content: '你是资深、专业的猎头顾问，文风克制真诚，避免夸张表述，不堆砌感叹号和 Emoji。直接输出最终结果，禁止输出思考分析过程。',
       },
       { role: 'user', content: prompt },
     ],
@@ -890,7 +890,7 @@ export async function streamOutreachMessage(
     messages: [
       {
         role: 'system',
-        content: '你是高情商、极专业的猎头顾问，文风克制真诚，绝不油腻，不堆砌感叹号和Emoji。直接输出最终结果，禁止输出思考分析过程。',
+        content: '你是资深、专业的猎头顾问，文风克制真诚，避免夸张表述，不堆砌感叹号和 Emoji。直接输出最终结果，禁止输出思考分析过程。',
       },
       { role: 'user', content: prompt },
     ],

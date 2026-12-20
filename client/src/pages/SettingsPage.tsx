@@ -84,9 +84,9 @@ const LLM_SCENE_LABELS: Record<string, string> = {
   demand_parse: '职位需求 AI 提炼',
   demand_attachment: '职位附件提炼',
   matching: 'AI 人岗匹配',
-  match_candidate: '人找岗（一鱼多吃）',
-  match_demand: '岗找人（库内捞人）',
-  outreach: '破冰话术生成',
+  match_candidate: '人找岗（多岗匹配）',
+  match_demand: '岗找人（人才库检索）',
+  outreach: '触达话术生成',
   report: '推荐报告生成',
   wechat_update: '微信跟进解析',
   interview_summary: '电话访谈 6 维纪要',
@@ -1552,7 +1552,7 @@ export function SettingsPage() {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">定时打卡提醒</h2>
+                <h2 className="text-sm font-semibold text-slate-900">定时寻访提醒</h2>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   未达每日寻访目标时，按设定时间点通过 macOS 桌面通知提醒
                 </p>
@@ -1657,7 +1657,7 @@ export function SettingsPage() {
             <div>
               <h2 className="text-sm font-semibold text-slate-900">跟进预警规则</h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                超期自动在作战台「今日待办」生成提醒
+                超期自动在工作总览「今日待办」生成提醒
               </p>
             </div>
 
@@ -1734,7 +1734,7 @@ export function SettingsPage() {
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">Chrome 伴侣插件配对</h2>
                   <p className="text-[11px] text-slate-500">
-                    在 BOSS / 猎聘 / 脉脉 / LinkedIn 实时查重、撞单红绿灯与一键入库
+                    在 BOSS / 猎聘 / 脉脉 / LinkedIn 实时查重、重复推荐预警与一键入库
                   </p>
                 </div>
               </div>

@@ -89,7 +89,7 @@ export function DashboardPage({
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
   const [creatingTask, setCreatingTask] = useState(false);
 
-  // Call List Tasks state
+  // 待办事项 state
   const [tasks, setTasks] = useState<FollowUpTask[]>([]);
   const [taskScope, setTaskScope] = useState<'all' | 'overdue' | 'today' | 'upcoming'>('all');
   const [busyTaskId, setBusyTaskId] = useState<number | null>(null);
@@ -275,7 +275,7 @@ export function DashboardPage({
       await load();
     } catch (err: any) {
       if (err instanceof ApiError && err.status === 409) {
-        toast('info', '检测到撞单/同集团风险，请前往「AI 人岗匹配」查看详情后确认');
+        toast('info', '检测到重复推荐/同集团风险，请前往「AI 人岗匹配」查看详情后确认');
         onOpenMatchCandidate?.(alert.candidate_id);
       } else {
         toast('error', err.message);
@@ -397,9 +397,9 @@ export function DashboardPage({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">每日作战台</h1>
+          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">工作总览</h1>
           <p className="text-xs text-slate-500 mt-1">
-            {today.checkin_date} · Call List 每日动作流 · 高匹配预判预警 · 缺口岗位与 5 渠道寻访闭环
+            {today.checkin_date} · 待办清单 · 高匹配预判预警 · 缺口岗位与 5 渠道寻访闭环
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -465,7 +465,7 @@ export function DashboardPage({
                   <span className="w-2 h-2 rounded-full bg-rose-500" />
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  新候选人入库或重点需求新增后自动完成硬门槛 + 混合检索预筛
+                  新候选人入库或重点需求新增后自动完成硬性条件 + 混合检索预筛
                 </div>
               </div>
             </div>
@@ -552,7 +552,7 @@ export function DashboardPage({
         </div>
       )}
 
-      {/* Prominent Daily Call List / Action Engine Card */}
+      {/* Prominent Daily Follow-up Tasks Card */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -560,7 +560,7 @@ export function DashboardPage({
               <ListTodo className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">今日待办动作流（Call List）</h2>
+              <h2 className="text-sm font-semibold text-slate-900">今日待办清单</h2>
               <p className="text-[11px] text-slate-500">
                 自动汇聚催客户反馈、停滞重点需求告警与候选人跟进提醒，支持一键完结记跟进或延后
               </p>
@@ -701,7 +701,7 @@ export function DashboardPage({
                         onClick={() => onOpenMatchDemand(task.demand_id!)}
                         className="px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-medium hover:bg-blue-100"
                       >
-                        去捞人
+                        匹配候选人
                       </button>
                     )}
                     <button
@@ -794,7 +794,7 @@ export function DashboardPage({
                   {isDone ? <CheckCircle2 className="w-4 h-4" /> : <Target className="w-4 h-4" />}
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">今日寻访消息打卡</h2>
+                  <h2 className="text-sm font-semibold text-slate-900">今日寻访消息记录</h2>
                   <p className="text-[11px] text-slate-500">BOSS · 猎聘 · 领英 · 脉脉 · 微信 每日目标 {today.target_count} 条</p>
                 </div>
               </div>
@@ -817,7 +817,7 @@ export function DashboardPage({
                 />
               </div>
               <div className="flex items-center justify-between mt-1.5 text-[11px] text-slate-500">
-                <span>{isDone ? '今日打卡已达标' : `距离目标还差 ${today.target_count - today.total} 条`}</span>
+                <span>{isDone ? '今日寻访目标已达标' : `距离目标还差 ${today.target_count - today.total} 条`}</span>
                 <span className="tabular-nums font-medium text-slate-700">{pct}%</span>
               </div>
             </div>
@@ -883,7 +883,7 @@ export function DashboardPage({
           {/* 14-day Mini Bar Chart */}
           <div className="mt-5 pt-4 border-t border-slate-100">
             <div className="flex items-center justify-between text-[11px] text-slate-500 mb-3">
-              <span>近 14 日触达打卡记录</span>
+              <span>近 14 日触达记录</span>
               <span className="tabular-nums">目标线 {today.target_count}</span>
             </div>
             {checkinHistory.length === 0 ? (
@@ -943,7 +943,7 @@ export function DashboardPage({
           {gapDemands.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center py-12 text-center">
               <Briefcase className="w-8 h-8 text-slate-300 mb-2" />
-              <p className="text-xs text-slate-500">暂无重点关注职位，去「职位管理」一键导入你的 Excel 吧</p>
+              <p className="text-xs text-slate-500">暂无重点关注职位，请前往「职位管理」导入 Excel 职位列表。</p>
               <button
                 onClick={() => onNavigate('demands')}
                 className="mt-3 px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium"
@@ -1010,7 +1010,7 @@ export function DashboardPage({
                       onClick={() => onOpenMatchDemand(d.id)}
                       className="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 transition-colors"
                     >
-                      库内捞人
+                      人才库检索
                     </button>
                   </div>
                 );
@@ -1067,7 +1067,7 @@ export function DashboardPage({
         open={createTaskOpen}
         onClose={() => setCreateTaskOpen(false)}
         title="新建待办动作"
-        subtitle="添加到作战台 Call List，高优任务临近截止将触发 macOS 原生系统提醒"
+        subtitle="添加到工作总览待办清单，高优任务临近截止将触发 macOS 原生系统提醒"
       >
         <form onSubmit={handleCreateTask} className="space-y-3.5 text-xs">
           <div>

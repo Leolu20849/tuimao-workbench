@@ -28,7 +28,7 @@ function gracefulShutdown(signal: NodeJS.Signals): void {
   stopTaskEngineScheduler();
 
   const forceTimer = setTimeout(() => {
-    console.warn('⚠️ 优雅关闭超时，执行 WAL 落盘后强制退出');
+    console.warn('⚠️ 优雅关闭超时，执行 WAL 写入后强制退出');
     try {
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
       db.close();

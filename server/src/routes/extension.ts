@@ -179,7 +179,7 @@ extensionRouter.post('/radar', (req, res) => {
           updated_at: row.updated_at,
           is_rejected: isRejected,
           message: isRejected
-            ? `曾在「${org}」被淘汰（${row.updated_at}），请注意淘汰库/重推撞单风险`
+            ? `曾在「${org}」被淘汰（${row.updated_at}），请注意淘汰库/再次推荐冲突风险`
             : `近 180 天内已推荐至「${org}」（当前阶段：${row.stage}，${row.updated_at}）`,
         });
       }
@@ -476,6 +476,6 @@ extensionRouter.post('/outreach', async (req, res) => {
       no_ai_comment: Boolean(demand.no_ai_comment),
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || '破冰话术生成失败' });
+    res.status(500).json({ error: err.message || '触达话术生成失败' });
   }
 });

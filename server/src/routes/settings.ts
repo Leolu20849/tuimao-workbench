@@ -433,7 +433,7 @@ settingsRouter.get('/llm-usage', (req, res) => {
 settingsRouter.post('/test-notification', async (_req, res) => {
   const sent = await sendMacNotification(
     '腿毛工作台 · 提醒测试',
-    'macOS 原生桌面提醒已就绪，每日将按时提醒您完成 50 条寻访打卡！'
+    'macOS 原生桌面提醒已就绪，每日将按时提醒您完成 50 条寻访记录！'
   );
   res.json({ ok: sent });
 });

@@ -1898,7 +1898,7 @@ candidatesRouter.post('/:id/outreach', async (req, res) => {
     const result = await generateOutreachMessage(id, demandId);
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err.message || '生成破冰话术失败' });
+    res.status(500).json({ error: err.message || '生成触达话术失败' });
   }
 });
 
@@ -1932,7 +1932,7 @@ candidatesRouter.post('/:id/outreach/stream', async (req, res) => {
     sendEvent({ type: 'done' });
   } catch (err: any) {
     if (!ac.signal.aborted) {
-      sendEvent({ type: 'error', error: err.message || '生成破冰话术失败' });
+      sendEvent({ type: 'error', error: err.message || '生成触达话术失败' });
     }
   } finally {
     if (!res.writableEnded) res.end();

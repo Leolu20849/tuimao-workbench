@@ -147,7 +147,7 @@ export function PairingCard({
           <ol className="list-decimal list-inside space-y-0.5 text-slate-500">
             <li>启动本地「腿毛工作台」（默认端口 3888）</li>
             <li>打开工作台「设置页」复制 Chrome 插件配对 Token</li>
-            <li>粘贴到下方并点击「测试连接并保存」开启雷达</li>
+            <li>粘贴到下方并点击「测试连接并保存」开启匹配功能</li>
           </ol>
         </div>
       )}

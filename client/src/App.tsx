@@ -177,11 +177,11 @@ function AppShell() {
   );
 
   const navItems: Array<{ key: PageKey; label: string; desc: string; icon: React.ComponentType<any> }> = [
-    { key: 'dashboard', label: '每日作战台', desc: '打卡与缺口预警', icon: LayoutDashboard },
+    { key: 'dashboard', label: '工作总览', desc: '寻访统计与缺口预警', icon: LayoutDashboard },
     { key: 'pipeline', label: '推进看板', desc: '全局在途拖拽追踪', icon: Kanban },
     { key: 'demands', label: '职位管理', desc: '非专项与新专项', icon: Briefcase },
     { key: 'candidates', label: '人才库', desc: '简历与微信跟进', icon: Users },
-    { key: 'matching', label: 'AI 人岗匹配', desc: '一鱼多吃与捞人', icon: Sparkles },
+    { key: 'matching', label: 'AI 人岗匹配', desc: '多岗匹配与人才库检索', icon: Sparkles },
     { key: 'settings', label: '模型与提醒', desc: '多厂商 / Token统计', icon: Settings },
   ];
 

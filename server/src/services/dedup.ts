@@ -408,7 +408,7 @@ export function checkRecommendationConflict(
         updated_at: row.updated_at,
         is_rejected: isRejected,
         message: isRejected
-          ? `候选人曾在同公司「${row.company_name}」被淘汰（${row.updated_at}），重推存在撞单/淘汰冲突风险`
+          ? `候选人曾在同公司「${row.company_name}」被淘汰（${row.updated_at}），再次推荐存在重复推荐冲突或淘汰风险`
           : `候选人近 ${lookbackDays} 天内已推荐至同公司「${row.company_name}」（阶段：${row.stage}，${row.updated_at}）`,
       });
       continue;

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarClock, Loader2, Plus } from 'lucide-react';
 import type { Candidate, Demand } from '../../types';
-import { Modal } from '../ui';
+import { Modal, formatPriorityLabel } from '../ui';
 import { SearchableSelect, type SearchableOption } from '../SearchableSelect';
 import { ACTIVE_COLUMNS, fromDatetimeLocalValue } from './pipelineUtils';
 
@@ -65,7 +65,7 @@ export function NewPipelineModal({
         .map((d) => ({
           value: d.id,
           label: d.company_name,
-          badge: d.priority,
+          badge: formatPriorityLabel(d.priority),
           sublabel: [d.group_name, d.directions, d.location].filter(Boolean).join(' · '),
           tags: d.is_confidential ? ['保密'] : undefined,
           keywords: `${d.group_name} ${d.company_name} ${d.directions} ${d.location} ${d.priority}`,
@@ -92,7 +92,7 @@ export function NewPipelineModal({
       open={open}
       onClose={() => !submitting && onClose()}
       title="新建推进流程"
-      subtitle="选择候选人与目标职位，一键创建正式推进卡片（内置 180 天防撞单校验）"
+      subtitle="选择候选人与目标职位，一键创建正式推进卡片（内置 180 天重复推荐校验）"
       maxWidth="max-w-lg"
     >
       <form onSubmit={handleSubmit} className="space-y-4 text-xs">

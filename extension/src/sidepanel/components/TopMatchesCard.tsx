@@ -43,7 +43,7 @@ export function TopMatchesCard({
         <div className="flex items-center gap-1.5 min-w-0">
           <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
           <h2 className="text-[12.5px] font-semibold text-slate-900 truncate">
-            Top 3 重点缺口匹配雷达
+            Top 3 重点缺口岗位匹配
           </h2>
         </div>
         <span className="text-[10px] text-slate-400 shrink-0">点选设为目标岗</span>
@@ -51,7 +51,7 @@ export function TopMatchesCard({
 
       {topThree.length === 0 ? (
         <div className="rounded-lg bg-slate-50 border border-dashed border-slate-200 px-3 py-4 text-center text-[11px] text-slate-500">
-          暂无高匹配需求，可完善学历/院校/公司后点击「重算雷达」
+          暂无高匹配需求，可完善学历/院校/公司后点击「重新匹配」
         </div>
       ) : (
         <div className="space-y-2">
@@ -127,12 +127,12 @@ export function TopMatchesCard({
                   {match.hardPass ? (
                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-medium">
                       <CheckCircle2 className="w-3 h-3" />
-                      硬门槛通过
+                      硬性条件通过
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-medium">
                       <XCircle className="w-3 h-3" />
-                      硬门槛预警
+                      硬性条件预警
                     </span>
                   )}
 
@@ -202,10 +202,10 @@ export function TopMatchesCard({
                     )}
                     <span>
                       {isBusy
-                        ? '正在生成脱敏破冰话术...'
+                        ? '正在生成脱敏触达话术...'
                         : knownCandidateId !== null
-                        ? '生成并复制破冰话术'
-                        : '入库并复制破冰话术'}
+                        ? '生成并复制触达话术'
+                        : '入库并复制触达话术'}
                     </span>
                   </button>
                 </div>

@@ -96,8 +96,8 @@ export function CommandPalette({
       {
         id: 'page-dashboard',
         group: 'pages',
-        title: '每日作战台',
-        subtitle: '打卡统计 · Call List · 重点缺口预警',
+        title: '工作总览',
+        subtitle: '寻访统计 · 待办清单 · 重点缺口预警',
         icon: <LayoutDashboard className="w-4 h-4 text-slate-500" />,
         onSelect: () => {
           onNavigate('dashboard');
@@ -141,7 +141,7 @@ export function CommandPalette({
         id: 'page-matching',
         group: 'pages',
         title: 'AI 人岗匹配',
-        subtitle: '一鱼多吃与库内捞人 · 破冰话术与 Word 报告',
+        subtitle: '多岗匹配与人才库检索 · 触达话术与 Word 报告',
         icon: <Sparkles className="w-4 h-4 text-indigo-600" />,
         onSelect: () => {
           onNavigate('matching');
@@ -166,7 +166,7 @@ export function CommandPalette({
         id: 'act-new-task',
         group: 'actions',
         title: '快捷新建待办动作',
-        subtitle: '跳转每日作战台并立即打开新建待办弹窗',
+        subtitle: '跳转工作总览并立即打开新建待办弹窗',
         icon: <Plus className="w-4 h-4 text-emerald-600" />,
         onSelect: () => {
           onQuickAction('new-task');

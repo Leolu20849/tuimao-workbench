@@ -535,7 +535,7 @@ matchingRouter.post('/recommend', (req, res) => {
   const conflictCheck = checkRecommendationConflict(candId, demId);
   if (conflictCheck.hasConflict && !force) {
     return res.status(409).json({
-      error: '检测到撞单或同集团/同公司近期推荐/淘汰风险，请确认后再继续推荐',
+      error: '检测到重复推荐或同集团/同公司近期推荐/淘汰风险，请确认后再继续推荐',
       conflictWarning: true,
       conflicts: conflictCheck.conflicts,
     });
@@ -587,7 +587,7 @@ matchingRouter.post('/recommend', (req, res) => {
         savedRec.id,
         prev?.stage || '',
         validStage,
-        conflictCheck.hasConflict ? '已确认风险强推' : ''
+        conflictCheck.hasConflict ? '已确认风险继续推荐' : ''
       );
     }
 
@@ -599,7 +599,7 @@ matchingRouter.post('/recommend', (req, res) => {
     `).run(
       candId,
       `关联推荐至「${demand.group_name ? demand.group_name + '-' : ''}${demand.company_name}」（阶段：${validStage}）${
-        conflictCheck.hasConflict ? ' [已确认风险强推]' : ''
+        conflictCheck.hasConflict ? ' [已确认风险继续推荐]' : ''
       }`,
       candidate.status || '',
       nextCandidateStatus || validStage

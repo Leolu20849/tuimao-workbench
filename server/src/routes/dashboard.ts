@@ -367,7 +367,7 @@ dashboardRouter.post('/checkin', (req, res) => {
   const b = req.body || {};
   const today = b.date || getTodayDateString();
   if (b.date && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.date))) {
-    return res.status(400).json({ error: '无效的打卡日期格式，应为 YYYY-MM-DD' });
+    return res.status(400).json({ error: '无效的寻访日期格式，应为 YYYY-MM-DD' });
   }
   const targetCount = Number(getSetting('daily_outreach_target', '50')) || 50;
 

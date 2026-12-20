@@ -4,7 +4,7 @@ interface RadarSkeletonProps {
 
 export function RadarSkeleton({ variant = 'full' }: RadarSkeletonProps) {
   return (
-    <div className="space-y-3 animate-fade-in" aria-busy="true" aria-label="正在扫描页面并计算雷达匹配">
+    <div className="space-y-3 animate-fade-in" aria-busy="true" aria-label="正在扫描页面并计算岗位匹配">
       {/* Traffic light skeleton */}
       <section className="bg-white rounded-xl border border-slate-200/80 border-l-[3px] border-l-slate-300 p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-start gap-2.5">

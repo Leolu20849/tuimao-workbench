@@ -38,7 +38,7 @@ import {
   type PipelineItem,
   type UnlinkedPipelineCandidate,
 } from '../types';
-import { EmptyState, KanbanSkeleton, StatusBadge, useToast } from '../components/ui';
+import { EmptyState, KanbanSkeleton, StatusBadge, formatPriorityLabel, useToast } from '../components/ui';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import {
   ACTIVE_COLUMNS,
@@ -263,7 +263,7 @@ export function PipelinePage({
           ...(d.priority === '重点关注' ? ['重点'] : []),
           ...(d.confidential ? ['保密'] : []),
         ],
-        keywords: `${d.group} ${d.company} ${d.directions} ${d.priority}`,
+        keywords: `${d.group} ${d.company} ${d.directions} ${d.priority} ${formatPriorityLabel(d.priority)}`,
       });
     }
 
@@ -278,7 +278,7 @@ export function PipelinePage({
         .map((d) => ({
           value: d.id,
           label: d.company_name,
-          badge: d.priority,
+          badge: formatPriorityLabel(d.priority),
           sublabel: [d.group_name, d.directions].filter(Boolean).join(' · '),
           tags: d.is_confidential ? ['保密'] : undefined,
           keywords: `${d.group_name} ${d.company_name} ${d.directions}`,
@@ -516,7 +516,7 @@ export function PipelinePage({
           ? err.data.conflicts.map((c: any) => `• ${c.message || `${c.company_name} (${c.stage})`}`).join('\n')
           : '检测到同职位/同公司/同集团 180 天内推荐或淘汰记录。';
         const forceOk = await confirm({
-          title: '检测到防撞单风险预警，仍要继续创建推进？',
+          title: '检测到重复推荐风险预警，仍要继续创建推进？',
           description: conflictLines,
           confirmLabel: '已核实，继续创建',
           cancelLabel: '取消',
@@ -1194,7 +1194,7 @@ export function PipelinePage({
                 已淘汰归档（<span className="tabular-nums">{rejectedItems.length}</span>）
               </div>
               <span className="text-[11px] text-slate-500">
-                点击任意行可在右侧抽屉查看淘汰复盘、恢复推进阶段或撤回推荐（保留 180 天防撞单）
+                点击任意行可在右侧抽屉查看淘汰复盘、恢复推进阶段或撤回推荐（保留 180 天重复推荐校验记录）
               </span>
             </div>
 

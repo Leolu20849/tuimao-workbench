@@ -163,7 +163,7 @@ export function scanAndGenerateTasks(options?: { notify?: boolean }): {
       null,
       todayDue,
       'high',
-      `重点关注需求「${org}」已超过 ${daysInt} 天无新推荐或推进动态（当前已推 ${d.rec_count || 0} 人），建议立即开展库内捞人或定向寻访。`,
+      `重点关注需求「${org}」已超过 ${daysInt} 天无新推荐或推进动态（当前已推 ${d.rec_count || 0} 人），建议立即开展人才库检索或定向寻访。`,
       sourceKey
     );
     if (Number(info.changes || 0) > 0) staleDemandCreated++;

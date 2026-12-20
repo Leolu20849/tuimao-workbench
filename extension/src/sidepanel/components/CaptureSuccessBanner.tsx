@@ -33,7 +33,7 @@ export function CaptureSuccessBanner({ apiBase, info, onClose }: CaptureSuccessB
               </span>
               {info.checkinUpdated && (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold tabular-nums">
-                  今日打卡 +1
+                  今日寻访记录 +1
                 </span>
               )}
             </div>

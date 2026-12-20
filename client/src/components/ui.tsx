@@ -2,6 +2,17 @@ import React, { useEffect } from 'react';
 import { X, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 export { ConfirmDialog, ToastProvider, useToast, type ToastType, type ConfirmOptions } from './ToastContext';
 
+const PRIORITY_DISPLAY_LABELS: Record<string, string> = {
+  重点关注: '重点关注',
+  佛系推进: '常规推进',
+  基本无反馈: '反馈较少',
+  已停止: '已停止',
+};
+
+export function formatPriorityLabel(priority: string): string {
+  return PRIORITY_DISPLAY_LABELS[priority] || priority;
+}
+
 export function PriorityBadge({ priority }: { priority: string }) {
   const map: Record<string, string> = {
     重点关注: 'bg-amber-50 text-amber-700 border-amber-200/80',
@@ -15,7 +26,7 @@ export function PriorityBadge({ priority }: { priority: string }) {
         map[priority] || 'bg-slate-100 text-slate-600 border-slate-200'
       }`}
     >
-      {priority}
+      {formatPriorityLabel(priority)}
     </span>
   );
 }

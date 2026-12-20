@@ -63,9 +63,9 @@ export function ProfileFormCard({
   }, [candidate.extractedAt]);
 
   const modes: Array<{ id: CaptureMode; label: string; hint: string; icon: typeof Table2 }> = [
-    { id: 'structured', label: '结构化速录', hint: '最快·零消耗', icon: Table2 },
+    { id: 'structured', label: '结构化速录', hint: '零模型消耗', icon: Table2 },
     { id: 'text', label: '全文AI解析', hint: '深度提取', icon: FileText },
-    { id: 'screenshot', label: '截屏视觉', hint: '防反爬/Canvas', icon: Camera },
+    { id: 'screenshot', label: '截屏视觉', hint: '字体混淆适配', icon: Camera },
   ];
 
   const primaryCtaLabel = (() => {
@@ -76,10 +76,10 @@ export function ProfileFormCard({
     }
     if (selectedDemand) {
       return mode === 'screenshot'
-        ? '截屏入库并复制破冰话术'
+        ? '截屏入库并复制触达话术'
         : mode === 'text'
-        ? 'AI入库并复制破冰话术'
-        : '入库并复制破冰话术';
+        ? 'AI入库并复制触达话术'
+        : '入库并复制触达话术';
     }
     if (mode === 'screenshot') return '一键截屏视觉解析入库';
     if (mode === 'text') return '一键全文 AI 解析入库';
@@ -111,7 +111,7 @@ export function ProfileFormCard({
           title="用当前表单中的候选人信息重新查重并匹配岗位"
         >
           <Radar className={`w-3 h-3 ${scanningRadar ? 'animate-spin' : ''}`} />
-          <span>重算雷达</span>
+          <span>重新匹配</span>
         </button>
       </div>
 
@@ -133,7 +133,7 @@ export function ProfileFormCard({
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-[10.5px] font-medium transition-colors cursor-pointer shrink-0"
           >
             <Radar className={`w-3 h-3 ${scanningRadar ? 'animate-spin' : ''}`} />
-            <span>用修改后信息重跑雷达</span>
+            <span>用修改后信息重新匹配</span>
           </button>
         </div>
       )}
@@ -412,7 +412,7 @@ export function ProfileFormCard({
         {mode === 'screenshot' && (
           <div className="text-[10.5px] text-slate-500 bg-slate-50 rounded-md px-2 py-1.5 border border-slate-200/70 space-y-1.5">
             <div>
-              点击入库时将自动截取当前可视窗口，交由工作台多模态视觉模型解析，专克 BOSS/脉脉字体混淆与 Canvas 简历。
+              点击入库时将自动截取当前可视窗口，交由工作台多模态视觉模型解析，适用于 BOSS/脉脉字体混淆与 Canvas 简历。
             </div>
             {lastScreenshotUrl && (
               <img
@@ -433,7 +433,7 @@ export function ProfileFormCard({
               onChange={(e) => onChangeAutoCheckin(e.target.checked)}
               className="rounded border-slate-300 accent-slate-900"
             />
-            <span>入库时自动计入今日渠道打卡 (+1)</span>
+            <span>入库时自动计入今日渠道寻访记录 (+1)</span>
           </span>
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
             {getChannelCheckinLabel(candidate.channel)}

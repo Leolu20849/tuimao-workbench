@@ -32,7 +32,7 @@ if (existingDemands.c === 0) {
       requirements: '高层次技术专家，具备大型分布式系统实战经验',
       location: '北京、天津',
       contact_person: '李顾问',
-      notes: '信息保密，不要发到公开平台（演示保密红线自动标红与破冰话术自动脱敏）',
+      notes: '信息保密，不得发布至公开平台（演示保密红线自动标红与触达话术自动脱敏）',
       talent_cc: 0,
       talent_bsh: 0,
       talent_phd: 0,

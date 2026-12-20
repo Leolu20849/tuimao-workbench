@@ -1,16 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "腿毛工作台 · 猎头伴侣雷达",
-  "short_name": "腿毛雷达",
+  "name": "腿毛工作台 · 猎头伴侣",
+  "short_name": "腿毛伴侣",
   "version": "1.0.0",
-  "description": "100% 本地化猎头伴侣插件：支持 BOSS/猎聘/脉脉/领英/高校主页一键采集、实时查重防撞单、Top 3 重点缺口匹配雷达与脱敏破冰话术。",
+  "description": "100% 本地化猎头伴侣插件：支持 BOSS/猎聘/脉脉/领英/高校主页一键采集、实时查重与重复推荐预警、Top 3 重点缺口岗位匹配与脱敏触达话术。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "打开腿毛工作台伴侣雷达",
+    "default_title": "打开腿毛工作台猎头伴侣",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

@@ -30,8 +30,8 @@ export function summarizeTrafficLight(radar: RadarResponse): TrafficLightSummary
   if (radar.status === 'collision' || collisions.length > 0) {
     return {
       tone: 'red',
-      title: '红灯 · 防撞单预警',
-      subtitle: `180天内存在 ${collisions.length} 条同集团/同公司历史推荐或淘汰记录，请先核对再推人`,
+      title: '红灯 · 重复推荐预警',
+      subtitle: `180天内存在 ${collisions.length} 条同集团/同公司历史推荐或淘汰记录，请先核对后再推荐`,
       primaryMatch,
       totalMatches,
       collisionCount: collisions.length,
@@ -41,11 +41,11 @@ export function summarizeTrafficLight(radar: RadarResponse): TrafficLightSummary
   if (radar.status === 'existing' || totalMatches > 0) {
     return {
       tone: 'yellow',
-      title: '黄灯 · 库内已有记录',
+      title: '黄灯 · 人才库已有记录',
       subtitle:
         exact.length > 0
-          ? `精准命中 ${exact.length} 位库内候选人，建议直接合并更新保留历史跟进`
-          : `疑似命中 ${possible.length} 位库内候选人，请确认是否同一人`,
+          ? `精准命中 ${exact.length} 位人才库候选人，建议直接合并更新保留历史跟进`
+          : `疑似命中 ${possible.length} 位人才库候选人，请确认是否同一人`,
       primaryMatch,
       totalMatches,
       collisionCount: 0,
@@ -54,8 +54,8 @@ export function summarizeTrafficLight(radar: RadarResponse): TrafficLightSummary
 
   return {
     tone: 'green',
-    title: '绿灯 · 新面孔',
-    subtitle: '人才库内未见重复记录，可直接一键建档',
+    title: '绿灯 · 未入库候选人',
+    subtitle: '人才库内未见重复记录，可直接建档',
     primaryMatch: null,
     totalMatches: 0,
     collisionCount: 0,

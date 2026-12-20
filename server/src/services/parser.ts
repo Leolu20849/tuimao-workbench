@@ -842,7 +842,7 @@ export async function parseDemandWithAI(input: {
   "requirements": "学历、年龄、院校、工作年限、海外年限、薪酬等具体要求",
   "location": "工作地点城市",
   "contact_person": "对接人姓名（无则留空）",
-  "notes": "补充备注、目标挖猎公司、保密/脱敏要求、补贴说明等",
+  "notes": "补充备注、目标寻访公司、保密/脱敏要求、补贴说明等",
   "talent_cc": 0或1,
   "talent_bsh": 0或1,
   "talent_phd": 0或1

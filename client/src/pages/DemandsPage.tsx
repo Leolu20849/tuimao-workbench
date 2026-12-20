@@ -31,6 +31,7 @@ import {
   Modal,
   PriorityBadge,
   SlideOver,
+  formatPriorityLabel,
   useToast,
 } from '../components/ui';
 
@@ -250,7 +251,7 @@ export function DemandsPage({
       });
       setSelectedDemand({ ...selectedDemand, ...updated });
       setIsEditing(false);
-      toast('success', '职位详情与硬门槛已保存');
+      toast('success', '职位详情与硬性条件已保存');
       await load();
     } catch (err: any) {
       toast('error', err.message);
@@ -398,7 +399,7 @@ export function DemandsPage({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">职位管理</h1>
           <p className="text-xs text-slate-500 mt-1">
-            统一管理非专项与新专项（CC / BSH / 应届博士）职位，支持全字段编辑、硬门槛精调、保密红线与软删除找回
+            统一管理非专项与新专项（CC / BSH / 应届博士）职位，支持全字段编辑、硬性条件精调、保密红线与软删除找回
           </p>
         </div>
 
@@ -473,7 +474,7 @@ export function DemandsPage({
             <option value="all">全部优先级</option>
             {PRIORITIES.map((p) => (
               <option key={p} value={p}>
-                {p}
+                {formatPriorityLabel(p)}
               </option>
             ))}
           </select>
@@ -508,7 +509,7 @@ export function DemandsPage({
           <EmptyState
             icon={<FileText className="w-5 h-5" />}
             title="当前筛选条件下暂无职位"
-            description="点击「导入 Excel 职位列表」可直接导入《非专项》《新专项》表格并自动识别表头与硬门槛。"
+            description="点击「导入 Excel 职位列表」可直接导入《非专项》《新专项》表格并自动识别表头与硬性条件。"
             action={
               <button
                 type="button"
@@ -631,7 +632,7 @@ export function DemandsPage({
                     onClick={() => onOpenMatchDemand(d.id)}
                     className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 transition-colors"
                   >
-                    库内捞人
+                    人才库检索
                   </button>
                 </div>
               </div>
@@ -644,8 +645,8 @@ export function DemandsPage({
       <Modal
         open={aiModalOpen}
         onClose={() => setAiModalOpen(false)}
-        title="AI 极速解析职位需求"
-        subtitle="把微信需求文字贴进来，或直接按 Cmd+V 粘贴客户聊天截图，自动提取全部字段与保密红线"
+        title="AI 智能解析职位需求"
+        subtitle="将微信需求文字粘贴至此处，或直接按 Cmd+V 粘贴客户聊天截图，自动提取全部字段与保密红线"
       >
         <div className="space-y-4" onPaste={handlePasteInAI}>
           <textarea
@@ -724,7 +725,7 @@ export function DemandsPage({
               >
                 {PRIORITIES.map((p) => (
                   <option key={p} value={p}>
-                    {p}
+                    {formatPriorityLabel(p)}
                   </option>
                 ))}
               </select>
@@ -836,12 +837,12 @@ export function DemandsPage({
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">备注与保密/避坑提示</label>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">备注与保密/注意事项</label>
             <textarea
               rows={2}
               value={form.notes || ''}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="如：信息保密不要发公开平台、目标挖猎公司、无集团补贴..."
+              placeholder="如：信息保密、不得发布至公开平台、目标寻访公司、无集团补贴等"
               className="w-full p-3 text-xs rounded-xl border border-slate-200"
             />
           </div>
@@ -979,7 +980,7 @@ export function DemandsPage({
                   </div>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-                  <div className="text-[11px] text-slate-500 font-medium">与库内完全一致（无变更）</div>
+                  <div className="text-[11px] text-slate-500 font-medium">与当前台账完全一致（无变更）</div>
                   <div className="text-2xl font-bold text-slate-700 tabular-nums mt-1">
                     {importPreview.unchanged.length}
                   </div>
@@ -1067,7 +1068,7 @@ export function DemandsPage({
                     {importMode === 'skip' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
                   </div>
                   <p className={`text-[11px] mt-1 ${importMode === 'skip' ? 'text-slate-300' : 'text-slate-500'}`}>
-                    仅导入 {importPreview.toCreate.length} 条全新职位，已存在记录全部保持库内现状不变
+                    仅导入 {importPreview.toCreate.length} 条全新职位，已存在记录全部保持现有数据不变
                   </p>
                 </button>
               </div>
@@ -1131,7 +1132,7 @@ export function DemandsPage({
                     }}
                     className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
                   >
-                    库内捞人
+                    人才库检索
                   </button>
                   <button
                     onClick={async () => {
@@ -1181,7 +1182,7 @@ export function DemandsPage({
                 >
                   {PRIORITIES.map((p) => (
                     <option key={p} value={p}>
-                      {p}
+                      {formatPriorityLabel(p)}
                     </option>
                   ))}
                 </select>
@@ -1287,7 +1288,7 @@ export function DemandsPage({
 
             {/* Structured Hard Rules Editor */}
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
-              <div className="text-[11px] font-semibold text-slate-700">硬门槛规则精调（人工修改后切换优先级不会被覆写）</div>
+              <div className="text-[11px] font-semibold text-slate-700">硬性条件规则精调（人工修改后切换优先级不会被覆写）</div>
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[11px] text-slate-500 mb-1">最高年龄（岁）</label>
@@ -1388,7 +1389,7 @@ export function DemandsPage({
                   checked={Boolean(editForm.is_confidential)}
                   onChange={(e) => setEditForm({ ...editForm, is_confidential: e.target.checked ? 1 : 0 })}
                 />
-                开启保密 / 脱敏红线（破冰话术自动隐藏公司名，职位列表高亮提示）
+                开启保密 / 脱敏红线（触达话术自动隐藏公司名，职位列表高亮提示）
               </label>
               {Boolean(editForm.is_confidential) && (
                 <input
@@ -1409,7 +1410,7 @@ export function DemandsPage({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">备注与避坑</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">备注与注意事项</label>
               <textarea
                 rows={3}
                 value={editForm.notes || ''}
@@ -1467,7 +1468,7 @@ export function DemandsPage({
                       onClick={async () => {
                         const updated = await api.updateDemand(selectedDemand.id, { priority: p });
                         setSelectedDemand({ ...selectedDemand, ...updated });
-                        toast('success', `优先级已切换为「${p}」`);
+                        toast('success', `优先级已切换为「${formatPriorityLabel(p)}」`);
                         await load();
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
@@ -1476,7 +1477,7 @@ export function DemandsPage({
                           : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      {p}
+                      {formatPriorityLabel(p)}
                     </button>
                   ))}
                 </div>
@@ -1539,7 +1540,7 @@ export function DemandsPage({
                 </div>
                 {selectedDemand.notes && (
                   <div>
-                    <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">备注与避坑</h4>
+                    <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">备注与注意事项</h4>
                     <p className="text-slate-700 whitespace-pre-wrap leading-relaxed bg-amber-50/40 p-3 rounded-xl border border-amber-100">
                       {selectedDemand.notes}
                     </p>
@@ -1619,7 +1620,7 @@ export function DemandsPage({
                 </h4>
                 {(selectedDemand.recommendations || []).length === 0 ? (
                   <div className="p-4 rounded-xl bg-slate-50 text-xs text-slate-400 text-center">
-                    尚无推荐记录，点击右上角「库内捞人」快速匹配存量候选人
+                    尚无推荐记录，点击右上角「人才库检索」快速匹配存量候选人
                   </div>
                 ) : (
                   <div className="space-y-2">

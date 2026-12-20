@@ -42,7 +42,7 @@ export function OutreachBox({ outreach, onClose, onCopied }: OutreachBoxProps) {
           <div className="flex items-center gap-1.5">
             <MessageSquareText className="w-3.5 h-3.5 text-blue-600 shrink-0" />
             <h3 className="text-[12px] font-semibold text-slate-900 truncate">
-              破冰话术已就绪（支持微调）
+              触达话术已就绪（支持微调）
             </h3>
           </div>
           <div className="text-[10.5px] text-slate-500 truncate mt-0.5">{outreach.demandLabel}</div>

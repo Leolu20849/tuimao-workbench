@@ -475,7 +475,7 @@ export function App() {
             imageDataUrl
           );
           setConflict(nextConflict);
-          pushToast('info', '检测到库内疑似重复候选人，请选择合并或新建');
+          pushToast('info', '检测到人才库中疑似重复候选人，请选择合并或新建');
           return;
         }
 
@@ -511,7 +511,7 @@ export function App() {
         }
 
         const actionLabel = data.action === 'merged' ? '已合并更新至人才库' : '已成功入库';
-        const checkinSuffix = data.checkinUpdated ? ' · 今日打卡 +1' : '';
+        const checkinSuffix = data.checkinUpdated ? ' · 今日寻访记录 +1' : '';
 
         if (data.outreach?.script) {
           const copied = await copyToClipboard(data.outreach.script);
@@ -530,7 +530,7 @@ export function App() {
           pushToast(
             'success',
             copied
-              ? `${actionLabel}${checkinSuffix}，破冰话术已复制`
+              ? `${actionLabel}${checkinSuffix}，触达话术已复制`
               : `${actionLabel}${checkinSuffix}，请手动复制话术`
           );
         } else {
@@ -646,7 +646,7 @@ export function App() {
       });
       pushToast(
         'success',
-        copied ? '脱敏破冰话术已生成并复制到剪贴板' : '破冰话术已生成，请点击下方复制'
+        copied ? '脱敏触达话术已生成并复制到剪贴板' : '触达话术已生成，请点击下方复制'
       );
       return;
     }
@@ -794,7 +794,7 @@ export function App() {
               <OutreachBox
                 outreach={outreachBanner}
                 onClose={() => setOutreachBanner(null)}
-                onCopied={() => pushToast('success', '破冰话术已复制到剪贴板')}
+                onCopied={() => pushToast('success', '触达话术已复制到剪贴板')}
               />
             )}
 
@@ -802,7 +802,7 @@ export function App() {
             {radarError && (
               <div className="animate-fade-in rounded-xl bg-rose-50/90 border border-rose-200 border-l-[3px] border-l-rose-500 p-3 text-[11.5px] text-rose-800 space-y-2">
                 <div className="flex items-start justify-between gap-2">
-                  <span className="leading-snug">雷达检测失败：{radarError}</span>
+                  <span className="leading-snug">匹配检测失败：{radarError}</span>
                   {candidate && radarErrorCode !== 'NETWORK' && radarErrorCode !== 'UNAUTHORIZED' && (
                     <button
                       type="button"

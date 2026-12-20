@@ -307,7 +307,7 @@ export function initDatabase(): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       candidate_id INTEGER NOT NULL,
       channel TEXT NOT NULL DEFAULT '微信', -- 微信 | 电话 | 邮件 | 系统
-      activity_type TEXT NOT NULL DEFAULT '跟进记录', -- 跟进记录 | 状态变更 | 截图解析 | 推荐报告 | 破冰话术
+      activity_type TEXT NOT NULL DEFAULT '跟进记录', -- 跟进记录 | 状态变更 | 截图解析 | 推荐报告 | 触达话术
       content TEXT NOT NULL,
       old_status TEXT DEFAULT '',
       new_status TEXT DEFAULT '',

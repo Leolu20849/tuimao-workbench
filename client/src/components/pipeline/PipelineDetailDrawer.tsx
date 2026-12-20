@@ -411,7 +411,7 @@ export function PipelineDetailDrawer({
                 }`}
               >
                 淘汰 / 放弃原因
-                {stage === '已淘汰' ? '（建议必填，便于复盘与防撞单留档）' : '（可选）'}
+                {stage === '已淘汰' ? '（建议必填，便于复盘与重复推荐核查留档）' : '（可选）'}
               </label>
               <input
                 type="text"

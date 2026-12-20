@@ -783,11 +783,11 @@
         <div class="mock-btn-group">
           <button type="button" class="mock-switch-btn active" data-profile-btn="new">
             <span class="dot dot-green"></span>
-            场景 A · 绿灯新面孔
+            场景 A · 绿灯 · 未入库
           </button>
           <button type="button" class="mock-switch-btn" data-profile-btn="existing">
             <span class="dot dot-amber"></span>
-            场景 B · 库内查重/防撞单
+            场景 B · 人才库查重 / 重复推荐预警
           </button>
           <button type="button" class="mock-switch-btn" data-profile-btn="exec">
             <span class="dot dot-purple"></span>
@@ -796,7 +796,7 @@
         </div>
       </div>
       <div class="mock-toolbar-right">
-        <span id="toolbar-tip">打开右侧「腿毛雷达」侧边栏即可实时测试</span>
+        <span id="toolbar-tip">打开右侧「腿毛伴侣」侧边栏即可实时测试</span>
         <a class="mock-back-link" href="http://127.0.0.1:3888/" target="_blank" rel="noopener">打开工作台</a>
       </div>
     </div>
@@ -963,9 +963,9 @@
         <div id="scenario-hint-box" class="scenario-hint-box hint-new"></div>
         <div class="checklist">
           <div class="check-row"><span class="check-dot">1</span><span>站点识别为「领英 LinkedIn」，结构化字段自动提取</span></div>
-          <div class="check-row"><span class="check-dot">2</span><span>查重与防撞单信号灯实时响应（绿 / 黄 / 红）</span></div>
-          <div class="check-row"><span class="check-dot">3</span><span>Top 3 重点缺口匹配分数、硬门槛与保密标记</span></div>
-          <div class="check-row"><span class="check-dot">4</span><span>一键入库 / 合并更新 + 自动领英打卡 + 脱敏话术</span></div>
+          <div class="check-row"><span class="check-dot">2</span><span>查重与重复推荐预警信号实时响应（绿 / 黄 / 红）</span></div>
+          <div class="check-row"><span class="check-dot">3</span><span>Top 3 重点缺口匹配分数、硬性条件与保密标记</span></div>
+          <div class="check-row"><span class="check-dot">4</span><span>一键入库 / 合并更新 + 自动记录领英触达 + 脱敏话术</span></div>
           <div class="check-row"><span class="check-dot">5</span><span>切换「全文 AI 解析」或「截屏视觉解析」实测</span></div>
         </div>
       </div>
@@ -1065,9 +1065,9 @@
           ],
           hintClass: 'hint-new',
           hintHtml:
-            '<strong>场景 A · 绿灯新面孔（沈明轩）</strong><br/>' +
-            '虚构海外高层次技术人选，库内无撞单记录。<br/>' +
-            '预期：<strong>绿灯新面孔</strong> + 精准高分命中「中广核数科」「国家数据集团」「南网电算」等重点缺口，可直接测试一键入库、自动领英打卡与脱敏破冰话术。'
+            '<strong>场景 A · 绿灯 · 未入库（沈明轩）</strong><br/>' +
+            '虚构海外高层次技术人选，人才库内无重复推荐记录。<br/>' +
+            '预期：<strong>绿灯 · 未入库候选人</strong> + 精准高分命中「中广核数科」「国家数据集团」「南网电算」等重点缺口，可直接测试一键入库、自动记录领英触达与脱敏触达话术。'
         },
 
         existing: {
@@ -1154,9 +1154,9 @@
           ],
           hintClass: 'hint-existing',
           hintHtml:
-            '<strong>场景 B · 查重与防撞单（林致远）</strong><br/>' +
-            '姓名、院校与现单位精准对齐库内已有档案「林致远（示例）」。<br/>' +
-            '预期：立即触发<strong>黄灯 · 库内已有</strong>（点击入库弹出重复提醒，可一键「合并更新简历」无损补齐邮箱/微信）；若先在工作台为「林致远（示例）」创建一条推荐记录，再刷新雷达即升级为<strong>红灯 · 防撞单预警</strong>！'
+            '<strong>场景 B · 查重与重复推荐预警（林致远）</strong><br/>' +
+            '姓名、院校与现单位与人才库已有档案「林致远（示例）」一致。<br/>' +
+            '预期：立即触发<strong>黄灯 · 人才库已有</strong>（点击入库弹出重复提醒，可一键「合并更新简历」无损补齐邮箱/微信）；若先在工作台为「林致远（示例）」创建一条推荐记录，再刷新匹配结果即升级为<strong>红灯 · 重复推荐预警</strong>！'
         },
 
         exec: {
@@ -1260,7 +1260,7 @@
           hintHtml:
             '<strong>场景 C · 社招高管对比（周承宇）</strong><br/>' +
             '国内双名校出身 + 头部科技公司研发总监，含完整手机号/邮箱/微信与多段量化业绩。<br/>' +
-            '预期：<strong>绿灯新面孔</strong>，优先高分命中「南网电算」「南网数字集团」「中海油信科（保密红线）」等非专项高端社招岗，同时直观呈现与海外引才专项的硬门槛差异，并适合测试「全文 AI 解析」与「截屏视觉解析」。'
+            '预期：<strong>绿灯 · 未入库候选人</strong>，优先高分命中「南网电算」「南网数字集团」「中海油信科（保密红线）」等非专项高端社招岗，同时直观呈现与海外引才专项的硬性条件差异，并适合测试「全文 AI 解析」与「截屏视觉解析」。'
         }
       };
 

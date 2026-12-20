@@ -33,7 +33,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { openPrintableReportWindow } from '../lib/reportPrint';
 import type { Candidate, ConflictItem, Demand, MatchAlert, MatchResultItem, ReportTemplate } from '../types';
-import { Modal, PriorityBadge, SchoolTag, StatusBadge, useToast } from '../components/ui';
+import { Modal, PriorityBadge, SchoolTag, StatusBadge, formatPriorityLabel, useToast } from '../components/ui';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import {
   formatTimeHHMM,
@@ -250,7 +250,7 @@ export function MatchingPage({
           : prev
       );
     } catch (e: any) {
-      toast('error', e.message || '生成破冰话术失败');
+      toast('error', e.message || '生成触达话术失败');
       setOutreachModal(null);
     }
   };
@@ -273,7 +273,7 @@ export function MatchingPage({
       demands.map((d) => ({
         value: d.id,
         label: `${d.group_name ? `${d.group_name} · ` : ''}${d.company_name}`,
-        badge: d.priority,
+        badge: formatPriorityLabel(d.priority),
         tags: [d.category === 'special' ? '新专项' : '非专项', ...(d.location ? [d.location] : [])],
         sublabel: d.directions || d.requirements || '暂无方向描述',
         keywords: [d.requirements, d.contact_person, d.school_requirement, d.notes].join(' '),
@@ -367,7 +367,7 @@ export function MatchingPage({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">AI 双层人岗匹配引擎</h1>
           <p className="text-xs text-slate-500 mt-1">
-            硬门槛规则校验（年龄 / 学历 / QS与985·211 / 海外年限 / 城市 / 薪酬 / CC·BSH）+ 按匹配分排序召回 + 防撞单预警
+            硬性条件规则校验（年龄 / 学历 / QS与985·211 / 海外年限 / 城市 / 薪酬 / CC·BSH）+ 按匹配分排序召回 + 重复推荐预警
           </p>
         </div>
 
@@ -382,7 +382,7 @@ export function MatchingPage({
             }`}
           >
             <UserCheck className="w-3.5 h-3.5" />
-            <span>人找岗（一鱼多吃）</span>
+            <span>人找岗（多岗匹配）</span>
             {candidateTask.status === 'running' ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-semibold tabular-nums">
                 <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -405,7 +405,7 @@ export function MatchingPage({
             }`}
           >
             <Briefcase className="w-3.5 h-3.5" />
-            <span>岗找人（库内捞人）</span>
+            <span>岗找人（人才库检索）</span>
             {demandTask.status === 'running' ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-semibold tabular-nums">
                 <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -606,7 +606,7 @@ export function MatchingPage({
                 )}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                可放心切换左侧菜单栏或切换「人找岗 / 岗找人」Tab，任务将在后台持续完成且耗时连续累计、绝不重算或二次消耗 Token
+                可切换左侧菜单栏或切换「人找岗 / 岗找人」Tab，任务将在后台持续完成且耗时连续累计，不会重新计算或重复消耗 Token
               </div>
             </div>
           </div>
@@ -635,7 +635,7 @@ export function MatchingPage({
             <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
             <span>
               本 Tab 另有任务 <strong>{runningTargetLabel}</strong> 正在后台匹配中（已耗时{' '}
-              <span className="tabular-nums font-semibold">{elapsedSec}s</span>），已开启单飞锁防止重复消耗 Token。
+              <span className="tabular-nums font-semibold">{elapsedSec}s</span>），已开启任务互斥保护防止重复消耗 Token。
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -813,7 +813,7 @@ export function MatchingPage({
               className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-45 inline-flex items-center gap-2 shadow-xs transition-colors"
             >
               <Sparkles className="w-4 h-4" />
-              开始 AI 匹配（库内捞人）
+              开始 AI 匹配（人才库检索）
             </button>
           </div>
         </div>
@@ -906,7 +906,7 @@ export function MatchingPage({
               className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-45 inline-flex items-center gap-2 shadow-xs transition-colors"
             >
               <Sparkles className="w-4 h-4" />
-              开始 AI 匹配（一鱼多吃）
+              开始 AI 匹配（多岗匹配）
             </button>
           </div>
         </div>
@@ -967,7 +967,7 @@ export function MatchingPage({
               </span>
               <span>·</span>
               <span>
-                硬门槛全通过 <strong className="text-emerald-700 tabular-nums">{task.engineInfo.hardPassCount}</strong> 条
+                硬性条件全通过 <strong className="text-emerald-700 tabular-nums">{task.engineInfo.hardPassCount}</strong> 条
               </span>
               {(task.engineInfo.excludedCount || 0) > 0 && (
                 <>
@@ -995,7 +995,7 @@ export function MatchingPage({
                     ? `AI 深度语义 (${task.engineInfo.providerName}${
                         task.engineInfo.latencyMs ? ` · ${(task.engineInfo.latencyMs / 1000).toFixed(1)}s` : ''
                       })`
-                    : `本地硬门槛与关键词规则${
+                    : `本地硬性条件与关键词规则${
                         task.engineInfo.latencyMs ? ` · ${(task.engineInfo.latencyMs / 1000).toFixed(1)}s` : ''
                       }`}
                 </strong>
@@ -1019,7 +1019,7 @@ export function MatchingPage({
                       : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  仅看硬门槛通过
+                  仅看硬性条件通过
                 </button>
                 <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">
                   {([0, 70, 80] as const).map((threshold) => (
@@ -1052,7 +1052,7 @@ export function MatchingPage({
           <div className="text-sm font-medium text-slate-700">
             {task.results.length === 0
               ? '暂未匹配到符合条件的推荐方案'
-              : '当前筛选条件下暂无结果，可放宽分数或硬门槛筛选'}
+              : '当前筛选条件下暂无结果，可放宽分数或硬性条件筛选'}
           </div>
           {task.results.length > 0 && (
             <button
@@ -1292,7 +1292,7 @@ export function MatchingPage({
                       className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                     >
                       <MessageSquare className="w-3.5 h-3.5 text-indigo-600" />
-                      破冰话术
+                      触达话术
                     </button>
                     <button
                       type="button"
@@ -1512,7 +1512,7 @@ export function MatchingPage({
       <Modal
         open={Boolean(outreachModal)}
         onClose={() => setOutreachModal(null)}
-        title="AI 破冰话术生成"
+        title="AI 触达话术生成"
         subtitle={
           outreachModal
             ? `候选人「${outreachModal.item.candidate_name}」 × 「${outreachModal.item.group_name ? outreachModal.item.group_name + ' · ' : ''}${outreachModal.item.company_name}」`
@@ -1525,13 +1525,13 @@ export function MatchingPage({
             {outreachModal.confidentialMasked && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                已触发保密红线保护：破冰话术已自动脱敏隐藏客户真实公司名称，请放心用于初步触达。
+                已触发保密红线保护：触达话术已自动脱敏隐藏客户真实公司名称，可用于初步触达。
               </div>
             )}
             {outreachModal.loading ? (
               <div className="py-12 flex flex-col items-center gap-2 text-slate-500">
                 <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
-                <span>正在结合候选人背景与岗位亮点撰写高回复率破冰话术...</span>
+                <span>正在结合候选人背景与岗位亮点撰写高回复率触达话术...</span>
               </div>
             ) : (
               <>
@@ -1565,7 +1565,7 @@ export function MatchingPage({
                       onClick={() => {
                         navigator.clipboard.writeText(outreachModal.content);
                         setOutreachModal((prev) => (prev ? { ...prev, copied: true } : prev));
-                        toast('success', '破冰话术已复制到剪贴板');
+                        toast('success', '触达话术已复制到剪贴板');
                         setTimeout(() => {
                           setOutreachModal((prev) => (prev ? { ...prev, copied: false } : prev));
                         }, 1800);
@@ -1591,7 +1591,7 @@ export function MatchingPage({
       <Modal
         open={Boolean(conflictModal)}
         onClose={() => setConflictModal(null)}
-        title="防撞单预警：检测到同需求/同公司/同集团历史记录"
+        title="重复推荐预警：检测到同需求/同公司/同集团历史记录"
         subtitle={
           conflictModal
             ? `拟推荐「${conflictModal.item.candidate_name}」至「${conflictModal.item.group_name ? conflictModal.item.group_name + ' · ' : ''}${conflictModal.item.company_name}」`
@@ -1603,7 +1603,7 @@ export function MatchingPage({
             <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2.5">
               <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <div className="leading-relaxed">
-                系统检测到该候选人近期或历史上存在同岗位、同公司或同集团的推荐/淘汰记录。为避免撞单纠纷或重复推送被客户拉黑，请仔细核对以下历史记录后再决定是否继续。
+                系统检测到该候选人近期或历史上存在同岗位、同公司或同集团的推荐/淘汰记录。为避免重复推荐纠纷或影响客户信任，请仔细核对以下历史记录后再决定是否继续。
               </div>
             </div>
 
@@ -1647,7 +1647,7 @@ export function MatchingPage({
                 className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-medium hover:bg-rose-700 disabled:opacity-50 flex items-center gap-1.5"
               >
                 {forcingRecommend && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                已知悉撞单风险，确认继续推荐
+                已知悉重复推荐风险，确认继续推荐
               </button>
             </div>
           </div>
