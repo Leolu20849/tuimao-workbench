@@ -659,6 +659,18 @@ function seedDefaultProvidersAndSettings(): void {
       0,
       0
     );
+    insert.run(
+      'claude',
+      'Anthropic Claude',
+      'claude',
+      'https://api.anthropic.com/v1',
+      '',
+      'claude-sonnet-4-20250514',
+      1,
+      0,
+      0,
+      0
+    );
   }
 
   const defaultSettings: Array<[string, string]> = [

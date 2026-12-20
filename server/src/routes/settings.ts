@@ -54,6 +54,7 @@ settingsRouter.get('/', (_req, res) => {
       backup_keep_days: Number(getSetting('backup_keep_days', '14')) || 14,
       embedding_base_url: embCfg.base_url,
       embedding_model: embCfg.model,
+      embedding_enabled: Boolean(embCfg.base_url && embCfg.model),
       has_embedding_api_key: Boolean(embCfg.api_key),
       embedding_api_key: embMasked,
       embedding_api_key_masked: embMasked,
@@ -79,17 +80,49 @@ settingsRouter.get('/providers', (_req, res) => {
 });
 
 settingsRouter.post('/providers', (req, res) => {
-  const { name, vendor = 'custom', base_url, api_key = '', model_name, supports_vision = true } = req.body;
-  if (!name || !base_url || !model_name) {
+  const {
+    name,
+    vendor = 'custom',
+    base_url,
+    api_key = '',
+    model_name,
+    supports_vision = true,
+    is_default_text = false,
+    is_default_vision = false,
+  } = req.body || {};
+  if (!name || !String(name).trim() || !base_url || !String(base_url).trim() || !model_name || !String(model_name).trim()) {
     return res.status(400).json({ error: '请填写厂商名称、Base URL 和模型名称' });
   }
   const id = `custom-${Date.now()}`;
-  db.prepare(`
-    INSERT INTO model_providers (id, name, vendor, base_url, api_key, model_name, supports_vision, enabled)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-  `).run(id, name.trim(), vendor, base_url.trim(), api_key.trim(), model_name.trim(), supports_vision ? 1 : 0);
+  const cleanKey = typeof api_key === 'string' && !isMaskedApiKey(api_key) ? api_key.trim() : '';
 
-  res.status(201).json({ id });
+  if (is_default_text) {
+    db.prepare('UPDATE model_providers SET is_default_text = 0').run();
+  }
+  if (is_default_vision) {
+    db.prepare('UPDATE model_providers SET is_default_vision = 0').run();
+  }
+
+  db.prepare(`
+    INSERT INTO model_providers (
+      id, name, vendor, base_url, api_key, model_name,
+      supports_vision, enabled, is_default_text, is_default_vision
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `).run(
+    id,
+    String(name).trim(),
+    String(vendor || 'custom').trim() || 'custom',
+    String(base_url).trim(),
+    cleanKey,
+    String(model_name).trim(),
+    supports_vision ? 1 : 0,
+    is_default_text ? 1 : 0,
+    is_default_vision ? 1 : 0
+  );
+
+  const created = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
+  res.status(201).json({ id, provider: created ? serializeProvider(created) : undefined });
 });
 
 settingsRouter.put('/providers/:id', (req, res) => {
@@ -99,12 +132,30 @@ settingsRouter.put('/providers/:id', (req, res) => {
 
   const b = req.body || {};
   let nextApiKey = existing.api_key;
+  let updatedNewKey = false;
   if (b.clear_api_key === true || b.api_key === null) {
     nextApiKey = '';
   } else if (typeof b.api_key === 'string' && b.api_key.trim() !== '' && !isMaskedApiKey(b.api_key)) {
     nextApiKey = b.api_key.trim();
+    updatedNewKey = true;
   }
-  const nextEnabled = b.enabled !== undefined ? (b.enabled ? 1 : 0) : existing.enabled;
+
+  const nextName =
+    typeof b.name === 'string' && b.name.trim() !== '' ? b.name.trim() : existing.name;
+  const nextBaseUrl =
+    typeof b.base_url === 'string' && b.base_url.trim() !== '' ? b.base_url.trim() : existing.base_url;
+  const nextModelName =
+    typeof b.model_name === 'string' && b.model_name.trim() !== '' ? b.model_name.trim() : existing.model_name;
+
+  const promotedDefault = Boolean(b.is_default_text || b.is_default_vision);
+  const nextEnabled =
+    b.enabled !== undefined
+      ? b.enabled
+        ? 1
+        : 0
+      : promotedDefault || updatedNewKey
+        ? 1
+        : existing.enabled;
 
   if (b.is_default_text) {
     db.prepare('UPDATE model_providers SET is_default_text = 0').run();
@@ -121,10 +172,10 @@ settingsRouter.put('/providers/:id', (req, res) => {
       updated_at = datetime('now', 'localtime')
     WHERE id = ?
   `).run(
-    b.name ?? existing.name,
-    b.base_url ?? existing.base_url,
+    nextName,
+    nextBaseUrl,
     nextApiKey,
-    b.model_name ?? existing.model_name,
+    nextModelName,
     b.supports_vision !== undefined ? (b.supports_vision ? 1 : 0) : existing.supports_vision,
     nextEnabled,
     b.is_default_text !== undefined ? (b.is_default_text ? 1 : 0) : existing.is_default_text,
@@ -132,7 +183,8 @@ settingsRouter.put('/providers/:id', (req, res) => {
     id
   );
 
-  res.json({ ok: true });
+  const updated = db.prepare('SELECT * FROM model_providers WHERE id = ?').get(id) as ModelProvider | undefined;
+  res.json({ ok: true, provider: updated ? serializeProvider(updated) : undefined });
 });
 
 settingsRouter.delete('/providers/:id', (req, res) => {
