@@ -129,6 +129,11 @@
   - **本地 `main` 快进合并**：先确认工作区干净，再将 `Leolu20849/fix-formal-copy`（提交 `24f7e64`，基于 `e00f940`，覆盖 client / extension / server / README / handover 共 39 个文件）以 `--ff-only` 无冲突快进合并至本地 `main`（严格未执行 `git push`、未强推），合并后主分支 HEAD 为 `24f7e64`（本次 handover 记录随后以独立 docs 提交落库）。
   - **三端构建与全量测试**：`server` `tsc` 构建通过、`node --test tests/*.test.mjs` **40/40 全部通过**；`client` `tsc --noEmit` 零错误、Vite 生产打包成功；`extension` `tsc --noEmit` 零错误、MV3 三入口生产构建成功、`node --test` **28/28 全部通过**。
   - **文案验证与生产发布**：检索 `client/dist`、`extension/dist`、`server/dist` 及三端源码确认已不存在「一鱼多吃」「库内捞人」等旧文案；已以 `SIGTERM` 优雅停止 3888 端口旧进程并以独立会话（`PPID=1`）重启 `NODE_ENV=production node server/dist/index.js`（监听 `127.0.0.1:3888`），`GET /` 与 `GET /api/health`（`ok/dbOk/fts5Ok` 全 `true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 无报错。
+- **全面体检审计修复三分支合并与本地生产发布（2026-12-20）**：
+  - **本地 `main` 合并**：确认工作区干净且当前 HEAD 为 `d1a075e`，三条审计分支均以 `d1a075e` 为共同基点且改动目录互不重叠（`server/`、`client/`、`extension/`）：先将 `Leolu20849/audit-server`（`1c21efd`）以 `--ff-only` 快进合并，再以普通 merge 无冲突合并 `Leolu20849/audit-client`（`6c3d547`，合并提交 `e341425`）与 `Leolu20849/audit-extension`（`e1eb506`，合并提交 `f4b6727`），严格未执行 `git push`、未强推；合并后主分支 HEAD 为 `f4b6727`（本次 handover 记录随后以独立 docs 提交落库）。
+  - **审计修复范围**：`server` 加固接口入参校验、上传处理、LLM/匹配/通知等逻辑并新增 `server/tests/hardening.test.mjs`（全量测试扩展至 **45/45**）；`client` 修复请求竞态、流式清理、错误态与交互健壮性；`extension` 加固 API 契约解析、雷达竞态与 SPA 状态并补充 `tests/spa.test.ts`、`tests/workflow.test.ts`（全量测试扩展至 **33/33**）。
+  - **三端构建与全量验证**：`server` `npm run build` 通过、`npm test` **45/45 全部通过**；`client` `npx tsc --noEmit` 零错误、`npx vite build` 生产构建成功；`extension` `npm run typecheck` 零错误、`npm test` **33/33 全部通过**、`npm run build` 产出完整 MV3 产物（`manifest.json`、`background.js`、`content.js`、`sidepanel.html`、`assets/`、`icons/`）。
+  - **文案验证与生产发布**：检索三端源码与构建产物确认无「一鱼多吃」「库内捞人」旧文案；已以 `SIGTERM` 优雅停止 3888 端口旧进程并以独立会话重启 `NODE_ENV=production node server/dist/index.js`（监听 `127.0.0.1:3888`），`GET /` 与 `GET /api/health`（`ok/dbOk/fts5Ok` 全 `true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 无报错。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
