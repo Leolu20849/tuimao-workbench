@@ -71,8 +71,12 @@ async function relayPageProfileChanged(
 
   // Only forward SPA profile changes from the currently active tab
   if (!senderTab.active) {
-    const activeTab = await getActiveTab();
-    if (!activeTab?.id || activeTab.id !== senderTab.id) {
+    try {
+      const activeTab = await getActiveTab();
+      if (!activeTab?.id || activeTab.id !== senderTab.id) {
+        return;
+      }
+    } catch {
       return;
     }
   }

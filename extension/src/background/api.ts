@@ -49,15 +49,15 @@ export async function workbenchRequest<T>(opts: RequestOptions): Promise<Backgro
       signal: controller.signal,
     });
 
-    clearTimeout(timer);
-
     const text = await res.text();
     let parsed: Record<string, unknown> | null = null;
+    let parseFailed = false;
     if (text) {
       try {
         parsed = JSON.parse(text) as Record<string, unknown>;
       } catch {
         parsed = null;
+        parseFailed = true;
       }
     }
 
@@ -90,13 +90,21 @@ export async function workbenchRequest<T>(opts: RequestOptions): Promise<Backgro
       };
     }
 
+    if (parseFailed || !parsed) {
+      return {
+        ok: false,
+        code: 'HTTP_ERROR',
+        status: res.status,
+        error: `工作台返回内容为空或不是有效 JSON，请确认本地服务地址（${base}）指向腿毛工作台`,
+      };
+    }
+
     return {
       ok: true,
-      data: (parsed as T) ?? ({} as T),
+      data: parsed as T,
     };
   } catch (err) {
-    clearTimeout(timer);
-    if (err instanceof Error && err.name === 'AbortError') {
+    if ((err as { name?: string } | null)?.name === 'AbortError') {
       return {
         ok: false,
         code: 'TIMEOUT',
@@ -108,6 +116,8 @@ export async function workbenchRequest<T>(opts: RequestOptions): Promise<Backgro
       code: 'NETWORK',
       error: `无法连接本地腿毛工作台（${base}），请确认工作台已运行`,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

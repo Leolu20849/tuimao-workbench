@@ -6,6 +6,8 @@ import {
   buildRadarPayload,
   createConflictState,
   isCandidateDirty,
+  normalizeCaptureResponse,
+  normalizeRadarResponse,
   resolveKnownCandidateId,
   type ConflictState,
 } from '../shared/state.ts';
@@ -115,6 +117,7 @@ export function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const scanSeqRef = useRef(0);
+  const radarSeqRef = useRef(0);
   const lastScannedFingerprintRef = useRef<string>('');
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
@@ -132,6 +135,7 @@ export function App() {
   }, []);
 
   const runRadar = useCallback(async (target: ExtractedCandidate, seq?: number) => {
+    const radarSeq = ++radarSeqRef.current;
     setScanningRadar(true);
     setRadarError(null);
     setRadarErrorCode(null);
@@ -140,7 +144,8 @@ export function App() {
       payload: buildRadarPayload(target),
     });
 
-    if (seq !== undefined && seq !== scanSeqRef.current) {
+    // Ignore stale responses from a superseded scan or radar refresh
+    if (radarSeq !== radarSeqRef.current || (seq !== undefined && seq !== scanSeqRef.current)) {
       return;
     }
 
@@ -162,14 +167,26 @@ export function App() {
       return;
     }
 
-    setRadar(res.data);
+    const normalized = normalizeRadarResponse(res.data);
+    if (!normalized) {
+      setRadarErrorCode('HTTP_ERROR');
+      setRadarError('工作台返回的匹配数据格式异常，请确认本地服务为最新版本');
+      return;
+    }
+
+    setConnectionError(null);
+    setConnectionErrorCode(null);
+    setRadar(normalized);
   }, []);
 
   const scanActiveTab = useCallback(
     async (opts?: { force?: boolean }) => {
       const force = Boolean(opts?.force);
       const seq = ++scanSeqRef.current;
+      // Invalidate any in-flight radar request from the previous page so its result cannot overwrite this scan
+      radarSeqRef.current += 1;
       setScanning(true);
+      setScanningRadar(false);
       setPageError(null);
       setRadarError(null);
       setRadarErrorCode(null);
@@ -182,6 +199,7 @@ export function App() {
 
       if (!extractRes.ok) {
         setScanning(false);
+        setScanningRadar(false);
         lastScannedFingerprintRef.current = '';
         setOriginalCandidate(null);
         setCandidate(null);
@@ -206,6 +224,7 @@ export function App() {
         !extracted.selectionUsed
       ) {
         setScanning(false);
+        setScanningRadar(false);
         return;
       }
 
@@ -339,7 +358,13 @@ export function App() {
     });
 
     setTestingConn(false);
-    setConfig(saveRes.ok ? saveRes.data : nextConfig);
+    if (!saveRes.ok) {
+      setConnected(false);
+      setConnectionError(saveRes.error || '保存配对配置失败，请确认扩展存储权限后重试');
+      setConnectionErrorCode(saveRes.code ?? 'UNKNOWN');
+      return;
+    }
+    setConfig(saveRes.data);
     setConnected(true);
     setAppVersion(pingRes.data.version || '');
     setConnectionError(null);
@@ -415,6 +440,7 @@ export function App() {
       mergeTargetId?: number;
       demandForOutreach?: TopMatchDemand | null;
       cachedImageDataUrl?: string;
+      preparsedData?: Record<string, unknown>;
     }) => {
       const targetCandidate = candidate ?? createBlankCandidate('');
       setCapturing(true);
@@ -444,6 +470,7 @@ export function App() {
           mergeTargetId: opts.mergeTargetId,
           generateOutreachForDemandId: opts.demandForOutreach?.demand_id,
           imageDataUrl,
+          parsedDataOverride: opts.preparsedData,
         });
 
         const res = await sendBgMessage<CaptureResponse>({
@@ -460,12 +487,17 @@ export function App() {
           } else if (res.code === 'NETWORK') {
             setConnectionError(res.error);
             setConnectionErrorCode(res.code);
+            setShowSettings(true);
           }
           pushToast('error', res.error);
           return;
         }
 
-        const data = res.data;
+        const data = normalizeCaptureResponse(res.data);
+        if (!data) {
+          pushToast('error', '工作台返回的入库结果格式异常，请重试');
+          return;
+        }
 
         if (data.action === 'duplicate_warning') {
           const nextConflict = createConflictState(
@@ -480,6 +512,8 @@ export function App() {
         }
 
         setConflict(null);
+        setConnectionError(null);
+        setConnectionErrorCode(null);
 
         let nextCandidate = candidate;
         // Sync back AI-parsed fields if returned
@@ -632,6 +666,10 @@ export function App() {
           setConnectionError(res.error);
           setConnectionErrorCode(res.code);
           setShowSettings(true);
+        } else if (res.code === 'NETWORK') {
+          setConnectionError(res.error);
+          setConnectionErrorCode(res.code);
+          setShowSettings(true);
         }
         pushToast('error', res.error);
         return;
@@ -665,12 +703,15 @@ export function App() {
       conflict.pendingDemandId !== undefined
         ? radar?.topMatches.find((m) => m.demand_id === conflict.pendingDemandId) ?? null
         : null;
+    const hasPreparsed = Boolean(conflict.pendingParsedData);
     void executeCapture({
-      captureMode: conflict.pendingMode,
+      // Reuse the AI-parsed data returned with the duplicate warning instead of re-running AI parsing
+      captureMode: hasPreparsed ? 'structured' : conflict.pendingMode,
       onDuplicate: 'merge',
       mergeTargetId: conflict.selectedMergeId,
       demandForOutreach: targetDemand,
-      cachedImageDataUrl: conflict.pendingImageDataUrl,
+      cachedImageDataUrl: hasPreparsed ? undefined : conflict.pendingImageDataUrl,
+      preparsedData: conflict.pendingParsedData,
     });
   };
 
@@ -680,11 +721,13 @@ export function App() {
       conflict.pendingDemandId !== undefined
         ? radar?.topMatches.find((m) => m.demand_id === conflict.pendingDemandId) ?? null
         : null;
+    const hasPreparsed = Boolean(conflict.pendingParsedData);
     void executeCapture({
-      captureMode: conflict.pendingMode,
+      captureMode: hasPreparsed ? 'structured' : conflict.pendingMode,
       onDuplicate: 'create',
       demandForOutreach: targetDemand,
-      cachedImageDataUrl: conflict.pendingImageDataUrl,
+      cachedImageDataUrl: hasPreparsed ? undefined : conflict.pendingImageDataUrl,
+      preparsedData: conflict.pendingParsedData,
     });
   };
 
