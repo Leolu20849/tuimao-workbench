@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-20 12:47
+> 最后更新：2026-12-20 12:50
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -124,6 +124,7 @@
     - `server/src/services/llm.ts`：新增 `isMiniMaxProvider`（匹配 `vendor`/`id`/`name`/`base_url`/`model_name` 含 `minimax`/`minimaxi`）、`getMiniMaxThinkingParamCandidates`、`buildOpenAICompatibleRequestBody` 与 `resolveMaxTokens`（安全钳制 `[16, 16384]`）；对 `MiniMax-M4`/`M3.1` 首选 `reasoning_effort: 'minimal'`（400/422 自动降级 `low` → 去除该字段），对 `MiniMax-M2.7` 首选 `reasoning_effort: 'low'`，对 `MiniMax-M2.5` 等首选 `thinking: { type: 'disabled' }`（Anthropic 兼容协议亦同步支持 `output_config.effort` / `thinking.disabled` 自动降级）；非流式与流式 `callLLMStream` 均落地 400 自动降级，非 MiniMax 模型零侵入；加固 `stripThinkTags` 兼处理未闭合截断 `<think>...` 与大小写标签，并在输出耗尽报错时保留真实 `usage` 落库。
     - `server/src/services/matcher.ts` & `server/src/routes/candidates.ts`：为 `buildOutreachPrompt`、`buildReportPrompt` 全部变长字段（`summary`/`raw_resume_text`/`directions`/`requirements`/`notes`/`doc_summary`/沟通记录）增加长度裁剪保护；在 `outreach`/`report`/`matching` 的 System/User Prompt 双重明确「直接输出最终结果，禁止输出思考分析过程」并显式传入充裕 `maxTokens`（`outreach`/`matching` 4096、`report` 6144）；顺手将 `candidates.ts` 流式接口的 `req.on('close')` 修正为 `res.on('close')` 防 Node 26 误中止。
   - **测试与真实 MiniMax-M4 冒烟验证**：新增 `server/tests/minimax-thinking.test.mjs`（3 项回归测试，覆盖 MiniMax/非 MiniMax 构造、非流式/流式/Anthropic 400 自动降级与超长简历摘要裁剪），`server` (`tsc`) 与全量 `node:test` **40/40 全绿**；在隔离临时库使用本机已配置真实 `minimax-cn`（`MiniMax-M4`）实测 `generateOutreachMessage`（HTTP 200，`18.9s`，`prompt=499 / completion=1796 / total=2295`，247 字无 `<think>`）与 `streamOutreachMessage`（HTTP 200，**`5.1s`**，213 字无 `<think>`），较修复前 `75.2s` 耗尽输出报错显著提速且稳定成功（若希望完全零思考 `<1s`，亦可在设置页将模型名切换为 `MiniMax-M2.5`）。
+  - **本地 `main` 快进合并与生产发布（2026-12-20）**：已将 `Leolu20849/fix-minimax-thinking` 以 `--ff-only` 合并至本地 `main`（严格未执行 `git push`）；重编 `server`（`tsc`）并运行全量 `server` `node:test` **40/40 全绿**；已通过 `SIGTERM` 优雅停止 3888 端口旧进程并以独立会话（`PPID=1`）重启 `NODE_ENV=production node server/dist/index.js`，实测 `GET /` 与 `GET /api/health`（`ok/dbOk/fts5Ok` 全 `true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 零报错。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
