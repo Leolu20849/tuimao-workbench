@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-20 12:50
+> 最后更新：2026-12-20 13:50
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -125,6 +125,10 @@
     - `server/src/services/matcher.ts` & `server/src/routes/candidates.ts`：为 `buildOutreachPrompt`、`buildReportPrompt` 全部变长字段（`summary`/`raw_resume_text`/`directions`/`requirements`/`notes`/`doc_summary`/沟通记录）增加长度裁剪保护；在 `outreach`/`report`/`matching` 的 System/User Prompt 双重明确「直接输出最终结果，禁止输出思考分析过程」并显式传入充裕 `maxTokens`（`outreach`/`matching` 4096、`report` 6144）；同时将 `candidates.ts` 流式接口的 `req.on('close')` 修正为 `res.on('close')` 防 Node 26 误中止。
   - **测试与真实 MiniMax-M4 冒烟验证**：新增 `server/tests/minimax-thinking.test.mjs`（3 项回归测试，覆盖 MiniMax/非 MiniMax 构造、非流式/流式/Anthropic 400 自动降级与超长简历摘要裁剪），`server` (`tsc`) 与全量 `node:test` **40/40 全部通过**；在隔离临时库使用本机已配置真实 `minimax-cn`（`MiniMax-M4`）实测 `generateOutreachMessage`（HTTP 200，`18.9s`，`prompt=499 / completion=1796 / total=2295`，247 字无 `<think>`）与 `streamOutreachMessage`（HTTP 200，**`5.1s`**，213 字无 `<think>`），较修复前 `75.2s` 耗尽输出报错显著提速且稳定成功（若希望完全零思考 `<1s`，亦可在设置页将模型名切换为 `MiniMax-M2.5`）。
   - **本地 `main` 快进合并与生产发布（2026-12-20）**：已将 `Leolu20849/fix-minimax-thinking` 以 `--ff-only` 合并至本地 `main`（严格未执行 `git push`）；重编 `server`（`tsc`）并运行全量 `server` `node:test` **40/40 全部通过**；已通过 `SIGTERM` 优雅停止 3888 端口旧进程并以独立会话（`PPID=1`）重启 `NODE_ENV=production node server/dist/index.js`，实测 `GET /` 与 `GET /api/health`（`ok/dbOk/fts5Ok` 全 `true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 零报错。
+- **全站文案书面化合并与本地生产发布（分支 `Leolu20849/fix-formal-copy`，2026-12-20）**：
+  - **本地 `main` 快进合并**：先确认工作区干净，再将 `Leolu20849/fix-formal-copy`（提交 `24f7e64`，基于 `e00f940`，覆盖 client / extension / server / README / handover 共 39 个文件）以 `--ff-only` 无冲突快进合并至本地 `main`（严格未执行 `git push`、未强推），合并后主分支 HEAD 为 `24f7e64`（本次 handover 记录随后以独立 docs 提交落库）。
+  - **三端构建与全量测试**：`server` `tsc` 构建通过、`node --test tests/*.test.mjs` **40/40 全部通过**；`client` `tsc --noEmit` 零错误、Vite 生产打包成功；`extension` `tsc --noEmit` 零错误、MV3 三入口生产构建成功、`node --test` **28/28 全部通过**。
+  - **文案验证与生产发布**：检索 `client/dist`、`extension/dist`、`server/dist` 及三端源码确认已不存在「一鱼多吃」「库内捞人」等旧文案；已以 `SIGTERM` 优雅停止 3888 端口旧进程并以独立会话（`PPID=1`）重启 `NODE_ENV=production node server/dist/index.js`（监听 `127.0.0.1:3888`），`GET /` 与 `GET /api/health`（`ok/dbOk/fts5Ok` 全 `true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 无报错。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
