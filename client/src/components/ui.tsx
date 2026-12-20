@@ -209,6 +209,7 @@ export function Modal({
       }}
       role="dialog"
       aria-modal="true"
+      aria-label={title}
     >
       <div
         className={`w-full ${maxWidth} bg-white rounded-2xl border border-slate-200/90 shadow-2xl overflow-hidden animate-fade-in-scale max-h-[88vh] flex flex-col`}
@@ -268,6 +269,7 @@ export function SlideOver({
       }}
       role="dialog"
       aria-modal="true"
+      aria-label={title}
     >
       <div
         className={`w-full ${width} bg-white h-full border-l border-slate-200/90 shadow-2xl flex flex-col animate-slide-in-right`}
