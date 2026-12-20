@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-19 21:25
+> 最后更新：2026-12-20 12:26
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -31,7 +31,7 @@
   - `server/src/routes/extension.ts`：Chrome 伴侣插件后端契约（`X-Workbench-Token` 鉴权、`/ping`、`/radar` 毫秒级查重/防撞单/Top 3 岗位雷达、`/capture` 三模式采集与自动打卡 `+1`、`/outreach` 保密脱敏破冰话术）
   - `server/src/services/dedup.ts`：候选人多因子查重（手机/邮箱/微信高置信 + 姓名/院校/公司疑似）、无损合并更新与 180 天同公司/同集团防撞单校验
   - `server/src/services/backup.ts`：基于 SQLite 原生 `VACUUM INTO` 的每日一致性热备份（默认保留 14 份）与孤立临时文件清理
-  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C、后端极致打磨、AI 匹配真取消及推进看板未绑定在途候选人回归测试套件（`npm test`，共 34 项全部通过）
+  - `server/tests/`：基于 Node 原生 `node:test` 的核心规则单元测试、P0/Phase 2A/Phase 2C、后端极致打磨、AI 匹配真取消、推进看板未绑定在途候选人及设置页/MiniMax 密钥保护回归测试套件（`npm test`，共 37 项全部通过）
   - `server/src/db/seed.ts`：初始台账与示例候选人脚本
   - `server/src/services/llm.ts`：统一多模型网关（OpenAI 兼容协议 + Anthropic Claude 原生协议，自动剥离 `<think>` 推理标签）
   - `server/src/services/universities.ts`：内置 QS50/QS100/QS200/C9/985/211/海外高校权威打标库
@@ -109,6 +109,11 @@
     - **看板大数量保护与极简卡片**：0 卡空列自动折叠为 `44px` 竖排窄条且依然保留 HTML5 拖拽高亮落点；单列独立纵向滚动、吸顶列头（含超时红点、单列折叠与聚焦放大）；默认紧凑模式 2 行卡（实测 ~52px，单屏一列可读 10+ 条），移除卡片内嵌下拉框，改为悬停浮现「推进 →」一键推进；单列超出 15 条默认渐进截断并展示「展开剩余 N 条 / 全部 / 收起」；开启「按职位分组」后列内按 `demand_id` 自动折叠归组。
     - **高密度列表视图 & 右侧滑出详情抽屉 & 未绑定在途提醒**：列表视图按阶段可折叠分块，单行 44px `tabular-nums` 对齐并支持行内改阶段与快捷推进；以右侧滑出详情抽屉（`PipelineDetailDrawer.tsx`）替代居中弹窗，支持阶段步进条、`datetime-local` 预约面试时间、客户反馈/淘汰原因高亮、推荐报告直达、撤回确认，并支持键盘 `↑ / ↓` 与顶部按钮连续快速过单及 `Esc` 关闭；当存在 `unlinkedCandidates` 时在顶部展示可折叠浅琥珀色提示条，支持直接选职位一键「绑定上看板」。
   - **38 卡片大数量 Headless Chrome CDP 压力实测**：`server`（`tsc` + 34/34 测试全绿）与 `client`（`tsc --noEmit` + Vite 零错误零警告）；在独立临时端口 `3897` + 临时隔离 SQLite 库注入 38 条推进记录（其中「已推荐」26 条含 6~12 天超期卡、3 个空列为 0）+ 2 位未绑定在途候选人实测验证：视口锁定 `scrollHeight === innerHeight (900px)`、3 个空列均折为 `44px`、「已推荐」首屏截断 15 条并出现「展开剩余 11 条」、超时卡片按 12d→10d→9d 置顶、按职位分组与 44px 列表视图无溢出、右侧抽屉 `↑/↓` 切换与阶段推进保存正常，全程 **0 console error、0 uncaught exception、0 4xx/5xx 失败请求**，测试后已清理临时端口与临时库。
+- **MiniMax 模型配置排查与设置页极致轻量化重构（分支 `Leolu20849/fix-settings-minimax`，2026-12-20）**：
+  - **MiniMax 配置核查结论（数据 100% 完好，无需覆写数据库）**：只读核查 `/Users/a1-6/Projects/腿毛工作台/data/workbench.db` 与 `data/backups/workbench-2026-12-19.db` 确认 `minimax-cn`（`MiniMax（国内站）`、`https://api.minimaxi.com/v1`、`MiniMax-M4`、`enabled=1`、`is_default_text=1`、`is_default_vision=1`，125 字符密钥脱敏形式 `sk-c****5MdI`）与全部业务数据（9 条需求、3 名候选人、5 条推荐）均完整保留，`llm_usage_logs` 亦记录到 6 次成功调用；此前造成“密钥仿佛丢失”的根因是旧版脱敏改造后密码输入框 `value=""` 仅显示浅灰 placeholder 且点小眼睛无任何内容。
+  - **后端设置接口加固与回归测试**：加固 `server/src/routes/settings.ts`（`PUT /api/settings/providers/:id` 留空/空白/掩码 `api_key` 严格保留原密钥、空 `base_url`/`model_name` 不覆盖既有值、切默认模型自动 `enabled=1`；`POST /api/settings/providers` 支持创建时指定默认；`GET /api/settings` 补充 `embedding_enabled`）与 `server/src/db/database.ts`（默认预设补齐 Anthropic Claude）；新增 `server/tests/settings-regression.test.mjs`（3 项回归测试，覆盖原密钥零丢失、常用预设创建及无 Embedding 优雅降级，全量扩展至 35/35 全绿）。
+  - **设置页 Apple / Linear 风格 4 分段轻量化重构（`client/src/pages/SettingsPage.tsx`）**：由 1,917 行 8 卡堆叠重构为 4 个清爽分段 Tab（支持 `#/settings` 与 `?tab=`/`sessionStorage` 子 Tab 记忆）：① **AI 模型**（默认一屏内完成，整页高 817px：顶部「当前生效」文本/视觉快捷切换摘要条 + 「我的模型」已配置置顶且默认折叠单行列表，点「配置」展开后以绿条醒目展示 `已保存密钥 (sk-****xxxx)，留空不修改` + 底部收起式 `+ 添加自定义模型` 含 MiniMax/DeepSeek/通义千问/OpenAI/Claude/Gemini 一键预设 + 「高级：语义向量 Embedding（完全可选）」默认单行中性灰折叠条零红字）；② **提醒与规则**（定时打卡提醒开关/目标/时间点 + 重点职位停滞预警天数 + 已推荐未反馈催促天数）；③ **扩展与工具**（Chrome 伴侣插件配对 + 推荐报告 Word 模板 + 默认单行收起式电话录音转写 Whisper/ASR）；④ **数据与用量**（本地备份 + 近 7/30 天 LLM Token/耗时统计 + `/api/health` 系统运行状态行）。
+  - **构建与独立端口 CDP 验收**：`server` (`tsc` + 35/35 测试全绿)、`client` (`tsc --noEmit` + Vite 零警告构建)；在独立临时端口 `3896`（隔离临时 DB，未动 `3888` 与主库）经 Headless Chrome CDP 验证全部 4 个 Tab 切换、MiniMax 折叠展开与改模型名保存后密钥 100% 保留、Embedding 默认折叠零红字、重载子 Tab 记忆，全程 **0 console error、0 uncaught exception、0 失败请求**。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。

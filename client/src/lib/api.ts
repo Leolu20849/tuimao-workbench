@@ -756,6 +756,7 @@ export const api = {
         backup_keep_days: number;
         embedding_base_url: string;
         embedding_model: string;
+        embedding_enabled?: boolean;
         has_embedding_api_key: boolean;
         embedding_api_key_masked: string;
         embedding_vector_count: number;
@@ -777,6 +778,8 @@ export const api = {
     api_key?: string;
     model_name: string;
     supports_vision?: boolean;
+    is_default_text?: boolean;
+    is_default_vision?: boolean;
   }) =>
     request<{ id: string }>('/api/settings/providers', {
       method: 'POST',
