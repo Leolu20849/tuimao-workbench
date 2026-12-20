@@ -2,12 +2,221 @@ import type {
   CaptureMode,
   CaptureRequest,
   CaptureResponse,
+  CollisionRecord,
   DedupCandidateMatch,
   DuplicatePolicy,
   ExtractedCandidate,
   RadarRequest,
   RadarResponse,
+  TopMatchDemand,
 } from './types.ts';
+
+function toRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+/**
+ * Accepts both the flattened candidate shape and the server's nested
+ * `{ candidate, confidence, reasons }` dedup match shape.
+ */
+export function normalizeDedupMatch(raw: unknown): DedupCandidateMatch | null {
+  const record = toRecord(raw);
+  if (!record) return null;
+  const nested = toRecord(record.candidate);
+  const candidate = nested ?? record;
+
+  const id = Number(candidate.id ?? record.id);
+  if (!Number.isFinite(id) || id <= 0) return null;
+
+  const reasonList = Array.isArray(record.reasons)
+    ? record.reasons.map(asText).filter(Boolean)
+    : Array.isArray(candidate.reasons)
+    ? candidate.reasons.map(asText).filter(Boolean)
+    : [];
+  const matchReason =
+    asText(record.matchReason) || asText(candidate.matchReason) || reasonList.join('；');
+
+  const normalized: DedupCandidateMatch = {
+    id: Math.floor(id),
+    name: asText(candidate.name) || asText(record.name) || `候选人 #${Math.floor(id)}`,
+    status: asText(candidate.status) || asText(record.status) || '人才库',
+  };
+
+  const currentCompany = asText(candidate.current_company) || asText(record.current_company);
+  if (currentCompany) normalized.current_company = currentCompany;
+  const university = asText(candidate.university) || asText(record.university);
+  if (university) normalized.university = university;
+  const lastActivityAt =
+    asText(record.last_activity_at) || asText(candidate.last_activity_at) || null;
+  if (lastActivityAt) normalized.last_activity_at = lastActivityAt;
+  const lastActivitySummary =
+    asText(record.last_activity_summary) || asText(candidate.last_activity_summary);
+  if (lastActivitySummary) normalized.last_activity_summary = lastActivitySummary;
+  if (matchReason) normalized.matchReason = matchReason;
+
+  return normalized;
+}
+
+export function normalizeDedupMatches(raw: unknown): DedupCandidateMatch[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<number>();
+  const results: DedupCandidateMatch[] = [];
+  for (const item of raw) {
+    const match = normalizeDedupMatch(item);
+    if (match && !seen.has(match.id)) {
+      seen.add(match.id);
+      results.push(match);
+    }
+  }
+  return results;
+}
+
+function normalizeTopMatch(raw: unknown): TopMatchDemand | null {
+  const record = toRecord(raw);
+  if (!record) return null;
+  const demandId = Number(record.demand_id);
+  if (!Number.isFinite(demandId) || demandId <= 0) return null;
+
+  const score = Number(record.score);
+  const toTextList = (value: unknown): string[] =>
+    Array.isArray(value) ? value.map(asText).filter(Boolean) : [];
+
+  return {
+    demand_id: Math.floor(demandId),
+    group_name: asText(record.group_name),
+    company_name: asText(record.company_name),
+    direction: asText(record.direction) || asText(record.directions),
+    priority: asText(record.priority),
+    score: Number.isFinite(score) ? score : 0,
+    hardPass: Boolean(record.hardPass),
+    hardFails: toTextList(record.hardFails),
+    reasons: toTextList(record.reasons),
+    is_confidential: Boolean(record.is_confidential),
+    no_ai_comment: Boolean(record.no_ai_comment),
+    alreadyRecommendedStage: asText(record.alreadyRecommendedStage) || null,
+  };
+}
+
+function normalizeCollision(raw: unknown): CollisionRecord | null {
+  const record = toRecord(raw);
+  if (!record) return null;
+  const candidateId = Number(record.candidate_id);
+  const demandId = Number(record.demand_id);
+  if (!Number.isFinite(candidateId) || !Number.isFinite(demandId)) return null;
+  return {
+    candidate_id: Math.floor(candidateId),
+    demand_id: Math.floor(demandId),
+    group_name: asText(record.group_name),
+    company_name: asText(record.company_name),
+    direction: asText(record.direction),
+    stage: asText(record.stage),
+    updated_at: asText(record.updated_at),
+  };
+}
+
+export function normalizeRadarResponse(raw: unknown): RadarResponse | null {
+  const record = toRecord(raw);
+  if (!record) return null;
+
+  const dedup = toRecord(record.dedup) ?? {};
+  const exactMatches = normalizeDedupMatches(dedup.exactMatches);
+  const possibleMatches = normalizeDedupMatches(dedup.possibleMatches);
+  const collisions = Array.isArray(record.collisions)
+    ? record.collisions.map(normalizeCollision).filter((c): c is CollisionRecord => c !== null)
+    : [];
+  const topMatches = Array.isArray(record.topMatches)
+    ? record.topMatches.map(normalizeTopMatch).filter((m): m is TopMatchDemand => m !== null)
+    : [];
+
+  const rawStatus = asText(record.status);
+  const status: RadarResponse['status'] =
+    rawStatus === 'new' || rawStatus === 'existing' || rawStatus === 'collision'
+      ? rawStatus
+      : collisions.length > 0
+      ? 'collision'
+      : exactMatches.length + possibleMatches.length > 0
+      ? 'existing'
+      : 'new';
+
+  return {
+    status,
+    dedup: { exactMatches, possibleMatches },
+    collisions,
+    topMatches,
+  };
+}
+
+export function normalizeCaptureResponse(raw: unknown): CaptureResponse | null {
+  const record = toRecord(raw);
+  if (!record) return null;
+  const action = record.action;
+  if (action !== 'created' && action !== 'merged' && action !== 'duplicate_warning') {
+    return null;
+  }
+
+  const candidateRecord = toRecord(record.candidate);
+  let candidate: CaptureResponse['candidate'] = null;
+  if (candidateRecord) {
+    const candidateId = Number(candidateRecord.id);
+    if (Number.isFinite(candidateId) && candidateId > 0) {
+      candidate = {
+        ...candidateRecord,
+        id: Math.floor(candidateId),
+        name: asText(candidateRecord.name) || `候选人 #${Math.floor(candidateId)}`,
+      };
+    }
+  }
+
+  const dedupRecord = toRecord(record.dedup);
+  const outreachRecord = toRecord(record.outreach);
+  const outreach =
+    outreachRecord && typeof outreachRecord.script === 'string'
+      ? {
+          demand_id: Number(outreachRecord.demand_id) || 0,
+          script: outreachRecord.script,
+        }
+      : null;
+
+  return {
+    action,
+    candidate,
+    parsedData: toRecord(record.parsedData) ?? undefined,
+    dedup: dedupRecord
+      ? {
+          exactMatches: normalizeDedupMatches(dedupRecord.exactMatches),
+          possibleMatches: normalizeDedupMatches(dedupRecord.possibleMatches),
+        }
+      : undefined,
+    checkinUpdated: Boolean(record.checkinUpdated),
+    outreach,
+  };
+}
+
+/**
+ * Overlays current form fields (non-empty only, matching server merge rules)
+ * on top of previously parsed data so duplicate confirmation does not re-run AI parsing.
+ */
+export function mergeStructuredData(
+  base: Record<string, unknown> | undefined,
+  current: Record<string, unknown>
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...(base ?? {}) };
+  for (const [key, value] of Object.entries(current)) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string' && value.trim() === '') continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    merged[key] = value;
+  }
+  return merged;
+}
 
 export type TrafficLightTone = 'green' | 'yellow' | 'red';
 
@@ -92,6 +301,7 @@ export interface BuildCaptureOptions {
   mergeTargetId?: number;
   generateOutreachForDemandId?: number;
   imageDataUrl?: string;
+  parsedDataOverride?: Record<string, unknown>;
 }
 
 export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
@@ -135,8 +345,10 @@ export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
   }
 
   if (mode === 'structured') {
-    payload.data = structuredData;
-    if (candidate.raw_text.trim()) {
+    payload.data = opts.parsedDataOverride
+      ? mergeStructuredData(opts.parsedDataOverride, structuredData)
+      : structuredData;
+    if (!opts.parsedDataOverride && candidate.raw_text.trim()) {
       payload.raw_text = candidate.raw_text.trim();
     }
   } else if (mode === 'text') {
@@ -154,6 +366,7 @@ export interface ConflictState {
   pendingMode: CaptureMode;
   pendingDemandId?: number;
   pendingImageDataUrl?: string;
+  pendingParsedData?: Record<string, unknown>;
   exactMatches: DedupCandidateMatch[];
   possibleMatches: DedupCandidateMatch[];
   selectedMergeId: number | null;
@@ -166,14 +379,15 @@ export function createConflictState(
   imageDataUrl?: string
 ): ConflictState | null {
   if (response.action !== 'duplicate_warning') return null;
-  const exactMatches = response.dedup?.exactMatches ?? [];
-  const possibleMatches = response.dedup?.possibleMatches ?? [];
+  const exactMatches = normalizeDedupMatches(response.dedup?.exactMatches);
+  const possibleMatches = normalizeDedupMatches(response.dedup?.possibleMatches);
   const defaultTarget = exactMatches[0]?.id ?? possibleMatches[0]?.id ?? null;
 
   return {
     pendingMode: mode,
     pendingDemandId: demandId,
     pendingImageDataUrl: imageDataUrl,
+    pendingParsedData: response.parsedData,
     exactMatches,
     possibleMatches,
     selectedMergeId: defaultTarget,

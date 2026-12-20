@@ -119,6 +119,64 @@ test('createSpaMonitor debounces rapid SPA profile switches into one PAGE_PROFIL
   monitor.dispose();
 });
 
+test('createSpaMonitor resets change reason after evaluation and syncBaseline', async () => {
+  let current: PageFingerprintInput = {
+    url: 'http://127.0.0.1:3888/mock-linkedin.html?profile=new',
+    title: '沈明轩 | LinkedIn',
+    headingText: '沈明轩',
+    mockProfile: 'new',
+  };
+  const events: PageProfileChangedEvent[] = [];
+  const monitor = createSpaMonitor({
+    getSnapshot: () => current,
+    onChange: (ev) => events.push(ev),
+    debounceMs: 25,
+    maxWaitMs: 120,
+  });
+
+  current = {
+    url: 'http://127.0.0.1:3888/mock-linkedin.html?profile=existing',
+    title: '林知夏 | LinkedIn',
+    headingText: '林知夏',
+    mockProfile: 'existing',
+  };
+  monitor.schedule('mock_switch');
+  await sleep(50);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].reason, 'mock_switch');
+
+  current = {
+    url: 'http://127.0.0.1:3888/mock-linkedin.html?profile=exec',
+    title: '周明远 | LinkedIn',
+    headingText: '周明远',
+    mockProfile: 'exec',
+  };
+  monitor.schedule('dom_mutation');
+  await sleep(50);
+  assert.equal(events.length, 2);
+  assert.equal(events[1].reason, 'dom_mutation');
+
+  current = {
+    url: 'http://127.0.0.1:3888/mock-linkedin.html?profile=exec',
+    title: '周明远 | LinkedIn',
+    headingText: '周明远',
+    mockProfile: 'exec',
+  };
+  monitor.schedule('popstate');
+  monitor.syncBaseline(current);
+  current = {
+    url: 'http://127.0.0.1:3888/mock-linkedin.html?profile=next',
+    title: '陈思远 | LinkedIn',
+    headingText: '陈思远',
+    mockProfile: 'next',
+  };
+  monitor.schedule('dom_mutation');
+  await sleep(50);
+  assert.equal(events.length, 3);
+  assert.equal(events[2].reason, 'dom_mutation');
+  monitor.dispose();
+});
+
 test('createSpaMonitor.syncBaseline prevents redundant broadcast after manual extract', async () => {
   let current: PageFingerprintInput = {
     url: 'https://www.linkedin.com/in/candidate-a/',

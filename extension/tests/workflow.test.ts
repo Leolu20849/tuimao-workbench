@@ -5,10 +5,19 @@ import {
   buildRadarPayload,
   createConflictState,
   isCandidateDirty,
+  normalizeCaptureResponse,
+  normalizeRadarResponse,
   resolveKnownCandidateId,
   summarizeTrafficLight,
 } from '../src/shared/state.ts';
-import { apiCapture, apiOutreach, apiPing, apiRadar, type FetchLike } from '../src/background/api.ts';
+import {
+  apiCapture,
+  apiOutreach,
+  apiPing,
+  apiRadar,
+  workbenchRequest,
+  type FetchLike,
+} from '../src/background/api.ts';
 import type { CaptureResponse, ExtractedCandidate, RadarResponse } from '../src/shared/types.ts';
 
 const SAMPLE_CANDIDATE: ExtractedCandidate = {
@@ -212,6 +221,153 @@ test('background API client injects X-Workbench-Token and handles 200 / 401 / ne
   if (outreachRes.ok) {
     assert.equal(outreachRes.data.is_confidential, true);
     assert.ok(outreachRes.data.script.includes('保密'));
+  }
+});
+
+test('normalizeRadarResponse adapts server nested dedup matches and directions field', () => {
+  const radar = normalizeRadarResponse({
+    status: 'existing',
+    dedup: {
+      exactMatches: [
+        {
+          candidate: {
+            id: 12,
+            name: '张博士',
+            status: '沟通中',
+            current_company: '某头部研究院',
+            university: '清华大学',
+          },
+          confidence: 'high',
+          reasons: ['手机号一致', '姓名一致'],
+          last_activity_at: '2026-11-01 10:00:00',
+          last_activity_summary: '已电话沟通',
+        },
+      ],
+      possibleMatches: [],
+    },
+    collisions: [
+      {
+        candidate_id: 12,
+        demand_id: 5,
+        group_name: '航天科技集团',
+        company_name: '某研究院',
+        stage: '已淘汰',
+        updated_at: '2026-10-01 12:00:00',
+      },
+    ],
+    topMatches: [
+      {
+        demand_id: 5,
+        group_name: '航天科技集团',
+        company_name: '某研究院',
+        directions: 'AI算法 / 多模态',
+        priority: '重点关注',
+        score: 88,
+        hardPass: true,
+        hardFails: [],
+        reasons: ['博士'],
+        is_confidential: true,
+        no_ai_comment: false,
+        alreadyRecommendedStage: null,
+      },
+    ],
+  });
+
+  assert.ok(radar);
+  assert.equal(radar.dedup.exactMatches[0].id, 12);
+  assert.equal(radar.dedup.exactMatches[0].name, '张博士');
+  assert.equal(radar.dedup.exactMatches[0].status, '沟通中');
+  assert.equal(radar.dedup.exactMatches[0].matchReason, '手机号一致；姓名一致');
+  assert.equal(radar.dedup.exactMatches[0].last_activity_summary, '已电话沟通');
+  assert.equal(radar.collisions[0].direction, '');
+  assert.equal(radar.topMatches[0].direction, 'AI算法 / 多模态');
+  assert.deepEqual(radar.topMatches[0].hardFails, []);
+  assert.equal(summarizeTrafficLight(radar).tone, 'red');
+});
+
+test('normalizeCaptureResponse adapts nested dedup matches and keeps parsedData for conflict resolution', () => {
+  const normalized = normalizeCaptureResponse({
+    action: 'duplicate_warning',
+    candidate: null,
+    parsedData: { name: '张博士', highest_degree: '博士', raw_resume_text: '原始简历正文' },
+    dedup: {
+      exactMatches: [
+        {
+          candidate: { id: 88, name: '张博士', status: '已触达' },
+          confidence: 'high',
+          reasons: ['手机号一致'],
+        },
+      ],
+      possibleMatches: [],
+    },
+    checkinUpdated: false,
+    outreach: null,
+  });
+
+  assert.ok(normalized);
+  assert.equal(normalized.dedup?.exactMatches[0].id, 88);
+  assert.equal(normalized.dedup?.exactMatches[0].name, '张博士');
+
+  const conflict = createConflictState(normalized, 'text', 7);
+  assert.ok(conflict);
+  assert.equal(conflict.selectedMergeId, 88);
+  assert.equal(conflict.pendingParsedData?.name, '张博士');
+});
+
+test('buildCapturePayload merges preparsed AI data without re-sending text for reparse', () => {
+  const req = buildCapturePayload({
+    mode: 'structured',
+    candidate: { ...SAMPLE_CANDIDATE, current_title: '', email: '' },
+    autoCheckin: true,
+    onDuplicate: 'merge',
+    mergeTargetId: 88,
+    parsedDataOverride: {
+      name: 'AI 解析姓名',
+      current_title: 'AI 首席科学家',
+      highest_degree: '博士',
+      expected_salary_min: 80,
+      raw_resume_text: '原始简历正文',
+    },
+  });
+
+  assert.equal(req.mode, 'structured');
+  assert.equal(req.data?.name, '张博士'); // non-empty current form value overrides parsed data
+  assert.equal(req.data?.current_title, 'AI 首席科学家'); // empty current field keeps parsed value
+  assert.equal(req.data?.expected_salary_min, 80);
+  assert.equal(req.data?.raw_resume_text, '原始简历正文');
+  assert.equal(req.raw_text, undefined);
+});
+
+test('background API client rejects non-JSON or empty 200 responses and maps aborts to TIMEOUT', async () => {
+  const htmlFetch: FetchLike = async () =>
+    new Response('<html>bad gateway</html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+  const badHtml = await apiRadar({ apiBase: 'http://127.0.0.1:3888', token: 't' }, { name: 'A' }, htmlFetch);
+  assert.equal(badHtml.ok, false);
+  if (!badHtml.ok) {
+    assert.equal(badHtml.code, 'HTTP_ERROR');
+    assert.ok(badHtml.error.includes('JSON'));
+  }
+
+  const emptyFetch: FetchLike = async () => new Response('', { status: 200 });
+  const emptyRes = await apiPing({ apiBase: 'http://127.0.0.1:3888', token: 't' }, emptyFetch);
+  assert.equal(emptyRes.ok, false);
+
+  const abortableFetch: FetchLike = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(new DOMException('The operation was aborted.', 'AbortError'));
+      });
+    });
+  const timedOut = await workbenchRequest({
+    method: 'GET',
+    path: '/api/extension/ping',
+    timeoutMs: 20,
+    config: { apiBase: 'http://127.0.0.1:3888', token: 't' },
+    fetchImpl: abortableFetch,
+  });
+  assert.equal(timedOut.ok, false);
+  if (!timedOut.ok) {
+    assert.equal(timedOut.code, 'TIMEOUT');
   }
 });
 

@@ -100,6 +100,8 @@ export function createSpaMonitor(options: SpaMonitorOptions): SpaMonitorControll
   const evaluate = (): boolean => {
     if (disposed) return false;
     clearTimer();
+    const reason = pendingReason;
+    pendingReason = 'dom_mutation';
     const snap = options.getSnapshot();
     const nextFingerprint = computePageFingerprint(snap);
     if (nextFingerprint === lastFingerprint) {
@@ -111,7 +113,7 @@ export function createSpaMonitor(options: SpaMonitorOptions): SpaMonitorControll
       url: snap.url,
       title: snap.title,
       fingerprint: nextFingerprint,
-      reason: pendingReason,
+      reason,
     });
     return true;
   };
@@ -152,6 +154,7 @@ export function createSpaMonitor(options: SpaMonitorOptions): SpaMonitorControll
 
   const syncBaseline = (snapshot?: PageFingerprintInput): string => {
     clearTimer();
+    pendingReason = 'dom_mutation';
     const snap = snapshot ?? options.getSnapshot();
     lastFingerprint = computePageFingerprint(snap);
     return lastFingerprint;
