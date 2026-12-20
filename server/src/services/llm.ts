@@ -75,10 +75,12 @@ function isRetryableStatus(status: number): boolean {
 
 class NonRetryableLlmError extends Error {
   status?: number;
-  constructor(message: string, status?: number) {
+  usage?: LlmTokenUsage;
+  constructor(message: string, status?: number, usage?: LlmTokenUsage) {
     super(message);
     this.name = 'NonRetryableLlmError';
     this.status = status;
+    this.usage = usage;
   }
 }
 
@@ -165,8 +167,127 @@ export function getActiveProvider(mode: 'text' | 'vision' = 'text', providerId?:
   return fallback || null;
 }
 
-function stripThinkTags(text: string): string {
-  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+export function stripThinkTags(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .trim();
+}
+
+export type MiniMaxIdentifiableProvider = Pick<
+  ModelProvider,
+  'id' | 'name' | 'vendor' | 'base_url' | 'model_name'
+>;
+
+export function isMiniMaxProvider(provider: Partial<MiniMaxIdentifiableProvider> | null | undefined): boolean {
+  if (!provider) return false;
+  const haystacks = [
+    provider.vendor,
+    provider.id,
+    provider.name,
+    provider.base_url,
+    provider.model_name,
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).toLowerCase());
+  return haystacks.some((s) => s.includes('minimax') || s.includes('minimaxi'));
+}
+
+function isMiniMaxAdaptiveOnlyModel(modelName: string): boolean {
+  const m = String(modelName || '').toLowerCase();
+  return /minimax[-_\s]?m(?:4|3\.1)/i.test(m) || /\bm4(?:-|$|\s)/i.test(m) || /\bm3\.1(?:-|$|\s)/i.test(m);
+}
+
+function isMiniMaxM27Model(modelName: string): boolean {
+  const m = String(modelName || '').toLowerCase();
+  return /minimax[-_\s]?m2\.7/i.test(m) || /\bm2\.7(?:-|$|\s)/i.test(m);
+}
+
+/**
+ * Returns an ordered list of extra request-body parameter sets for suppressing / minimizing
+ * internal thinking on MiniMax endpoints. If an endpoint rejects a parameter set with HTTP 400/422,
+ * callers automatically downgrade to the next candidate until `{}` (standard request body).
+ * Non-MiniMax providers always receive `[{}]`.
+ */
+export function getMiniMaxThinkingParamCandidates(
+  provider: Partial<MiniMaxIdentifiableProvider> | null | undefined,
+  protocol: 'openai' | 'anthropic' = 'openai'
+): Array<Record<string, any>> {
+  if (!isMiniMaxProvider(provider)) {
+    return [{}];
+  }
+
+  const modelName = String(provider?.model_name || '');
+  if (protocol === 'anthropic') {
+    if (isMiniMaxAdaptiveOnlyModel(modelName)) {
+      return [{ output_config: { effort: 'low' } }, {}];
+    }
+    return [{ thinking: { type: 'disabled' } }, { output_config: { effort: 'low' } }, {}];
+  }
+
+  // OpenAI-compatible protocol (api.minimaxi.com/v1, api.minimax.io/v1, custom relays)
+  if (isMiniMaxAdaptiveOnlyModel(modelName)) {
+    // MiniMax-M4 / M3.1 require adaptive thinking (reject thinking.type="disabled" & reasoning_effort="none" with 400)
+    // and default to reasoning_effort="max" when omitted. "minimal" is accepted and yields the shortest thinking.
+    return [{ reasoning_effort: 'minimal' }, { reasoning_effort: 'low' }, {}];
+  }
+  if (isMiniMaxM27Model(modelName)) {
+    return [{ reasoning_effort: 'low' }, { thinking: { type: 'disabled' } }, {}];
+  }
+  // MiniMax-M2.5 / M2.1 / M3 / custom aliases: try explicit thinking disabled first, then lowest reasoning_effort
+  return [
+    { thinking: { type: 'disabled' } },
+    { reasoning_effort: 'minimal' },
+    { reasoning_effort: 'low' },
+    {},
+  ];
+}
+
+export function resolveMaxTokens(requested?: number, defaultValue = 4096): number {
+  const raw = requested ?? defaultValue;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return defaultValue;
+  return Math.min(16384, Math.max(16, Math.trunc(num)));
+}
+
+export function buildOpenAICompatibleRequestBody(
+  provider: MiniMaxIdentifiableProvider,
+  options: {
+    messages: ChatMessage[];
+    temperature?: number;
+    maxTokens?: number;
+    stream?: boolean;
+  },
+  extraParams: Record<string, any> = {}
+): Record<string, any> {
+  const rawTemp = options.temperature ?? 0.2;
+  // MiniMax requires temperature in (0.0, 1.0]
+  const temperature = isMiniMaxProvider(provider)
+    ? Math.min(1.0, Math.max(0.01, rawTemp))
+    : rawTemp;
+
+  const body: Record<string, any> = {
+    model: provider.model_name,
+    messages: options.messages,
+    temperature,
+    max_tokens: resolveMaxTokens(options.maxTokens, 4096),
+  };
+
+  if (options.stream) {
+    body.stream = true;
+  }
+
+  for (const [k, v] of Object.entries(extraParams)) {
+    if (v !== undefined) {
+      body[k] = v;
+    }
+  }
+
+  return body;
+}
+
+function isParamCompatErrorStatus(status: number): boolean {
+  return status === 400 || status === 422;
 }
 
 export function extractJsonFromText<T>(raw: string): T {
@@ -241,8 +362,12 @@ async function executeNonStreamAttempt(
     extraHeaders = {};
   }
 
-  // Anthropic Claude native protocol support
-  if (provider.vendor === 'claude' || baseUrl.includes('api.anthropic.com')) {
+  // Anthropic Claude native protocol support (including MiniMax Anthropic-compatible endpoints)
+  if (
+    provider.vendor === 'claude' ||
+    baseUrl.includes('api.anthropic.com') ||
+    baseUrl.toLowerCase().includes('/anthropic')
+  ) {
     const systemParts = options.messages
       .filter((m) => m.role === 'system')
       .map((m) => (typeof m.content === 'string' ? m.content : m.content.map((p) => p.text || '').join('\n')))
@@ -271,41 +396,59 @@ async function executeNonStreamAttempt(
         };
       });
 
-    let resp: Response;
-    try {
-      resp = await fetch(`${baseUrl}/messages`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': provider.api_key.trim(),
-          'anthropic-version': '2023-06-01',
-          ...extraHeaders,
-        },
-        body: JSON.stringify({
-          model: provider.model_name,
-          max_tokens: options.maxTokens ?? 4096,
-          temperature: options.temperature ?? 0.2,
-          system: systemParts || undefined,
-          messages: userMessages,
-        }),
-        signal: combinedSignal,
-      });
-    } catch (err: any) {
+    const thinkingCandidates = getMiniMaxThinkingParamCandidates(provider, 'anthropic');
+    const maxTokens = resolveMaxTokens(options.maxTokens, 4096);
+    const messagesEndpoint = baseUrl.endsWith('/messages') ? baseUrl : `${baseUrl}/messages`;
+
+    let resp!: Response;
+    let data: any = {};
+    for (let i = 0; i < thinkingCandidates.length; i++) {
+      const thinkingExtra = thinkingCandidates[i];
+      try {
+        resp = await fetch(messagesEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': provider.api_key.trim(),
+            'anthropic-version': '2023-06-01',
+            ...extraHeaders,
+          },
+          body: JSON.stringify({
+            model: provider.model_name,
+            max_tokens: maxTokens,
+            temperature: options.temperature ?? 0.2,
+            system: systemParts || undefined,
+            messages: userMessages,
+            ...thinkingExtra,
+          }),
+          signal: combinedSignal,
+        });
+      } catch (err: any) {
+        if (options.signal?.aborted) {
+          throw createAbortError();
+        }
+        if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+          throw new NonRetryableLlmError(
+            `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或切换更快的模型`
+          );
+        }
+        throw new RetryableLlmError(`${provider.name} 网络请求失败：${err?.message || String(err)}`);
+      }
+
+      data = (await resp.json().catch(() => ({}))) as any;
       if (options.signal?.aborted) {
         throw createAbortError();
       }
-      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        throw new NonRetryableLlmError(
-          `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或切换更快的模型`
+      if (!resp.ok && isParamCompatErrorStatus(resp.status) && i + 1 < thinkingCandidates.length) {
+        const paramKeys = Object.keys(thinkingExtra).join(',');
+        console.warn(
+          `[LLM] ${provider.name} (${provider.model_name}) 端点不支持参数 [${paramKeys}] (HTTP ${resp.status})，自动降级重试`
         );
+        continue;
       }
-      throw new RetryableLlmError(`${provider.name} 网络请求失败：${err?.message || String(err)}`);
+      break;
     }
 
-    const data = (await resp.json().catch(() => ({}))) as any;
-    if (options.signal?.aborted) {
-      throw createAbortError();
-    }
     if (!resp.ok) {
       const msg = `${provider.name} 调用失败 (${resp.status}): ${data?.error?.message || JSON.stringify(data).slice(0, 300)}`;
       if (isRetryableStatus(resp.status)) {
@@ -319,53 +462,86 @@ async function executeNonStreamAttempt(
       .map((c: any) => c.text)
       .join('\n');
 
+    const cleaned = stripThinkTags(content);
+    const usage = normalizeUsage(data.usage);
+    if (!cleaned) {
+      throw new NonRetryableLlmError(
+        `${provider.name} 思考过程耗尽了输出上限，未生成正文内容，请重试或调大 max_tokens`,
+        undefined,
+        usage
+      );
+    }
+
     return {
-      content: stripThinkTags(content),
-      usage: normalizeUsage(data.usage),
+      content: cleaned,
+      usage,
     };
   }
 
   // OpenAI-compatible protocol (MiniMax, Gemini OpenAI endpoint, DeepSeek, Qwen, OpenAI, Custom)
   const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
-  // MiniMax requires temperature in (0.0, 1.0]
-  const rawTemp = options.temperature ?? 0.2;
-  const temperature = provider.vendor === 'minimax' && rawTemp <= 0 ? 0.01 : rawTemp;
+  const thinkingCandidates = getMiniMaxThinkingParamCandidates(provider, 'openai');
+  const maxTokens = resolveMaxTokens(options.maxTokens, 4096);
 
-  console.log(`[LLM] -> ${provider.name} (${provider.model_name}) max_tokens=${options.maxTokens ?? 8192}`);
+  console.log(
+    `[LLM] -> ${provider.name} (${provider.model_name}) max_tokens=${maxTokens}` +
+      (Object.keys(thinkingCandidates[0]).length > 0
+        ? ` minimax_opt=${JSON.stringify(thinkingCandidates[0])}`
+        : '')
+  );
 
-  let resp: Response;
-  try {
-    resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${provider.api_key.trim()}`,
-        ...extraHeaders,
-      },
-      body: JSON.stringify({
-        model: provider.model_name,
+  let resp!: Response;
+  let data: any = {};
+  for (let i = 0; i < thinkingCandidates.length; i++) {
+    const thinkingExtra = thinkingCandidates[i];
+    const payload = buildOpenAICompatibleRequestBody(
+      provider,
+      {
         messages: options.messages,
-        temperature,
-        max_tokens: options.maxTokens ?? 8192,
-      }),
-      signal: combinedSignal,
-    });
-  } catch (err: any) {
+        temperature: options.temperature,
+        maxTokens,
+      },
+      thinkingExtra
+    );
+
+    try {
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${provider.api_key.trim()}`,
+          ...extraHeaders,
+        },
+        body: JSON.stringify(payload),
+        signal: combinedSignal,
+      });
+    } catch (err: any) {
+      if (options.signal?.aborted) {
+        throw createAbortError();
+      }
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new NonRetryableLlmError(
+          `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或尝试切换更快的模型`
+        );
+      }
+      throw new RetryableLlmError(`${provider.name} 网络请求失败：${err?.message || String(err)}`);
+    }
+
+    data = (await resp.json().catch(() => ({}))) as any;
     if (options.signal?.aborted) {
       throw createAbortError();
     }
-    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-      throw new NonRetryableLlmError(
-        `${provider.name} (${provider.model_name}) 响应超时（超过 ${Math.round(options.timeoutMs / 1000)} 秒），请检查网络或尝试切换更快的模型`
+
+    if (!resp.ok && isParamCompatErrorStatus(resp.status) && i + 1 < thinkingCandidates.length) {
+      const paramKeys = Object.keys(thinkingExtra).join(',');
+      console.warn(
+        `[LLM] ${provider.name} (${provider.model_name}) 端点不支持参数 [${paramKeys}] (HTTP ${resp.status})，自动降级重试`
       );
+      continue;
     }
-    throw new RetryableLlmError(`${provider.name} 网络请求失败：${err?.message || String(err)}`);
+    break;
   }
 
-  const data = (await resp.json().catch(() => ({}))) as any;
-  if (options.signal?.aborted) {
-    throw createAbortError();
-  }
   if (!resp.ok) {
     const errMsg = data?.error?.message || data?.base_resp?.status_msg || JSON.stringify(data).slice(0, 300);
     console.error(`[LLM] ERROR (${resp.status}):`, errMsg);
@@ -376,19 +552,24 @@ async function executeNonStreamAttempt(
     throw new NonRetryableLlmError(fullMsg, resp.status);
   }
 
+  const usage = normalizeUsage(data.usage);
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== 'string') {
-    throw new NonRetryableLlmError(`${provider.name} 返回格式异常：未包含有效的回复内容`);
+    throw new NonRetryableLlmError(`${provider.name} 返回格式异常：未包含有效的回复内容`, undefined, usage);
   }
 
   const cleaned = stripThinkTags(content);
   if (!cleaned) {
-    throw new NonRetryableLlmError(`${provider.name} 思考过程耗尽了输出上限，未生成正文内容，请重试或调大 max_tokens`);
+    throw new NonRetryableLlmError(
+      `${provider.name} 思考过程耗尽了输出上限，未生成正文内容，请重试或调大 max_tokens`,
+      undefined,
+      usage
+    );
   }
 
   return {
     content: cleaned,
-    usage: normalizeUsage(data.usage),
+    usage,
   };
 }
 
@@ -479,10 +660,14 @@ export async function callSpecificProvider(
   }
 
   const latencyMs = Date.now() - start;
+  const errUsage = lastError instanceof NonRetryableLlmError ? lastError.usage : undefined;
   recordLlmUsageLog({
     providerName: provider.name,
     model: provider.model_name,
     scene,
+    promptTokens: errUsage?.promptTokens,
+    completionTokens: errUsage?.completionTokens,
+    totalTokens: errUsage?.totalTokens,
     durationMs: latencyMs,
     status: 'error',
     errorMessage: lastError?.message || 'Unknown LLM error',
@@ -511,7 +696,11 @@ export async function callLLMStream(options: {
   const baseUrl = provider.base_url.replace(/\/+$/, '');
   const scene = options.scene || 'general';
   // Fallback to non-streaming for Anthropic native protocol
-  if (provider.vendor === 'claude' || baseUrl.includes('api.anthropic.com')) {
+  if (
+    provider.vendor === 'claude' ||
+    baseUrl.includes('api.anthropic.com') ||
+    baseUrl.toLowerCase().includes('/anthropic')
+  ) {
     const res = await callSpecificProvider(provider, {
       messages: options.messages,
       temperature: options.temperature,
@@ -527,58 +716,86 @@ export async function callLLMStream(options: {
   const start = Date.now();
   const timeoutMs = Math.max(1000, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
-  const rawTemp = options.temperature ?? 0.2;
-  const temperature = provider.vendor === 'minimax' && rawTemp <= 0 ? 0.01 : rawTemp;
+  const thinkingCandidates = getMiniMaxThinkingParamCandidates(provider, 'openai');
+  const maxTokens = resolveMaxTokens(options.maxTokens, 4096);
 
   let extraHeaders: Record<string, string> = {};
   try {
     extraHeaders = provider.extra_headers ? JSON.parse(provider.extra_headers) : {};
   } catch {}
 
-  console.log(`[LLM Stream] -> ${provider.name} (${provider.model_name})`);
+  console.log(
+    `[LLM Stream] -> ${provider.name} (${provider.model_name}) max_tokens=${maxTokens}` +
+      (Object.keys(thinkingCandidates[0]).length > 0
+        ? ` minimax_opt=${JSON.stringify(thinkingCandidates[0])}`
+        : '')
+  );
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const combinedSignal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 
-  let resp: Response;
-  try {
-    resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${provider.api_key.trim()}`,
-        ...extraHeaders,
-      },
-      body: JSON.stringify({
-        model: provider.model_name,
+  let resp!: Response;
+  let errorPayload: any = null;
+  for (let i = 0; i < thinkingCandidates.length; i++) {
+    const thinkingExtra = thinkingCandidates[i];
+    const payload = buildOpenAICompatibleRequestBody(
+      provider,
+      {
         messages: options.messages,
-        temperature,
-        max_tokens: options.maxTokens ?? 8192,
+        temperature: options.temperature,
+        maxTokens,
         stream: true,
-      }),
-      signal: combinedSignal,
-    });
-  } catch (err: any) {
-    const durationMs = Date.now() - start;
-    const finalErr =
-      err?.name === 'TimeoutError'
-        ? new Error(`${provider.name} (${provider.model_name}) 流式连接超时（${Math.round(timeoutMs / 1000)}秒）`)
-        : err instanceof Error
-          ? err
-          : new Error(String(err));
-    recordLlmUsageLog({
-      providerName: provider.name,
-      model: provider.model_name,
-      scene,
-      durationMs,
-      status: 'error',
-      errorMessage: finalErr.message,
-    });
-    throw finalErr;
+      },
+      thinkingExtra
+    );
+
+    try {
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${provider.api_key.trim()}`,
+          ...extraHeaders,
+        },
+        body: JSON.stringify(payload),
+        signal: combinedSignal,
+      });
+    } catch (err: any) {
+      const durationMs = Date.now() - start;
+      const finalErr = options.signal?.aborted
+        ? createAbortError()
+        : err?.name === 'TimeoutError'
+          ? new Error(`${provider.name} (${provider.model_name}) 流式连接超时（${Math.round(timeoutMs / 1000)}秒）`)
+          : err instanceof Error
+            ? err
+            : new Error(String(err));
+      recordLlmUsageLog({
+        providerName: provider.name,
+        model: provider.model_name,
+        scene,
+        durationMs,
+        status: 'error',
+        errorMessage: finalErr.message,
+      });
+      throw finalErr;
+    }
+
+    if (!resp.ok) {
+      errorPayload = (await resp.json().catch(() => ({}))) as any;
+      if (isParamCompatErrorStatus(resp.status) && i + 1 < thinkingCandidates.length) {
+        const paramKeys = Object.keys(thinkingExtra).join(',');
+        console.warn(
+          `[LLM Stream] ${provider.name} (${provider.model_name}) 端点不支持参数 [${paramKeys}] (HTTP ${resp.status})，自动降级重试`
+        );
+        continue;
+      }
+      break;
+    }
+    break;
   }
 
   if (!resp.ok || !resp.body) {
-    const data = (await resp.json().catch(() => ({}))) as any;
+    const data = errorPayload || ((await resp.json().catch(() => ({}))) as any);
     const errMsg = data?.error?.message || data?.base_resp?.status_msg || `HTTP ${resp.status}`;
     const finalErr = new Error(`${provider.name} 调用失败 (${resp.status}): ${errMsg}`);
     recordLlmUsageLog({
@@ -605,8 +822,9 @@ export async function callLLMStream(options: {
     pendingTagBuf = '';
 
     while (s.length > 0) {
+      const lower = s.toLowerCase();
       if (inThinkBlock) {
-        const endIdx = s.indexOf('</think>');
+        const endIdx = lower.indexOf('</think>');
         if (endIdx !== -1) {
           inThinkBlock = false;
           s = s.slice(endIdx + 8);
@@ -617,7 +835,7 @@ export async function callLLMStream(options: {
           return;
         }
       } else {
-        const startIdx = s.indexOf('<think>');
+        const startIdx = lower.indexOf('<think>');
         if (startIdx !== -1) {
           const before = s.slice(0, startIdx);
           if (before) {
@@ -629,7 +847,7 @@ export async function callLLMStream(options: {
           s = s.slice(startIdx + 7);
         } else {
           const lastLt = s.lastIndexOf('<');
-          if (lastLt !== -1 && '<think>'.startsWith(s.slice(lastLt))) {
+          if (lastLt !== -1 && '<think>'.startsWith(lower.slice(lastLt))) {
             const safe = s.slice(0, lastLt);
             if (safe) {
               fullContent += safe;

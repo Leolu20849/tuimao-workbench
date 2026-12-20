@@ -1914,7 +1914,9 @@ candidatesRouter.post('/:id/outreach/stream', async (req, res) => {
   res.flushHeaders?.();
 
   const ac = new AbortController();
-  req.on('close', () => ac.abort());
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
 
   const sendEvent = (obj: Record<string, any>) => {
     if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);
@@ -1962,7 +1964,9 @@ candidatesRouter.post('/:id/report/stream', async (req, res) => {
   res.flushHeaders?.();
 
   const ac = new AbortController();
-  req.on('close', () => ac.abort());
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
 
   const sendEvent = (obj: Record<string, any>) => {
     if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);

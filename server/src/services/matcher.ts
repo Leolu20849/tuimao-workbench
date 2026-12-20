@@ -543,7 +543,7 @@ export async function matchDemandsForCandidate(
     .join('\n');
 
   const prompt = `你是资深央国企高层次人才猎头。根据候选人画像，从下方客户需求中做深度语义匹配，选出最契合的 Top 8（实现一鱼多吃）。
-要求：只输出合法 JSON 数组，不要多余解释；每条 reason 35~65 字，risks 最多 2 条简短提醒。
+要求：直接输出最终的合法 JSON 数组，禁止输出思考分析过程或多余解释；每条 reason 35~65 字，risks 最多 2 条简短提醒。
 输出格式：[{"demand_id":数字,"score":0-100整数,"reason":"契合亮点","risks":["风险点"]}]
 
 【候选人】
@@ -556,11 +556,12 @@ ${demandLines}`;
     Array<{ demand_id: number; score: number; reason: string; risks?: string[] }>
   >({
     messages: [
-      { role: 'system', content: '你是专业猎头语义匹配引擎，只输出严格合法的紧凑 JSON 数组。' },
+      { role: 'system', content: '你是专业猎头语义匹配引擎，直接输出严格合法的紧凑 JSON 数组，禁止输出思考分析过程。' },
       { role: 'user', content: prompt },
     ],
     mode: 'text',
     temperature: 0.2,
+    maxTokens: 4096,
     scene: 'matching',
     signal: options?.signal,
   });
@@ -711,7 +712,7 @@ export async function matchCandidatesForDemand(
     .join('\n');
 
   const prompt = `你是资深央国企高层次人才猎头。请为以下客户需求，从人才库中做深度语义匹配，挑出最契合的 Top 8 位候选人。
-要求：只输出合法 JSON 数组；每条 reason 35~65 字，risks 最多 2 条简短提醒。
+要求：直接输出最终的合法 JSON 数组，禁止输出思考分析过程或多余解释；每条 reason 35~65 字，risks 最多 2 条简短提醒。
 输出格式：[{"candidate_id":数字,"score":0-100整数,"reason":"契合理由","risks":["需确认项"]}]
 
 【客户需求】
@@ -728,11 +729,12 @@ ${candLines}`;
     Array<{ candidate_id: number; score: number; reason: string; risks?: string[] }>
   >({
     messages: [
-      { role: 'system', content: '你是专业猎头语义匹配引擎，只输出严格合法的紧凑 JSON 数组。' },
+      { role: 'system', content: '你是专业猎头语义匹配引擎，直接输出严格合法的紧凑 JSON 数组，禁止输出思考分析过程。' },
       { role: 'user', content: prompt },
     ],
     mode: 'text',
     temperature: 0.2,
+    maxTokens: 4096,
     scene: 'matching',
     signal: options?.signal,
   });
@@ -817,27 +819,36 @@ export function buildOutreachPrompt(candidateId: number, demandId?: number): {
     : null;
   const confidentialMasked = Boolean(demand?.is_confidential);
 
+  const candName = clip(candidate.name, 60);
+  const candDegree = clip(candidate.highest_degree, 30);
+  const candUniversity = clip(candidate.university, 80);
+  const candTags = parseJsonArray(candidate.school_tags).slice(0, 6).join('/');
+  const candCurrent = clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 120);
+  const candHighlights = clip(candidate.summary || candidate.raw_resume_text, 450);
+
+  const demandDocSnippet = demand ? clip(demand.doc_summary, 280) : '';
+  const targetSection = demand
+    ? `目标机会：
+单位：${confidentialMasked ? '（已脱敏，某头部央企/科研机构）' : clip(`${demand.group_name || ''} ${demand.company_name || ''}`, 100)}
+方向：${clip(demand.directions, 220)}
+地点：${clip(demand.location, 60)}
+要求与亮点：${clip(`${demand.requirements || ''} ${demand.notes || ''}`, 320)}${demandDocSnippet ? `\n附件要点：${demandDocSnippet}` : ''}`
+    : '目标机会：头部央国企高层次人才引进专项机会';
+
   const prompt = `请你以资深高层次人才猎头顾问的口吻，给以下候选人写 2 个版本的破冰私信（适合 BOSS直聘 / 猎聘 / 领英 / 微信）：
 - 版本一：简短专业版（80字内，适合招聘平台首次打招呼）
 - 版本二：深度定制版（160字内，点出候选人具体亮点与岗位契合点，不像群发）
+要求：直接输出最终的两个版本破冰话术，禁止输出思考分析过程。
 
 ${confidentialMasked ? '⚠️ 重要保密红线：该客户需求要求保密/脱敏，请绝对不要透露客户具体公司名称，统一用「某头部央企核心研究院/集团」替代！' : ''}
 
 候选人信息：
-姓名：${candidate.name}
-学历院校：${candidate.highest_degree} · ${candidate.university}（${parseJsonArray(candidate.school_tags).join('/')}）
-当前：${candidate.current_company} ${candidate.current_title}
-核心亮点：${candidate.summary}
+姓名：${candName}
+学历院校：${candDegree} · ${candUniversity}（${candTags}）
+当前：${candCurrent}
+核心亮点：${candHighlights}
 
-${
-  demand
-    ? `目标机会：
-单位：${confidentialMasked ? '（已脱敏，某头部央企/科研机构）' : `${demand.group_name} ${demand.company_name}`}
-方向：${demand.directions}
-地点：${demand.location}
-要求与亮点：${demand.requirements} ${demand.notes}`
-    : '目标机会：头部央国企高层次人才引进专项机会'
-}`;
+${targetSection}`;
 
   return { prompt, confidentialMasked };
 }
@@ -849,10 +860,14 @@ export async function generateOutreachMessage(candidateId: number, demandId?: nu
   const { prompt, confidentialMasked } = buildOutreachPrompt(candidateId, demandId);
   const res = await callLLM({
     messages: [
-      { role: 'system', content: '你是高情商、极专业的猎头顾问，文风克制真诚，绝不油腻，不堆砌感叹号和Emoji。' },
+      {
+        role: 'system',
+        content: '你是高情商、极专业的猎头顾问，文风克制真诚，绝不油腻，不堆砌感叹号和Emoji。直接输出最终结果，禁止输出思考分析过程。',
+      },
       { role: 'user', content: prompt },
     ],
     temperature: 0.5,
+    maxTokens: 4096,
     scene: 'outreach',
   });
 
@@ -873,10 +888,14 @@ export async function streamOutreachMessage(
   callbacks.onMeta({ confidentialMasked });
   return callLLMStream({
     messages: [
-      { role: 'system', content: '你是高情商、极专业的猎头顾问，文风克制真诚，绝不油腻，不堆砌感叹号和Emoji。' },
+      {
+        role: 'system',
+        content: '你是高情商、极专业的猎头顾问，文风克制真诚，绝不油腻，不堆砌感叹号和Emoji。直接输出最终结果，禁止输出思考分析过程。',
+      },
       { role: 'user', content: prompt },
     ],
     temperature: 0.5,
+    maxTokens: 4096,
     scene: 'outreach',
     signal: callbacks.signal,
     onThinking: callbacks.onThinking,
@@ -902,8 +921,14 @@ export function buildReportPrompt(candidateId: number, demandId: number): {
 
   const noAiCommentWarning = Boolean(demand.no_ai_comment);
   const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
+  const demandDocSnippet = clip(demand.doc_summary, 600);
+  const resumeExcerpt = clip(candidate.raw_resume_text, 3000);
+  const activitiesText = activities
+    .map((a) => `[${a.created_at}] ${clip(a.content, 260)}`)
+    .join('\n');
 
   const prompt = `请为以下候选人生成一份专业的《候选人推荐报告》（Markdown 格式），用于推荐给客户对接人。
+要求：直接输出最终推荐报告正文，禁止输出思考分析过程。
 ${
   noAiCommentWarning
     ? '⚠️ 特别注意：该客户明确要求「评述部分不可AI生成，只写候选人自评内容」。请将【顾问评述】板块留空并用占位符标注「[请填入候选人原始自评，本客户禁止AI撰写评述]」，其余客观信息正常整理。'
@@ -917,20 +942,20 @@ ${
 4. ${noAiCommentWarning ? '候选人自评（留白占位，禁止AI编写）' : '顾问综合评述与沟通纪要'}
 
 客户需求：
-${demand.group_name} - ${demand.company_name}（${demand.location}）
-方向：${demand.directions}
-要求：${demand.requirements}
-备注：${demand.notes}
+${clip(`${demand.group_name || ''} - ${demand.company_name || ''}`, 120)}（${clip(demand.location, 60)}）
+方向：${clip(demand.directions, 300)}
+要求：${clip(demand.requirements, 400)}
+备注：${clip(demand.notes, 300)}${demandDocSnippet ? `\n附件要点：${demandDocSnippet}` : ''}
 
 候选人档案：
-姓名：${candidate.name} | 性别：${candidate.gender} | 年龄：${effectiveAge ?? '未知'}
-学历：${candidate.highest_degree} | 院校：${candidate.university}（${parseJsonArray(candidate.school_tags).join('、')}）
+姓名：${clip(candidate.name, 60)} | 性别：${clip(candidate.gender, 20)} | 年龄：${effectiveAge ?? '未知'}
+学历：${clip(candidate.highest_degree, 30)} | 院校：${clip(candidate.university, 80)}（${parseJsonArray(candidate.school_tags).slice(0, 6).join('、')}）
 工作年限：${candidate.work_years ?? '未知'}年 | 海外经历：${candidate.overseas_years ?? '未知'}年
-期望薪酬：${candidate.expected_salary_text || '待确认'}
-当前任职：${candidate.current_company} ${candidate.current_title}
-简历摘要：${candidate.summary}
-简历原文节选：${String(candidate.raw_resume_text || '').slice(0, 4000)}
-近期沟通记录：${activities.map((a) => `[${a.created_at}] ${a.content}`).join('\n')}`;
+期望薪酬：${clip(candidate.expected_salary_text, 80) || '待确认'}
+当前任职：${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 120)}
+简历摘要：${clip(candidate.summary, 600)}
+简历原文节选：${resumeExcerpt}
+近期沟通记录：${activitiesText}`;
 
   return { prompt, noAiCommentWarning };
 }
@@ -942,10 +967,14 @@ export async function generateRecommendationReport(candidateId: number, demandId
   const { prompt, noAiCommentWarning } = buildReportPrompt(candidateId, demandId);
   const res = await callLLM({
     messages: [
-      { role: 'system', content: '你是顶级猎头交付顾问，撰写客观、精准、结构清晰的推荐报告，严禁编造简历中不存在的经历。' },
+      {
+        role: 'system',
+        content: '你是顶级猎头交付顾问，撰写客观、精准、结构清晰的推荐报告，严禁编造简历中不存在的经历。直接输出最终结果，禁止输出思考分析过程。',
+      },
       { role: 'user', content: prompt },
     ],
     temperature: 0.2,
+    maxTokens: 6144,
     scene: 'report',
   });
 
@@ -966,10 +995,14 @@ export async function streamRecommendationReport(
   callbacks.onMeta({ noAiCommentWarning });
   return callLLMStream({
     messages: [
-      { role: 'system', content: '你是顶级猎头交付顾问，撰写客观、精准、结构清晰的推荐报告，严禁编造简历中不存在的经历。' },
+      {
+        role: 'system',
+        content: '你是顶级猎头交付顾问，撰写客观、精准、结构清晰的推荐报告，严禁编造简历中不存在的经历。直接输出最终结果，禁止输出思考分析过程。',
+      },
       { role: 'user', content: prompt },
     ],
     temperature: 0.2,
+    maxTokens: 6144,
     scene: 'report',
     signal: callbacks.signal,
     onThinking: callbacks.onThinking,
