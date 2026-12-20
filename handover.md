@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-20 12:26
+> 最后更新：2026-12-20 12:28
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -114,6 +114,10 @@
   - **后端设置接口加固与回归测试**：加固 `server/src/routes/settings.ts`（`PUT /api/settings/providers/:id` 留空/空白/掩码 `api_key` 严格保留原密钥、空 `base_url`/`model_name` 不覆盖既有值、切默认模型自动 `enabled=1`；`POST /api/settings/providers` 支持创建时指定默认；`GET /api/settings` 补充 `embedding_enabled`）与 `server/src/db/database.ts`（默认预设补齐 Anthropic Claude）；新增 `server/tests/settings-regression.test.mjs`（3 项回归测试，覆盖原密钥零丢失、常用预设创建及无 Embedding 优雅降级，全量扩展至 35/35 全绿）。
   - **设置页 Apple / Linear 风格 4 分段轻量化重构（`client/src/pages/SettingsPage.tsx`）**：由 1,917 行 8 卡堆叠重构为 4 个清爽分段 Tab（支持 `#/settings` 与 `?tab=`/`sessionStorage` 子 Tab 记忆）：① **AI 模型**（默认一屏内完成，整页高 817px：顶部「当前生效」文本/视觉快捷切换摘要条 + 「我的模型」已配置置顶且默认折叠单行列表，点「配置」展开后以绿条醒目展示 `已保存密钥 (sk-****xxxx)，留空不修改` + 底部收起式 `+ 添加自定义模型` 含 MiniMax/DeepSeek/通义千问/OpenAI/Claude/Gemini 一键预设 + 「高级：语义向量 Embedding（完全可选）」默认单行中性灰折叠条零红字）；② **提醒与规则**（定时打卡提醒开关/目标/时间点 + 重点职位停滞预警天数 + 已推荐未反馈催促天数）；③ **扩展与工具**（Chrome 伴侣插件配对 + 推荐报告 Word 模板 + 默认单行收起式电话录音转写 Whisper/ASR）；④ **数据与用量**（本地备份 + 近 7/30 天 LLM Token/耗时统计 + `/api/health` 系统运行状态行）。
   - **构建与独立端口 CDP 验收**：`server` (`tsc` + 35/35 测试全绿)、`client` (`tsc --noEmit` + Vite 零警告构建)；在独立临时端口 `3896`（隔离临时 DB，未动 `3888` 与主库）经 Headless Chrome CDP 验证全部 4 个 Tab 切换、MiniMax 折叠展开与改模型名保存后密钥 100% 保留、Embedding 默认折叠零红字、重载子 Tab 记忆，全程 **0 console error、0 uncaught exception、0 失败请求**。
+- **推进看板与轻量化设置页双分支合并及本地生产发布（2026-12-20）**：
+  - 已将 `Leolu20849/polish-pipeline-ux`（`--ff-only`）与 `Leolu20849/fix-settings-minimax`（仅 `handover.md` 文档增量合并解决冲突）全部合并至本地 `main`（严格未执行 `git push`）；
+  - 完成 `server`（`tsc`）与 `client`（`tsc --noEmit` + Vite）零报错零警告构建，全部 `server` `node:test` 回归测试 **37/37 全绿**；
+  - 已以独立会话（`PPID=1`）重启本地生产服务 `http://127.0.0.1:3888`，实测 `/`、`/api/health`（`ok/dbOk/fts5Ok` 全 `true`）、`/api/matching/pipeline`（含 `unlinkedCandidates`）与 `/api/settings/providers`（`minimax-cn` 正常返回且 `has_api_key: true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 零报错。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。
