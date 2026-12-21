@@ -279,12 +279,12 @@ test('Experience-3: AI 解析工作/项目经历、博士后归类、长文本�
     assert.equal(created.project_experience[0].name, '液冷智算中心项目');
     assert.ok(created.project_experience[0].description.includes('PUE'));
 
-    // 校验发送给模型的请求：max_tokens>=8192、新 schema、长文本 >18000 仍完整传入
+    // 校验发送给模型的请求：max_tokens>=16384、新 schema、长文本 >18000 仍完整传入
     const resumeReq = capturedRequests.find((r) =>
       JSON.stringify(r.messages || []).includes('work_experience')
     );
     assert.ok(resumeReq, '应捕获到简历解析请求');
-    assert.ok(Number(resumeReq.max_tokens) >= 8192, `max_tokens 应提升至 8192，实际 ${resumeReq.max_tokens}`);
+    assert.ok(Number(resumeReq.max_tokens) >= 16384, `max_tokens 应提升至 16384，实际 ${resumeReq.max_tokens}`);
     const systemText = resumeReq.messages.find((m) => m.role === 'system')?.content || '';
     assert.ok(String(systemText).includes('project_experience'));
     assert.ok(String(systemText).includes('博士后（含 Postdoc/博后）属于工作经历'));
@@ -513,4 +513,48 @@ test('Experience-5: 推荐报告占位符、内置模板导出与盲推脱敏覆
   assert.ok(text.includes('主导液冷架构设计'));
   assert.ok(text.includes('千卡液冷项目'));
   assert.ok(text.includes('PUE 降低 15%'));
+});
+
+test('Experience-6: 模型输出因 max_tokens 截断时给出明确错误而非含糊 JSON 解析失败', async () => {
+  const { callLLMJson } = await import('../dist/services/llm.js');
+  const mockServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'length',
+              message: { content: '{"name":"张三","education_history":[{"degree":"本科"' },
+            },
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 8192, total_tokens: 8292 },
+        })
+      );
+    });
+  });
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockBase = `http://127.0.0.1:${mockServer.address().port}/mock`;
+
+  db.prepare('UPDATE model_providers SET api_key = ?, enabled = 0, is_default_text = 0, is_default_vision = 0').run('');
+  db.prepare(
+    "UPDATE model_providers SET base_url = ?, api_key = 'sk-mock-trunc', vendor = 'openai', model_name = 'mock-trunc', enabled = 1, is_default_text = 1 WHERE id = (SELECT id FROM model_providers ORDER BY id ASC LIMIT 1)"
+  ).run(mockBase);
+
+  try {
+    await assert.rejects(
+      () =>
+        callLLMJson({
+          messages: [{ role: 'user', content: 'parse' }],
+          maxTokens: 8192,
+          scene: 'resume_parse',
+        }),
+      /长度上限/
+    );
+  } finally {
+    db.prepare("UPDATE model_providers SET api_key = ''").run();
+    mockServer.close();
+  }
 });

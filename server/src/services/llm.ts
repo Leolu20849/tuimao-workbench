@@ -37,6 +37,7 @@ export interface LlmCallResult {
   modelName: string;
   latencyMs: number;
   usage: LlmTokenUsage;
+  finishReason?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -365,7 +366,7 @@ async function executeNonStreamAttempt(
     timeoutMs: number;
     signal?: AbortSignal;
   }
-): Promise<{ content: string; usage: LlmTokenUsage }> {
+): Promise<{ content: string; usage: LlmTokenUsage; finishReason?: string }> {
   if (options.signal?.aborted) {
     throw createAbortError();
   }
@@ -487,6 +488,7 @@ async function executeNonStreamAttempt(
     return {
       content: cleaned,
       usage,
+      finishReason: typeof data?.stop_reason === 'string' ? data.stop_reason : undefined,
     };
   }
 
@@ -579,9 +581,17 @@ async function executeNonStreamAttempt(
     );
   }
 
+  const finishReason = typeof data?.choices?.[0]?.finish_reason === 'string' ? data.choices[0].finish_reason : undefined;
+  if (finishReason === 'length') {
+    console.warn(
+      `[LLM] ${provider.name} (${provider.model_name}) 输出达到 max_tokens=${maxTokens} 被截断，completion_tokens=${usage.completionTokens}`
+    );
+  }
+
   return {
     content: cleaned,
     usage,
+    finishReason,
   };
 }
 
@@ -646,6 +656,7 @@ export async function callSpecificProvider(
         modelName: provider.model_name,
         latencyMs,
         usage: result.usage,
+        finishReason: result.finishReason,
       };
     } catch (err: any) {
       lastError = err instanceof Error ? err : new Error(String(err));
@@ -976,7 +987,17 @@ export async function callLLMJson<T>(options: {
   signal?: AbortSignal;
 }): Promise<{ data: T; providerName: string; modelName: string; latencyMs: number; usage: LlmTokenUsage }> {
   const res = await callLLM(options);
-  const parsed = extractJsonFromText<T>(res.content);
+  let parsed: T;
+  try {
+    parsed = extractJsonFromText<T>(res.content);
+  } catch (err) {
+    if (res.finishReason === 'length') {
+      throw new Error(
+        `模型输出达到长度上限（max_tokens=${resolveMaxTokens(options.maxTokens, 4096)}）被截断，未能生成完整 JSON，请重试或缩短输入内容`
+      );
+    }
+    throw err;
+  }
   return {
     data: parsed,
     providerName: res.providerName,

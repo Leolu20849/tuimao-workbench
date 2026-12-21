@@ -931,6 +931,7 @@ export async function parseCandidateWithAI(input: {
 5. 时间字段统一使用 "YYYY-MM" 或 "YYYY" 字符串，未知留空字符串。
 6. description 尽量保留原简历的关键成果、技术栈、量化指标，不要只写一句话概括；若简历原文较长可精炼但不得丢失关键信息。
 7. 若简历文本被分段或跨页，请综合全文提取，不要只看开头。
+8. 每段经历的 description 精炼保留关键成果、技术栈与量化指标（单段控制在 260 字以内），确保 JSON 严格闭合完整，避免因输出过长被截断。
 JSON Schema：
 {
   "name": "姓名（未知填文件名前缀或待补充）",
@@ -990,7 +991,8 @@ JSON Schema：
     messages,
     mode: imageUrls.length > 0 ? 'vision' : 'text',
     temperature: 0.1,
-    maxTokens: 8192,
+    maxTokens: 16384,
+    timeoutMs: 240_000,
     scene: 'resume_parse',
   });
 
