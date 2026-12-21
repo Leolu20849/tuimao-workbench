@@ -4,10 +4,17 @@ import {
   cleanJobTitle,
   cleanPunctuation,
   cleanText,
+  dedupeRepeatedText,
   estimateYearsFromDateRanges,
+  extractFirstExperienceFromText,
+  extractSectionLines,
+  looksLikeCompanyName,
+  looksLikeJobTitle,
   parseAge,
+  parseCompanyTitleBlock,
   parseDegree,
   parseEmail,
+  parseLocation,
   parseOverseasYears,
   parsePhone,
   parseSalary,
@@ -19,8 +26,9 @@ import {
 } from '../../shared/parsers.ts';
 import {
   evaluateProfileDetection,
-  queryAllTexts,
+  queryAncestorText,
   queryFirstText,
+  querySectionItemTexts,
   type AdapterContext,
   type PartialCandidateFields,
   type SiteAdapter,
@@ -28,6 +36,7 @@ import {
 
 export interface LinkedinSnapshot {
   url?: string;
+  pageTitle?: string;
   nameText: string;
   headlineText: string;
   locationText: string;
@@ -38,53 +47,153 @@ export interface LinkedinSnapshot {
   bodyText: string;
 }
 
+function isNoiseHeadlineSegment(segment: string): boolean {
+  return /^(?:open\s+to\s+work|open\s+to|seeking|looking\s+for|hiring|we'?re\s+hiring|ex[-–\s].*|former[-–\s].*|前.*|已离职)$/i.test(
+    cleanInline(segment)
+  );
+}
+
 function parseLinkedinHeadline(headline: string): { title: string; company: string } {
-  const cleaned = cleanInline(headline);
+  const cleaned = cleanInline(headline)
+    .replace(/\s*[|｜•·\-–—]\s*(?:LinkedIn|领英)\s*$/i, '')
+    .trim();
   if (!cleaned) return { title: '', company: '' };
 
-  // "Staff Research Scientist at Google DeepMind" or "Algorithm Lead @ ByteDance"
-  const atMatch = cleaned.match(/^(.+?)\s+(?:at|@|于)\s+([^|·•,，]+)$/i);
-  if (atMatch) {
-    return {
-      title: cleanJobTitle(atMatch[1]),
-      company: cleanCompanyName(atMatch[2]),
-    };
-  }
+  const parseAtPhrase = (phrase: string): { title: string; company: string } | null => {
+    const atMatch = phrase.match(/^(.+?)\s+(?:at|@|于)\s+(.+)$/i);
+    if (!atMatch) return null;
+    const titlePart = cleanJobTitle(atMatch[1]);
+    if (!titlePart) return null;
+    const companyPart = cleanCompanyName(
+      atMatch[2].replace(
+        /\s*[,，]\s*(?:Greater|San\s|New\s|Bay\s|London|Remote|Full[- ]?time|Part[- ]?time|Contract).*$/i,
+        ''
+      )
+    );
+    return { title: titlePart, company: companyPart };
+  };
 
-  // "Senior Architect | NVIDIA | Ex-Meta"
-  const pipeParts = cleaned.split(/\s*[|｜·•]\s*/).filter(Boolean);
+  const pipeParts = cleaned
+    .split(/\s*[|｜·•]\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
   if (pipeParts.length >= 2) {
-    const first = pipeParts[0];
-    const second = pipeParts[1];
-    const nestedAt = first.match(/^(.+?)\s+(?:at|@|于)\s+(.+)$/i);
-    if (nestedAt) {
+    for (const segment of pipeParts) {
+      if (isNoiseHeadlineSegment(segment)) continue;
+      const parsed = parseAtPhrase(segment);
+      if (parsed) return parsed;
+    }
+    const meaningful = pipeParts.filter((segment) => !isNoiseHeadlineSegment(segment));
+    const companySegment =
+      meaningful.find((segment) => looksLikeCompanyName(segment) && !looksLikeJobTitle(segment)) ||
+      meaningful.find((segment) => looksLikeCompanyName(segment));
+    const titleSegment =
+      meaningful.find((segment) => segment !== companySegment && looksLikeJobTitle(segment)) ||
+      meaningful.find((segment) => segment !== companySegment);
+    if (companySegment && titleSegment) {
       return {
-        title: cleanJobTitle(nestedAt[1]),
-        company: cleanCompanyName(nestedAt[2]),
+        title: cleanJobTitle(titleSegment),
+        company: cleanCompanyName(companySegment),
       };
     }
     return {
-      title: cleanJobTitle(first),
-      company: cleanCompanyName(second),
+      title: cleanJobTitle(meaningful[0] || pipeParts[0]),
+      company: cleanCompanyName(meaningful[1] || pipeParts[1] || ''),
     };
   }
 
-  // "Principal Engineer, NVIDIA"
+  const atParsed = parseAtPhrase(cleaned);
+  if (atParsed) return atParsed;
+
   const commaParts = cleaned.split(/\s*[,，]\s*/).filter(Boolean);
-  if (commaParts.length === 2 && commaParts[1].length <= 40) {
+  if (commaParts.length >= 2 && commaParts[1].length <= 40) {
+    if (looksLikeCompanyName(commaParts[1]) || !looksLikeJobTitle(commaParts[1])) {
+      return {
+        title: cleanJobTitle(commaParts[0]),
+        company: cleanCompanyName(commaParts[1]),
+      };
+    }
+  }
+
+  const dashMatch = cleaned.match(/^(.+?)\s+[—–]\s+(.+)$/);
+  if (dashMatch && (looksLikeJobTitle(dashMatch[1]) || !looksLikeJobTitle(dashMatch[2]))) {
     return {
-      title: cleanJobTitle(commaParts[0]),
-      company: cleanCompanyName(commaParts[1]),
+      title: cleanJobTitle(dashMatch[1]),
+      company: cleanCompanyName(dashMatch[2]),
     };
   }
 
+  const block = parseCompanyTitleBlock(cleaned, 'title-first');
+  if (block.company || block.title) {
+    return { title: block.title, company: block.company };
+  }
   return { title: cleanJobTitle(cleaned), company: '' };
+}
+
+function deriveNameFromPageTitle(pageTitle: string | undefined): string {
+  const cleaned = cleanInline(pageTitle || '');
+  if (!cleaned) return '';
+  const stripped = cleaned
+    .replace(/^\(\d+\)\s*/, '')
+    .replace(/\s*[|｜\-–—•·]\s*(?:LinkedIn|领英)\s*$/i, '')
+    .replace(/\s*[|｜]\s*(?:LinkedIn|领英|Professional\s+Profile|Profile).*$/i, '')
+    .trim();
+  return stripCandidateNameNoise(stripped);
+}
+
+function extractNameFromBody(body: string): string {
+  const lines = cleanText(body)
+    .split('\n')
+    .map((line) => cleanInline(line))
+    .filter(Boolean)
+    .slice(0, 40);
+  const skipRe =
+    /^(?:skip to|linkedin|search|home|my network|jobs|messaging|notifications|me|for business|try premium|see all|show all|experience|education|about|activity|interests|skills|recommendations|connections|followers|contact info|open to|add profile section|more|message|connect|pending|follow|people also viewed|you might like|promoted|\d+\s+(?:connections?|followers?|posts?))/i;
+  for (const line of lines) {
+    if (skipRe.test(line)) continue;
+    const base = line
+      .replace(/\s*[|｜].*$/, '')
+      .replace(/,\s*(?:PhD|Ph\.?D\.?|MBA|MD|PMP|CPA).*$/i, '')
+      .trim();
+    const isEnglishName = /^[A-Z][A-Za-z'’.-]*(?:\s+[A-Z][A-Za-z'’.-]*){1,3}$/.test(base);
+    const isChineseName = /^[\u4e00-\u9fa5]{2,4}(?:先生|女士|同学|博士)?$/.test(base);
+    if (!isEnglishName && !isChineseName) continue;
+    if (
+      /\b(?:University|College|Institute|School|Engineer|Manager|Scientist|Director|Google|LinkedIn|Profile|Contact|Info|Connections|Followers|Experience|Education|Skills|About|Network|Business|Premium|Location|States|Area|Bay)\b/i.test(
+        base
+      )
+    ) {
+      continue;
+    }
+    const candidate = stripCandidateNameNoise(base);
+    if (candidate) return candidate;
+  }
+  return '';
+}
+
+function extractHeadlineFromBody(body: string, name: string): string {
+  const lines = cleanText(body)
+    .split('\n')
+    .map((line) => cleanInline(line))
+    .filter(Boolean)
+    .slice(0, 50);
+  const skipRe =
+    /^(?:skip to|linkedin|search|home|my network|jobs|messaging|notifications|me|for business|try premium|see all|show all|experience|education|about|activity|interests|skills|recommendations|connections|followers|contact info|open to|add profile section|more|message|connect|pending|follow|people also viewed)/i;
+  for (const line of lines) {
+    if (skipRe.test(line)) continue;
+    if (name && stripCandidateNameNoise(line) === name) continue;
+    if (line.length < 8 || line.length > 160) continue;
+    const hasAt = /\b(?:at|@)\s+[A-Z]/.test(line);
+    const hasSeparator = /[|·•]/.test(line);
+    if (hasAt && looksLikeJobTitle(line)) return line;
+    if (hasSeparator && looksLikeJobTitle(line) && looksLikeCompanyName(line)) return line;
+  }
+  return '';
 }
 
 function estimateYearsFromExperience(items: string[]): number | null {
   if (!items.length) return null;
 
-  // Prefer merged date intervals when explicit YYYY ranges exist (prevents double-counting sub-roles)
   const fromRanges = estimateYearsFromDateRanges(items);
   if (fromRanges !== null) {
     return fromRanges;
@@ -106,7 +215,6 @@ function estimateYearsFromExperience(items: string[]): number | null {
     return Math.min(45, Math.round((totalMonths / 12) * 10) / 10);
   }
 
-  // Fallback: earliest start year to present
   const years = Array.from(text.matchAll(/\b(19[89]\d|20[0-2]\d)\b/g)).map((m) => Number(m[1]));
   if (years.length > 0) {
     const earliest = Math.min(...years);
@@ -122,39 +230,66 @@ const OVERSEAS_LOCATION_HINTS =
 export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateFields {
   const cleanedSelection = cleanText(snap.selectionText);
   const cleanedBody = cleanText(snap.bodyText);
-  const expText = snap.experienceItems.map((s) => cleanText(s)).filter(Boolean).join('\n');
-  const eduText = snap.educationItems.map((s) => cleanText(s)).filter(Boolean).join('\n');
+  const experienceItems = snap.experienceItems
+    .map((item) => dedupeRepeatedText(item))
+    .filter(Boolean);
+  const educationItems = snap.educationItems
+    .map((item) => dedupeRepeatedText(item))
+    .filter(Boolean);
+  const expText = experienceItems.join('\n');
+  const eduText = educationItems.join('\n');
+
+  let name =
+    stripCandidateNameNoise(snap.nameText) ||
+    deriveNameFromPageTitle(snap.pageTitle) ||
+    extractNameFromBody(cleanedBody);
+
+  let headlineSource = cleanInline(snap.headlineText);
+  if (!headlineSource) {
+    headlineSource = cleanInline(extractHeadlineFromBody(cleanedBody, name));
+  }
+
+  let aboutRaw = cleanText(snap.aboutText);
+  if (!aboutRaw) {
+    const aboutLines = extractSectionLines(
+      cleanedBody,
+      /^(?:About|个人简介|自我评价)$/i,
+      /^(?:Experience|Education|Activity|Skills|Interests|Licenses|Certifications|Projects|Recommendations|Publications|Honors|Awards|Languages|Volunteer|Causes|Contact|工作经历|教育经历|项目经历|技能|荣誉)/i,
+      6
+    );
+    aboutRaw = aboutLines.join(' ');
+  }
+
   const allText = [
     cleanedSelection,
     cleanInline(snap.nameText),
-    cleanInline(snap.headlineText),
+    headlineSource,
     cleanInline(snap.locationText),
     expText,
     eduText,
-    cleanText(snap.aboutText),
+    cleanText(aboutRaw),
     cleanedBody,
   ]
     .filter(Boolean)
     .join('\n');
 
-  const name = stripCandidateNameNoise(snap.nameText);
-  const { title, company } = parseLinkedinHeadline(snap.headlineText);
-
+  const { title, company } = parseLinkedinHeadline(headlineSource);
   let current_title = title;
   let current_company = company;
-  if (!current_company && snap.experienceItems.length > 0) {
-    const lines = snap.experienceItems[0]
-      .split(/\n|·/)
-      .map((s) => cleanInline(s))
-      .filter(Boolean);
-    if (lines.length >= 2) {
-      if (!current_title) current_title = cleanJobTitle(lines[0]);
-      current_company = cleanCompanyName(lines[1]);
-    }
+
+  if (experienceItems.length > 0) {
+    const parsedFirst = parseCompanyTitleBlock(experienceItems[0], 'title-first');
+    if (!current_company && parsedFirst.company) current_company = parsedFirst.company;
+    if (!current_title && parsedFirst.title) current_title = parsedFirst.title;
+  }
+  if (!current_company || !current_title) {
+    const fromSection = extractFirstExperienceFromText(cleanedBody, 'title-first');
+    if (!current_company && fromSection.company) current_company = fromSection.company;
+    if (!current_title && fromSection.title) current_title = fromSection.title;
   }
 
   const eduSchools: string[] = [];
-  for (const item of snap.educationItems) {
+  for (const item of educationItems) {
     const parsedSchool = parseUniversity(item);
     if (parsedSchool && !eduSchools.includes(parsedSchool)) {
       eduSchools.push(parsedSchool);
@@ -163,14 +298,25 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
   }
   let university =
     eduSchools.length > 0 ? eduSchools.join(' / ') : parseUniversity(eduText) || parseUniversity(allText);
-  if (!university && snap.educationItems.length > 0) {
-    const firstEduLine = snap.educationItems[0].split(/\n|·/)[0];
+  if (!university && educationItems.length > 0) {
+    const firstEduLine = educationItems[0].split(/\n|·/)[0];
     if (firstEduLine && firstEduLine.trim().length >= 3) {
       university = cleanPunctuation(firstEduLine).slice(0, 80);
     }
   }
+  if (!university) {
+    const eduLines = extractSectionLines(
+      cleanedBody,
+      /^(?:Education|教育经历|教育背景)$/i,
+      /^(?:Licenses|Certifications|Projects|Experience|Skills|About|Languages|Honors|Awards|Volunteer|Interests|Recommendations|Publications|工作经历|项目经历|技能|荣誉)/i,
+      6
+    );
+    if (eduLines.length > 0) {
+      university = parseUniversity(eduLines.join('\n'));
+    }
+  }
 
-  const work_years = parseWorkYears(allText) ?? estimateYearsFromExperience(snap.experienceItems);
+  const work_years = parseWorkYears(allText) ?? estimateYearsFromExperience(experienceItems);
   let overseas_years = parseOverseasYears(allText);
   if (
     overseas_years === null &&
@@ -183,13 +329,16 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
 
   const selectionUsed = Boolean(cleanedSelection);
   const rawSource = selectionUsed ? cleanedSelection : cleanedBody;
+  const location =
+    cleanPunctuation(snap.locationText).slice(0, 60) ||
+    parseLocation(cleanedBody.split('\n').slice(0, 30).join('\n'));
 
   const baseFields: PartialCandidateFields = {
     name,
     current_company,
     current_title,
-    location: cleanPunctuation(snap.locationText).slice(0, 60),
-    degree: parseDegree(eduText) || parseDegree(snap.headlineText) || parseDegree(allText),
+    location,
+    degree: parseDegree(eduText) || parseDegree(headlineSource) || parseDegree(allText),
     university,
     work_years,
     overseas_years,
@@ -198,7 +347,7 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     phone: parsePhone(allText),
     email: parseEmail(allText),
     wechat: parseWechat(allText),
-    summary: cleanInline(snap.aboutText || snap.headlineText).slice(0, 500),
+    summary: cleanInline(aboutRaw || headlineSource).slice(0, 500),
     raw_text: truncateRawText(rawSource),
     selectionUsed,
     fontObfuscationDetected: false,
@@ -221,48 +370,102 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
 
 export const linkedinAdapter: SiteAdapter = {
   extract(ctx: AdapterContext): PartialCandidateFields {
-    const { doc, url, selectionText, bodyText } = ctx;
+    const { doc, url, title, selectionText, bodyText } = ctx;
+    const experienceItems = querySectionItemTexts(
+      doc,
+      [
+        '#experience',
+        'section[id="experience"]',
+        'section[id*="experience"]',
+        '[data-view-name="profile-experience"]',
+        'section.experience-section',
+      ],
+      [
+        '#experience ~ .pvs-list__outer-container > ul > li',
+        'section[id*="experience"] li',
+        'section.experience-section li',
+        'li.pvs-list__paged-list-item',
+        'li.artdeco-list__item',
+      ],
+      6
+    );
+    const educationItems = querySectionItemTexts(
+      doc,
+      [
+        '#education',
+        'section[id="education"]',
+        'section[id*="education"]',
+        '[data-view-name="profile-education"]',
+        'section.education-section',
+      ],
+      [
+        '#education ~ .pvs-list__outer-container > ul > li',
+        'section[id*="education"] li',
+        'section.education-section li',
+        'li.pvs-list__paged-list-item',
+        'li.artdeco-list__item',
+      ],
+      6
+    );
     const snap: LinkedinSnapshot = {
       url,
+      pageTitle: title,
       nameText: queryFirstText(doc, [
         'main h1.text-heading-xlarge',
         '.pv-text-details__left-panel h1',
+        '[data-view-name="profile-top-card"] h1',
+        'section[data-view-name*="profile"] h1',
+        '.top-card-layout__title',
+        '.profile-info h1',
+        '[class*="top-card"] h1',
+        '[class*="profile-name"]',
         '[data-anonymize="person-name"]',
         'main h1',
+        'h1',
       ]),
       headlineText: queryFirstText(doc, [
         '.pv-text-details__left-panel .text-body-medium',
         'main .text-body-medium.break-words',
+        '.pv-text-details__left-panel .text-body-medium.break-words',
+        '[data-view-name="profile-top-card"] .text-body-medium',
+        'main .text-body-medium',
+        '.top-card-layout__headline',
+        '[class*="top-card"] .text-body-medium',
+        '[class*="headline"]',
         '[data-anonymize="headline"]',
       ]),
       locationText: queryFirstText(doc, [
         '.pv-text-details__left-panel .text-body-small.inline',
         'main span.text-body-small.inline.t-black--light',
+        '[data-view-name="profile-top-card"] .text-body-small.inline',
+        '.top-card-layout__first-subline',
+        '.pv-text-details__left-panel .text-body-small',
+        'main .text-body-small.inline',
         '[data-anonymize="location"]',
       ]),
-      experienceItems: queryAllTexts(
+      experienceItems,
+      educationItems,
+      aboutText: queryAncestorText(
         doc,
         [
-          '#experience ~ .pvs-list__outer-container > ul > li',
-          'section[id*="experience"] li',
-          'section.experience-section li',
+          '#about',
+          'section[id="about"]',
+          'section[id*="about"]',
+          '[data-view-name="profile-about"]',
+          'section.about-section',
         ],
-        6
-      ),
-      educationItems: queryAllTexts(
-        doc,
         [
-          '#education ~ .pvs-list__outer-container > ul > li',
-          'section[id*="education"] li',
-          'section.education-section li',
+          '.inline-show-more-text',
+          '.pv-shared-text-with-see-more',
+          '.display-flex.full-width',
+          'p',
         ],
-        6
+        [
+          '#about ~ div .inline-show-more-text',
+          'section[id*="about"] .pv-shared-text-with-see-more',
+          'section[id*="about"] p',
+        ]
       ),
-      aboutText: queryFirstText(doc, [
-        '#about ~ div .inline-show-more-text',
-        'section[id*="about"] .pv-shared-text-with-see-more',
-        'section[id*="about"] p',
-      ]),
       selectionText,
       bodyText,
     };

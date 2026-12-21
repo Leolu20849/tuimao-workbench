@@ -4,8 +4,11 @@ import {
   cleanJobTitle,
   cleanText,
   estimateYearsFromDateRanges,
+  extractFirstExperienceFromText,
+  findLabeledValue,
   hasFontObfuscation,
   parseAge,
+  parseCompanyTitleBlock,
   parseDegree,
   parseEmail,
   parseLocation,
@@ -29,6 +32,7 @@ import {
 
 export interface LiepinSnapshot {
   url?: string;
+  pageTitle?: string;
   nameText: string;
   basicTags: string[];
   salaryText: string;
@@ -40,25 +44,58 @@ export interface LiepinSnapshot {
 }
 
 function parseLiepinWork(text: string): { company: string; title: string } {
-  const cleaned = cleanInline(text)
-    .replace(/\d{4}[./-]\d{1,2}\s*[-~～至]\s*(?:至今|\d{4}[./-]\d{1,2})/g, '')
+  return parseCompanyTitleBlock(text, 'company-first');
+}
+
+function deriveNameFromPageTitle(pageTitle: string | undefined): string {
+  const cleaned = cleanInline(pageTitle || '');
+  if (!cleaned) return '';
+  const candidate = cleaned
+    .replace(/^【([^】]{1,40})】.*$/, '$1')
+    .replace(/\s*[_\-—–|｜]\s*(?:猎聘|猎聘网|猎聘通|个人简历|在线简历|简历详情|人才简历|简历).*$/i, '')
+    .replace(/(?:的)?(?:个人)?(?:在线)?简历\s*$/, '')
     .trim();
-  const segments = cleaned.split(/\s*[|｜·•/]\s*|\s{2,}/).filter(Boolean);
-  if (segments.length >= 2) {
-    return {
-      company: cleanCompanyName(segments[0]),
-      title: cleanJobTitle(segments[1]),
-    };
+  return stripCandidateNameNoise(candidate);
+}
+
+function extractLiepinNameFromBody(body: string): string {
+  const lines = cleanText(body)
+    .split('\n')
+    .map((line) => cleanInline(line))
+    .filter(Boolean)
+    .slice(0, 60);
+
+  const labeled = findLabeledValue(body, [
+    '姓名',
+    '候选人姓名',
+    '候选人',
+    '求职者姓名',
+    '求职者',
+    '中文姓名',
+  ]);
+  if (labeled) {
+    const candidate = stripCandidateNameNoise(labeled);
+    if (candidate) return candidate;
   }
-  return { company: cleanCompanyName(cleaned), title: '' };
+
+  const headerRe =
+    /^([\u4e00-\u9fa5]{2,4}(?:先生|女士|同学|博士)?)(?:\s*[（(][^）)]{0,24}[）)])?(?:\s*[|｜·•,，/]\s*|\s+)?(?=\d{1,2}\s*岁|\d{1,2}\s*年(?:以上)?(?:工作)?经验|硕士|博士|本科|大专|已认证|实名认证|活跃|在线|刚刚活跃|今日活跃|本周活跃|上海|北京|深圳|广州|杭州|成都|南京|武汉|苏州|西安|厦门|长沙|重庆|天津|合肥|青岛|郑州|大连|宁波|无锡|珠海|香港)/;
+  for (const line of lines) {
+    const match = line.match(headerRe);
+    if (!match) continue;
+    const candidate = stripCandidateNameNoise(match[1]);
+    if (candidate) return candidate;
+  }
+  return '';
 }
 
 export function parseLiepinSnapshot(snap: LiepinSnapshot): PartialCandidateFields {
   const cleanedSelection = cleanText(snap.selectionText);
   const cleanedBody = cleanText(snap.bodyText);
   const basic = snap.basicTags.map((t) => cleanInline(t)).filter(Boolean).join(' | ');
-  const eduText = snap.eduItems.map((t) => cleanInline(t)).filter(Boolean).join('\n');
-  const workText = snap.workItems.map((t) => cleanInline(t)).filter(Boolean).join('\n');
+  const eduText = snap.eduItems.map((t) => cleanText(t)).filter(Boolean).join('\n');
+  const workItems = snap.workItems.map((t) => cleanText(t)).filter(Boolean);
+  const workText = workItems.join('\n');
   const allText = [
     cleanedSelection,
     basic,
@@ -72,22 +109,45 @@ export function parseLiepinSnapshot(snap: LiepinSnapshot): PartialCandidateField
     .join('\n');
 
   let name = stripCandidateNameNoise(snap.nameText);
-  if (!name) {
-    const m = cleanedBody.match(/(?:姓名|候选人)[:：\s]*([^\s\n|]{2,16})/);
-    if (m) name = stripCandidateNameNoise(m[1]);
-  }
+  if (!name) name = deriveNameFromPageTitle(snap.pageTitle);
+  if (!name) name = extractLiepinNameFromBody(cleanedBody);
 
   let current_company = '';
   let current_title = '';
-  if (snap.workItems.length > 0) {
-    const parsed = parseLiepinWork(snap.workItems[0]);
+  if (workItems.length > 0) {
+    const parsed = parseLiepinWork(workItems[0]);
     current_company = parsed.company;
     current_title = parsed.title;
-  } else {
-    const compMatch = cleanedBody.match(/(?:目前公司|当前公司|所在公司)[:：\s]*([^\n|]{2,40})/);
-    const titleMatch = cleanedBody.match(/(?:目前职位|当前职位|职位名称)[:：\s]*([^\n|]{2,40})/);
-    if (compMatch) current_company = cleanCompanyName(compMatch[1]);
-    if (titleMatch) current_title = cleanJobTitle(titleMatch[1]);
+  }
+  if (!current_company) {
+    const companyLabel = findLabeledValue(cleanedBody, [
+      '目前公司',
+      '当前公司',
+      '所在公司',
+      '现公司',
+      '现任公司',
+      '最近公司',
+      '工作单位',
+      '公司名称',
+    ]);
+    if (companyLabel) current_company = cleanCompanyName(companyLabel);
+  }
+  if (!current_title) {
+    const titleLabel = findLabeledValue(cleanedBody, [
+      '目前职位',
+      '当前职位',
+      '现任职位',
+      '职位名称',
+      '当前职务',
+      '现任职务',
+      '最近职位',
+    ]);
+    if (titleLabel) current_title = cleanJobTitle(titleLabel);
+  }
+  if (!current_company || !current_title) {
+    const fromSection = extractFirstExperienceFromText(cleanedBody, 'company-first');
+    if (!current_company && fromSection.company) current_company = fromSection.company;
+    if (!current_title && fromSection.title) current_title = fromSection.title;
   }
 
   const selectionUsed = Boolean(cleanedSelection);
@@ -100,7 +160,7 @@ export function parseLiepinSnapshot(snap: LiepinSnapshot): PartialCandidateField
     work_years:
       parseWorkYears(basic) ??
       parseWorkYears(allText) ??
-      estimateYearsFromDateRanges(snap.workItems),
+      estimateYearsFromDateRanges(workItems),
     overseas_years:
       parseOverseasYears([workText, eduText, snap.summaryText].filter(Boolean).join('\n')) ??
       parseOverseasYears(allText),
@@ -135,23 +195,42 @@ export function parseLiepinSnapshot(snap: LiepinSnapshot): PartialCandidateField
 
 export const liepinAdapter: SiteAdapter = {
   extract(ctx: AdapterContext): PartialCandidateFields {
-    const { doc, url, selectionText, bodyText } = ctx;
+    const { doc, url, title, selectionText, bodyText } = ctx;
     const snap: LiepinSnapshot = {
       url,
+      pageTitle: title,
       nameText: queryFirstText(doc, [
         '.resume-name',
         '.candidate-name',
         '.basic-info .name',
+        '.name-box .name',
+        '.basic-info-name',
+        '.resume-header-name',
+        '.resume-header .name',
+        '.resume-detail .name',
         '[class*="resume-header"] [class*="name"]',
         '[class*="candidate-name"]',
+        '[class*="resume-name"]',
+        '[class*="basic-info"] [class*="name"]',
+        '[class*="user-name"]',
+        '[class*="name-box"] [class*="name"]',
         'h1',
       ]),
-      basicTags: queryAllTexts(doc, [
-        '.basic-info-list span',
-        '.basic-info li',
-        '.candidate-tags span',
-        '[class*="basic-info"] span',
-      ]),
+      basicTags: queryAllTexts(
+        doc,
+        [
+          '.basic-info-list span',
+          '.basic-info-item span',
+          '.basic-info li',
+          '.candidate-tags span',
+          '.resume-basic-info span',
+          '.resume-base-info span',
+          '[class*="basic-info"] span',
+          '[class*="base-info"] span',
+          '[class*="resume-info"] span',
+        ],
+        16
+      ),
       salaryText: queryFirstText(doc, [
         '.expect-salary',
         '.annual-salary',
@@ -162,7 +241,13 @@ export const liepinAdapter: SiteAdapter = {
         [
           '.work-experience-item',
           '.resume-work-item',
+          '.work-exp-item',
+          '.work-item',
+          '[class*="work-experience"] [class*="item"]',
           '[class*="work-exp"] [class*="item"]',
+          '[class*="work-list"] [class*="item"]',
+          '[class*="work-history"] [class*="item"]',
+          '[class*="resume"] [class*="work"] li',
         ],
         6
       ),
@@ -171,14 +256,19 @@ export const liepinAdapter: SiteAdapter = {
         [
           '.edu-experience-item',
           '.resume-edu-item',
+          '.edu-exp-item',
+          '[class*="edu-experience"] [class*="item"]',
           '[class*="edu-exp"] [class*="item"]',
+          '[class*="education"] [class*="item"]',
         ],
         6
       ),
       summaryText: queryFirstText(doc, [
         '.self-evaluation',
         '[class*="self-eval"]',
+        '[class*="evaluation"]',
         '[class*="advantage"]',
+        '[class*="summary"]',
       ]),
       selectionText,
       bodyText,

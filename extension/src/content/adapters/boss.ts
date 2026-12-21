@@ -4,8 +4,11 @@ import {
   cleanJobTitle,
   cleanText,
   estimateYearsFromDateRanges,
+  extractFirstExperienceFromText,
+  findLabeledValue,
   hasFontObfuscation,
   parseAge,
+  parseCompanyTitleBlock,
   parseDegree,
   parseEmail,
   parseLocation,
@@ -29,6 +32,7 @@ import {
 
 export interface BossSnapshot {
   url?: string;
+  pageTitle?: string;
   nameText: string;
   baseTags: string[];
   expectTexts: string[];
@@ -40,25 +44,54 @@ export interface BossSnapshot {
 }
 
 function splitCompanyTitle(item: string): { company: string; title: string } {
-  const cleaned = cleanInline(item)
-    .replace(/\d{4}[./-]\d{1,2}\s*[-~～至]\s*(?:至今|\d{4}[./-]\d{1,2})/g, '')
+  return parseCompanyTitleBlock(item, 'company-first');
+}
+
+function deriveNameFromPageTitle(pageTitle: string | undefined): string {
+  const cleaned = cleanInline(pageTitle || '');
+  if (!cleaned) return '';
+  const candidate = cleaned
+    .replace(/^【([^】]{1,40})】.*$/, '$1')
+    .replace(
+      /\s*[_\-—–|｜]\s*(?:BOSS直聘|BOSS|直聘|牛人简历|在线简历|个人简历|简历|人才|牛人|推荐牛人).*$/i,
+      ''
+    )
+    .replace(/(?:的)?(?:在线)?(?:个人)?简历\s*$/, '')
     .trim();
-  const parts = cleaned.split(/[·•|｜/—–\s]{2,}|\s*[·•|｜]\s*/).filter(Boolean);
-  if (parts.length >= 2) {
-    return {
-      company: cleanCompanyName(parts[0]),
-      title: cleanJobTitle(parts[1]),
-    };
+  return stripCandidateNameNoise(candidate);
+}
+
+function extractBossNameFromBody(body: string): string {
+  const lines = cleanText(body)
+    .split('\n')
+    .map((line) => cleanInline(line))
+    .filter(Boolean)
+    .slice(0, 60);
+
+  const labeled = findLabeledValue(body, ['姓名', '候选人姓名', '候选人', '牛人姓名', '求职者姓名']);
+  if (labeled) {
+    const candidate = stripCandidateNameNoise(labeled);
+    if (candidate) return candidate;
   }
-  const companyMatch = cleaned.match(
-    /([^\s,，]{2,28}(?:公司|集团|科技|研究院|实验室|银行|证券|华为|腾讯|字节|阿里|百度|美团|网易|京东|小米|商汤|旷视|微软|谷歌))/
-  );
-  if (companyMatch) {
-    const company = cleanCompanyName(companyMatch[1]);
-    const title = cleanJobTitle(cleaned.replace(companyMatch[1], ''));
-    return { company, title };
+
+  const statusRe =
+    /([\u4e00-\u9fa5]{1,4}(?:先生|女士|同学|博士)?)\s*(?:刚刚活跃|今日活跃|本周活跃|本月活跃|近半年活跃|在线|离职[-—–]?[^\s]*|在职[-—–]?[^\s]*)/;
+  for (const line of lines) {
+    const match = line.match(statusRe);
+    if (!match) continue;
+    const candidate = stripCandidateNameNoise(match[1]);
+    if (candidate) return candidate;
   }
-  return { company: cleanCompanyName(cleaned), title: '' };
+
+  const headerRe =
+    /^([\u4e00-\u9fa5]{2,4}(?:先生|女士|同学|博士)?)(?:\s*[（(][^）)]{0,24}[）)])?(?:\s*[|｜·•,，/]\s*|\s+)?(?=\d{1,2}\s*岁|\d{1,2}\s*年(?:以上)?(?:工作)?经验|硕士|博士|本科|大专)/;
+  for (const line of lines) {
+    const match = line.match(headerRe);
+    if (!match) continue;
+    const candidate = stripCandidateNameNoise(match[1]);
+    if (candidate) return candidate;
+  }
+  return '';
 }
 
 export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
@@ -66,8 +99,9 @@ export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
   const cleanedBody = cleanText(snap.bodyText);
   const combinedBase = snap.baseTags.map((t) => cleanInline(t)).filter(Boolean).join(' | ');
   const combinedExpect = snap.expectTexts.map((t) => cleanInline(t)).filter(Boolean).join(' | ');
-  const combinedEdu = snap.eduItems.map((t) => cleanInline(t)).filter(Boolean).join('\n');
-  const combinedWork = snap.workItems.map((t) => cleanInline(t)).filter(Boolean).join('\n');
+  const combinedEdu = snap.eduItems.map((t) => cleanText(t)).filter(Boolean).join('\n');
+  const workItems = snap.workItems.map((t) => cleanText(t)).filter(Boolean);
+  const combinedWork = workItems.join('\n');
   const allText = [
     cleanedSelection,
     combinedBase,
@@ -81,19 +115,15 @@ export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
     .join('\n');
 
   let name = stripCandidateNameNoise(snap.nameText);
-  if (!name) {
-    const m = cleanedBody.match(
-      /([\u4e00-\u9fa5]{1,3}(?:先生|女士|同学|博士)|[\u4e00-\u9fa5]{2,4})\s*(?:刚刚活跃|今日活跃|本周活跃|在线|离职|在职)/
-    );
-    if (m) name = stripCandidateNameNoise(m[1]);
-  }
+  if (!name) name = deriveNameFromPageTitle(snap.pageTitle);
+  if (!name) name = extractBossNameFromBody(cleanedBody);
 
   const age = parseAge(combinedBase) ?? parseAge(allText);
   const degree = parseDegree(combinedBase) || parseDegree(combinedEdu) || parseDegree(allText);
   const work_years =
     parseWorkYears(combinedBase) ??
     parseWorkYears(allText) ??
-    estimateYearsFromDateRanges(snap.workItems);
+    estimateYearsFromDateRanges(workItems);
   const overseas_years =
     parseOverseasYears([combinedWork, combinedEdu, snap.summaryText].filter(Boolean).join('\n')) ??
     parseOverseasYears(allText);
@@ -103,17 +133,48 @@ export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
 
   let current_company = '';
   let current_title = '';
-  if (snap.workItems.length > 0) {
-    const parsed = splitCompanyTitle(snap.workItems[0]);
+  if (workItems.length > 0) {
+    const parsed = splitCompanyTitle(workItems[0]);
     current_company = parsed.company;
     current_title = parsed.title;
-  } else {
-    const workLine = cleanedBody.match(/(?:最近工作|当前公司|工作经历)[:：\s]*([^\n]{3,80})/);
-    if (workLine) {
-      const parsed = splitCompanyTitle(workLine[1]);
-      current_company = parsed.company;
-      current_title = parsed.title;
+  }
+  if (!current_company || !current_title) {
+    const workLabel = findLabeledValue(cleanedBody, ['最近工作', '当前工作', '目前工作', '现任工作']);
+    if (workLabel && (!current_company || !current_title)) {
+      const parsed = splitCompanyTitle(workLabel);
+      if (!current_company && parsed.company) current_company = parsed.company;
+      if (!current_title && parsed.title) current_title = parsed.title;
     }
+  }
+  if (!current_company) {
+    const companyLabel = findLabeledValue(cleanedBody, [
+      '当前公司',
+      '目前公司',
+      '所在公司',
+      '现公司',
+      '现任公司',
+      '最近公司',
+      '工作单位',
+      '公司名称',
+    ]);
+    if (companyLabel) current_company = cleanCompanyName(companyLabel);
+  }
+  if (!current_title) {
+    const titleLabel = findLabeledValue(cleanedBody, [
+      '当前职位',
+      '目前职位',
+      '现任职位',
+      '职位名称',
+      '当前职务',
+      '现任职务',
+      '最近职位',
+    ]);
+    if (titleLabel) current_title = cleanJobTitle(titleLabel);
+  }
+  if (!current_company || !current_title) {
+    const fromSection = extractFirstExperienceFromText(cleanedBody, 'company-first');
+    if (!current_company && fromSection.company) current_company = fromSection.company;
+    if (!current_title && fromSection.title) current_title = fromSection.title;
   }
 
   const selectionUsed = Boolean(cleanedSelection);
@@ -156,39 +217,65 @@ export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
 
 export const bossAdapter: SiteAdapter = {
   extract(ctx: AdapterContext): PartialCandidateFields {
-    const { doc, url, selectionText, bodyText } = ctx;
+    const { doc, url, title, selectionText, bodyText } = ctx;
     const snap: BossSnapshot = {
       url,
+      pageTitle: title,
       nameText: queryFirstText(doc, [
         '.resume-detail-wrap .geek-name',
         '.resume-box .geek-name',
         '.geek-name',
         '.resume-name',
+        '.candidate-name',
         '.name-box .name',
+        '.resume-header .name',
+        '.resume-title .name',
         '[class*="geek-name"]',
+        '[class*="resume-name"]',
+        '[class*="candidate-name"]',
         '[class*="resume-header"] h2',
+        '[class*="resume-header"] h1',
+        '[class*="name-box"] [class*="name"]',
+        'h1',
       ]),
-      baseTags: queryAllTexts(doc, [
-        '.resume-detail-wrap .info-labels span',
-        '.geek-base-info span',
-        '.base-info-labels span',
-        '.info-labels span',
-        '[class*="base-info"] span',
-      ]),
-      expectTexts: queryAllTexts(doc, [
-        '.geek-expect-box',
-        '.expect-item',
-        '[class*="expect-position"]',
-        '.resume-expect',
-        '.salary',
-      ]),
+      baseTags: queryAllTexts(
+        doc,
+        [
+          '.resume-detail-wrap .info-labels span',
+          '.geek-base-info span',
+          '.base-info-labels span',
+          '.info-labels span',
+          '.base-info span',
+          '[class*="base-info"] span',
+          '[class*="geek-info"] span',
+        ],
+        16
+      ),
+      expectTexts: queryAllTexts(
+        doc,
+        [
+          '.geek-expect-box',
+          '.expect-item',
+          '[class*="expect-position"]',
+          '.resume-expect',
+          '[class*="expect"]',
+          '.salary',
+        ],
+        8
+      ),
       workItems: queryAllTexts(
         doc,
         [
           '.work-exp-item',
           '.resume-work-exp .history-item',
-          '.history-item .item-title',
+          '.work-exp .history-item',
+          '[class*="work-exp"] .history-item',
+          '.resume-work-list .item',
+          '[class*="work-experience"] [class*="item"]',
           '[class*="work-exp"] [class*="item"]',
+          '[class*="work-list"] [class*="item"]',
+          '[class*="work-history"] [class*="item"]',
+          '[class*="career"] [class*="item"]',
         ],
         6
       ),
@@ -197,8 +284,10 @@ export const bossAdapter: SiteAdapter = {
         [
           '.edu-exp-item',
           '.resume-edu-exp .history-item',
+          '[class*="edu-exp"] .history-item',
           '[class*="edu-exp"] [class*="item"]',
           '[class*="education"] [class*="item"]',
+          '[class*="edu-history"] [class*="item"]',
         ],
         6
       ),
@@ -207,6 +296,7 @@ export const bossAdapter: SiteAdapter = {
         '.advantage-text',
         '.self-eval',
         '[class*="advantage"]',
+        '[class*="self-eval"]',
       ]),
       selectionText,
       bodyText,

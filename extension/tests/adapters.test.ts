@@ -17,6 +17,8 @@ import {
   parseUniversity,
   parseWechat,
   parseWorkYears,
+  parseCompanyTitleBlock,
+  stripCandidateNameNoise,
 } from '../src/shared/parsers.ts';
 import { parseBossSnapshot } from '../src/content/adapters/boss.ts';
 import { parseLiepinSnapshot } from '../src/content/adapters/liepin.ts';
@@ -416,4 +418,215 @@ test('site adapters handle boundary cases cleanly across BOSS, Liepin, Maimai, L
   assert.equal(genericEdge.degree, '博士');
   assert.equal(genericEdge.university, '清华大学');
   assert.equal(genericEdge.email, 'zhouming@example.org');
+});
+
+test('shared company/title parser keeps hyphenated English names and parses flattened blocks', () => {
+  assert.equal(stripCandidateNameNoise('Jean-Luc Picard'), 'Jean-Luc Picard');
+  assert.equal(stripCandidateNameNoise("Mary-Jane O'Connor, PhD"), "Mary-Jane O'Connor");
+  assert.equal(stripCandidateNameNoise('Wei Zhang - Staff Engineer at Google'), 'Wei Zhang');
+  assert.equal(stripCandidateNameNoise('Wei Zhang | LinkedIn'), 'Wei Zhang');
+
+  const linkedinBlock = parseCompanyTitleBlock(
+    'Staff Software Engineer\nStaff Software Engineer\nGoogle · Full-time\nJan 2022 - Present · 3 yrs 5 mos',
+    'title-first'
+  );
+  assert.equal(linkedinBlock.title, 'Staff Software Engineer');
+  assert.equal(linkedinBlock.company, 'Google');
+
+  const bossFlat = parseCompanyTitleBlock('华为技术有限公司 高级算法工程师 2020.01-2023.01', 'company-first');
+  assert.equal(bossFlat.company, '华为技术有限公司');
+  assert.equal(bossFlat.title, '高级算法工程师');
+
+  const bossReverseFlat = parseCompanyTitleBlock('高级算法工程师 腾讯 2021.03-至今', 'company-first');
+  assert.equal(bossReverseFlat.company, '腾讯');
+  assert.equal(bossReverseFlat.title, '高级算法工程师');
+});
+
+test('LinkedIn full-English candidate falls back to page title and body sections', () => {
+  const bodyLines = [
+    'Skip to main content',
+    'LinkedIn',
+    'Wei Zhang',
+    'He/Him',
+    'San Francisco Bay Area',
+    'About',
+    'Building large-scale recommendation systems.',
+    'Experience',
+    'Staff Software Engineer',
+    'Google · Full-time',
+    'Jan 2022 - Present · 3 yrs 5 mos',
+    'Mountain View, California, United States',
+    'Research Scientist',
+    'Meta AI · Full-time',
+    'Jun 2019 - Dec 2021 · 2 yrs 7 mos',
+    'Education',
+    'Stanford University',
+    'Master of Science in Computer Science',
+    '2018 - 2020',
+  ];
+  const result = parseLinkedinSnapshot({
+    url: 'https://www.linkedin.com/in/wei-zhang/',
+    pageTitle: 'Wei Zhang - Staff Software Engineer at Google | LinkedIn',
+    nameText: '',
+    headlineText: '',
+    locationText: '',
+    experienceItems: [],
+    educationItems: [],
+    aboutText: '',
+    selectionText: '',
+    bodyText: bodyLines.join('\n'),
+  });
+
+  assert.equal(result.isProfileDetected, true);
+  assert.equal(result.name, 'Wei Zhang');
+  assert.equal(result.current_title, 'Staff Software Engineer');
+  assert.equal(result.current_company, 'Google');
+  assert.equal(result.university, 'Stanford University');
+  assert.equal(result.degree, '硕士');
+  assert.ok(result.location?.includes('San Francisco'));
+  assert.ok(result.summary?.includes('recommendation systems'));
+});
+
+test('LinkedIn parses modern title-first experience blocks and hyphenated English names', () => {
+  const result = parseLinkedinSnapshot({
+    url: 'https://www.linkedin.com/in/jean-luc-picard/',
+    pageTitle: 'Jean-Luc Picard | LinkedIn',
+    nameText: 'Jean-Luc Picard',
+    headlineText: '',
+    locationText: 'London, England, United Kingdom',
+    experienceItems: [
+      [
+        'Staff AI Infra Architect',
+        'Staff AI Infra Architect',
+        'NVIDIA · Full-time',
+        'NVIDIA · Full-time',
+        'Jul 2022 - Present · 3 yrs',
+      ].join('\n'),
+    ],
+    educationItems: [
+      'Stanford University\nPh.D. in Computer Science\n2014 - 2018',
+    ],
+    aboutText: '',
+    selectionText: '',
+    bodyText: 'Jean-Luc Picard London',
+  });
+
+  assert.equal(result.name, 'Jean-Luc Picard');
+  assert.equal(result.current_title, 'Staff AI Infra Architect');
+  assert.equal(result.current_company, 'NVIDIA');
+  assert.equal(result.university, 'Stanford University');
+  assert.equal(result.degree, '博士');
+  assert.ok(typeof result.overseas_years === 'number' && result.overseas_years >= 3);
+});
+
+test('Liepin fills name, current company, and title from page title, multiline items, and body fallback', () => {
+  const fromItem = parseLiepinSnapshot({
+    url: 'https://lpt.liepin.com/resume/detail/123',
+    pageTitle: '林女士的简历_猎聘',
+    nameText: '',
+    basicTags: ['31岁', '硕士', '6年经验', '上海'],
+    salaryText: '年薪85万',
+    workItems: ['高级研发经理\n商汤科技\n2022.01 - 至今'],
+    eduItems: ['复旦大学\n人工智能\n硕士'],
+    summaryText: '',
+    selectionText: '',
+    bodyText: '林女士 上海 复旦大学 硕士 年薪85万',
+  });
+
+  assert.equal(fromItem.isProfileDetected, true);
+  assert.equal(fromItem.name, '林女士');
+  assert.equal(fromItem.current_company, '商汤科技');
+  assert.equal(fromItem.current_title, '高级研发经理');
+
+  const fromBody = parseLiepinSnapshot({
+    url: 'https://lpt.liepin.com/resume/detail/456',
+    pageTitle: '猎聘',
+    nameText: '简历详情',
+    basicTags: ['32岁', '硕士', '8年经验', '上海'],
+    salaryText: '',
+    workItems: [],
+    eduItems: ['复旦大学 硕士'],
+    summaryText: '',
+    selectionText: '',
+    bodyText: [
+      '王女士 32岁 硕士 8年经验 上海',
+      '工作经历',
+      '字节跳动',
+      '高级算法工程师',
+      '2021.03 - 至今',
+      '项目经历',
+      '推荐系统排序优化',
+    ].join('\n'),
+  });
+
+  assert.equal(fromBody.isProfileDetected, true);
+  assert.equal(fromBody.name, '王女士');
+  assert.equal(fromBody.current_company, '字节跳动');
+  assert.equal(fromBody.current_title, '高级算法工程师');
+});
+
+test('BOSS fills current company and title from flattened items, section fallback, and labels', () => {
+  const fromFlatItem = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/recommend',
+    pageTitle: '陈先生的简历_牛人_BOSS直聘',
+    nameText: '',
+    baseTags: ['35岁', '9年经验', '博士'],
+    expectTexts: [],
+    workItems: ['腾讯 高级算法工程师 2021.03-至今'],
+    eduItems: ['清华大学 博士'],
+    summaryText: '',
+    selectionText: '',
+    bodyText: '陈先生 35岁 9年经验 博士 腾讯 高级算法工程师',
+  });
+
+  assert.equal(fromFlatItem.isProfileDetected, true);
+  assert.equal(fromFlatItem.name, '陈先生');
+  assert.equal(fromFlatItem.current_company, '腾讯');
+  assert.equal(fromFlatItem.current_title, '高级算法工程师');
+
+  const fromSection = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/recommend',
+    pageTitle: 'BOSS直聘',
+    nameText: '',
+    baseTags: ['35岁', '9年经验', '博士'],
+    expectTexts: [],
+    workItems: [],
+    eduItems: [],
+    summaryText: '',
+    selectionText: '',
+    bodyText: [
+      '推荐牛人',
+      '陈先生 刚刚活跃',
+      '35岁 9年经验 博士',
+      '工作经历',
+      '华为技术有限公司',
+      '首席算法专家',
+      '2021.03 - 至今',
+      '教育经历',
+      '清华大学 博士',
+    ].join('\n'),
+  });
+
+  assert.equal(fromSection.isProfileDetected, true);
+  assert.equal(fromSection.name, '陈先生');
+  assert.equal(fromSection.current_company, '华为技术有限公司');
+  assert.equal(fromSection.current_title, '首席算法专家');
+
+  const fromLabels = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/recommend',
+    pageTitle: '陈先生-简历-BOSS直聘',
+    nameText: '',
+    baseTags: ['35岁', '博士'],
+    expectTexts: [],
+    workItems: [],
+    eduItems: [],
+    summaryText: '',
+    selectionText: '',
+    bodyText: '姓名：陈先生\n当前公司：字节跳动\n当前职位：资深架构师\n期望职位：算法专家',
+  });
+
+  assert.equal(fromLabels.isProfileDetected, true);
+  assert.equal(fromLabels.name, '陈先生');
+  assert.equal(fromLabels.current_company, '字节跳动');
+  assert.equal(fromLabels.current_title, '资深架构师');
 });
