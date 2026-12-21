@@ -178,12 +178,23 @@ function splitSingleCompanyTitleLine(
 
   // Chinese company suffix followed by a title: "华为技术有限公司 高级算法工程师"
   const cnCompanyFirst = cleaned.match(
-    /^(.{2,48}?(?:股份有限公司|有限责任公司|有限公司|公司|集团|有限合伙|研究院|研究所|实验室|工作室|银行|证券|基金|资本|控股|科技|网络|信息技术|研究院|大学|学院|医院))[\s,，|｜·•]+(.{2,80})$/
+    /^(.{2,48}(?:股份有限公司|有限责任公司|有限公司|公司|集团|有限合伙|研究院|研究所|实验室|工作室|银行|证券|基金|资本|控股|科技|网络|信息技术|软件|智能|人工智能|半导体|芯片|医药|生物|新能源|电子|通信|传媒|咨询|事务所|大学|学院|医院|中心))[\s,，|｜·•]+(.{2,80})$/
   );
   if (cnCompanyFirst && looksLikeJobTitle(cnCompanyFirst[2])) {
     return {
       company: cleanCompanyName(cnCompanyFirst[1]),
       title: cleanJobTitle(cnCompanyFirst[2]),
+    };
+  }
+
+  // No-whitespace fallback for legal-suffix companies concatenated by inline/block spans
+  const cnCompanyNoSpace = cleaned.match(
+    /^(.{2,48}(?:股份有限公司|有限责任公司|有限公司|公司|集团))(.{2,80})$/
+  );
+  if (cnCompanyNoSpace && looksLikeJobTitle(cnCompanyNoSpace[2])) {
+    return {
+      company: cleanCompanyName(cnCompanyNoSpace[1]),
+      title: cleanJobTitle(cnCompanyNoSpace[2]),
     };
   }
 

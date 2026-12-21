@@ -440,6 +440,10 @@ test('shared company/title parser keeps hyphenated English names and parses flat
   const bossReverseFlat = parseCompanyTitleBlock('高级算法工程师 腾讯 2021.03-至今', 'company-first');
   assert.equal(bossReverseFlat.company, '腾讯');
   assert.equal(bossReverseFlat.title, '高级算法工程师');
+
+  const bossNoSpace = parseCompanyTitleBlock('华为技术有限公司高级算法工程师', 'company-first');
+  assert.equal(bossNoSpace.company, '华为技术有限公司');
+  assert.equal(bossNoSpace.title, '高级算法工程师');
 });
 
 test('LinkedIn full-English candidate falls back to page title and body sections', () => {
