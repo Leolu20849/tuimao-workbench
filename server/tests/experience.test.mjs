@@ -605,3 +605,65 @@ test('Experience-6: 模型输出因 max_tokens 截断时给出明确错误而非
     mockServer.close();
   }
 });
+
+test('Experience-7: 候选人批量软删除移入回收站、重复幂等、恢复与非法参数拦截', async () => {
+  const mk = async (name) => {
+    const res = await apiFetch('/api/candidates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, university: '清华大学', highest_degree: '博士' }),
+    });
+    assert.equal(res.status, 201);
+    return res.json;
+  };
+
+  const c1 = await mk('批量删除候选人甲');
+  const c2 = await mk('批量删除候选人乙');
+  const keep = await mk('保留候选人丙');
+
+  const delRes = await apiFetch('/api/candidates/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [c1.id, c2.id, c1.id, 99999999] }),
+  });
+  assert.equal(delRes.status, 200);
+  assert.equal(delRes.json.softDeleted, true);
+  assert.equal(delRes.json.deletedCount, 2);
+  assert.deepEqual(delRes.json.ids.sort((a, b) => a - b), [c1.id, c2.id].sort((a, b) => a - b));
+
+  const active = (await apiFetch('/api/candidates')).json;
+  assert.ok(active.some((c) => c.id === keep.id));
+  assert.ok(!active.some((c) => c.id === c1.id || c.id === c2.id));
+
+  const trash = (await apiFetch('/api/candidates/trash')).json;
+  assert.ok(trash.some((c) => c.id === c1.id));
+  assert.ok(trash.some((c) => c.id === c2.id));
+
+  // 重复删除不报错，计数 0
+  const repeat = await apiFetch('/api/candidates/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [c1.id] }),
+  });
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.json.deletedCount, 0);
+
+  // 恢复其一
+  const restored = await apiFetch(`/api/candidates/${c2.id}/restore`, { method: 'POST' });
+  assert.equal(restored.status, 200);
+  assert.ok((await apiFetch('/api/candidates')).json.some((c) => c.id === c2.id));
+
+  // 非法参数 400
+  const empty = await apiFetch('/api/candidates/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [] }),
+  });
+  assert.equal(empty.status, 400);
+  const bad = await apiFetch('/api/candidates/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: ['abc'] }),
+  });
+  assert.equal(bad.status, 400);
+});

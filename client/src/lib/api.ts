@@ -293,6 +293,15 @@ export const api = {
     }),
   deleteCandidate: (id: number) =>
     request<{ ok: boolean; softDeleted?: boolean }>(`/api/candidates/${id}`, { method: 'DELETE' }),
+  batchDeleteCandidates: (ids: number[]) =>
+    request<{ ok: boolean; softDeleted: boolean; deletedCount: number; ids: number[] }>(
+      '/api/candidates/batch-delete',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      }
+    ),
   restoreCandidate: (id: number) =>
     request<{ ok: boolean; candidate: Candidate }>(`/api/candidates/${id}/restore`, { method: 'POST' }),
   permanentDeleteCandidate: (id: number) =>

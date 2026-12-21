@@ -650,6 +650,55 @@ candidatesRouter.post('/batch-status', (req, res) => {
   });
 });
 
+// Batch soft delete candidates into recycle bin
+candidatesRouter.post('/batch-delete', (req, res) => {
+  const rawIds = req.body?.ids;
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return res.status(400).json({ error: '请选择至少一位候选人' });
+  }
+  if (rawIds.length > 500) {
+    return res.status(400).json({ error: '单次批量删除最多支持 500 位候选人' });
+  }
+
+  const ids: number[] = [];
+  for (const raw of rawIds) {
+    const id = parsePositiveIntId(raw);
+    if (id === null) {
+      return res.status(400).json({ error: '无效的候选人 ID 列表' });
+    }
+    ids.push(id);
+  }
+  const uniqueIds = Array.from(new Set(ids));
+
+  const deletedIds = runInTransaction(() => {
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const existingRows = db
+      .prepare(`SELECT id FROM candidates WHERE id IN (${placeholders}) AND deleted_at IS NULL`)
+      .all(...uniqueIds) as Array<{ id: number }>;
+
+    const updateStmt = db.prepare(
+      `UPDATE candidates SET deleted_at = datetime('now', 'localtime'), updated_at = datetime('now', 'localtime') WHERE id = ?`
+    );
+    const changedIds: number[] = [];
+    for (const row of existingRows) {
+      updateStmt.run(row.id);
+      changedIds.push(row.id);
+    }
+    return changedIds;
+  });
+
+  for (const id of deletedIds) {
+    syncCandidateIndex(id);
+  }
+
+  res.json({
+    ok: true,
+    softDeleted: true,
+    deletedCount: deletedIds.length,
+    ids: deletedIds,
+  });
+});
+
 // Recycle Bin list (must be declared BEFORE /:id)
 candidatesRouter.get('/trash', (_req, res) => {
   const rows = db

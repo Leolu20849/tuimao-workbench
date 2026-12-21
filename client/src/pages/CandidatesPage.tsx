@@ -138,6 +138,7 @@ export function CandidatesPage({
   const [batchStatus, setBatchStatus] = useState<string>('已触达');
   const [batchNote, setBatchNote] = useState('');
   const [batchUpdating, setBatchUpdating] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [creatingCandidate, setCreatingCandidate] = useState(false);
 
@@ -542,6 +543,49 @@ export function CandidatesPage({
       toast('error', e.message || '批量更新状态失败');
     } finally {
       setBatchUpdating(false);
+    }
+  };
+
+  const handleDeleteCandidate = async (c: Pick<Candidate, 'id' | 'name'>) => {
+    const ok = await confirm({
+      title: `将候选人「${c.name}」移入回收站？`,
+      description: '移入后该候选人将暂不参与匹配与列表展示，可在右上角「回收站」随时恢复。',
+      confirmLabel: '移入回收站',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteCandidate(c.id);
+      if (selected?.id === c.id) closeDetail();
+      setSelectedIds((prev) => prev.filter((id) => id !== c.id));
+      toast('info', '候选人已移入回收站');
+      await load();
+    } catch (err: any) {
+      toast('error', err.message || '删除失败');
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.length === 0 || batchDeleting) return;
+    const ids = [...selectedIds];
+    const ok = await confirm({
+      title: `将选中的 ${ids.length} 位候选人移入回收站？`,
+      description: '移入回收站后这些候选人将暂不参与匹配与列表展示，可在右上角「回收站」随时恢复。',
+      confirmLabel: '批量移入回收站',
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchDeleting(true);
+    try {
+      const res = await api.batchDeleteCandidates(ids);
+      if (selected && ids.includes(selected.id)) closeDetail();
+      setSelectedIds([]);
+      toast('info', `已将 ${res.deletedCount} 位候选人移入回收站`);
+      await load();
+    } catch (e: any) {
+      toast('error', e.message || '批量删除失败');
+    } finally {
+      setBatchDeleting(false);
     }
   };
 
@@ -2031,13 +2075,24 @@ export function CandidatesPage({
                     </td>
 
                     <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        onClick={() => onOpenMatchCandidate(c.id)}
-                        className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        多岗匹配
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={() => onOpenMatchCandidate(c.id)}
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          多岗匹配
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCandidate(c)}
+                          title="移入回收站"
+                          aria-label={`删除候选人 ${c.name}`}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                   );
@@ -2086,12 +2141,21 @@ export function CandidatesPage({
             />
             <button
               type="button"
-              disabled={batchUpdating}
+              disabled={batchUpdating || batchDeleting}
               onClick={() => void handleBatchStatusUpdate()}
               className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
             >
               {batchUpdating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               批量改状态
+            </button>
+            <button
+              type="button"
+              disabled={batchDeleting || batchUpdating}
+              onClick={() => void handleBatchDelete()}
+              className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
+            >
+              {batchDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+              {batchDeleting ? '正在删除...' : '批量删除'}
             </button>
           </div>
         </div>
@@ -2728,23 +2792,7 @@ export function CandidatesPage({
                 候选人匹配职位
               </button>
               <button
-                onClick={async () => {
-                  const ok = await confirm({
-                    title: `将候选人「${selected.name}」移入回收站？`,
-                    description: '移入后该候选人将暂不参与匹配与列表展示，可在右上角「回收站」随时恢复。',
-                    confirmLabel: '移入回收站',
-                    danger: true,
-                  });
-                  if (!ok) return;
-                  try {
-                    await api.deleteCandidate(selected.id);
-                    closeDetail();
-                    toast('info', '候选人已移入回收站');
-                    await load();
-                  } catch (err: any) {
-                    toast('error', err.message || '删除失败');
-                  }
-                }}
+                onClick={() => void handleDeleteCandidate(selected)}
                 title="移入回收站"
                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
               >
