@@ -17,7 +17,9 @@ import {
   decodeOriginalName,
   DEMAND_CATEGORY_SET,
   DEMAND_PRIORITY_SET,
+  DEMAND_TALENT_TYPE_SET,
   parseIdOr400,
+  parsePositiveIntId,
   resolveSafePath,
   toFlag,
   toNullableNumber,
@@ -82,9 +84,9 @@ demandsRouter.get('/', (req, res) => {
   if (q && String(q).trim()) {
     const like = `%${String(q).trim()}%`;
     conditions.push(
-      '(d.company_name LIKE ? OR d.group_name LIKE ? OR d.direct_unit LIKE ? OR d.job_title LIKE ? OR d.job_level LIKE ? OR d.business_field LIKE ? OR d.directions LIKE ? OR d.requirements LIKE ? OR d.location LIKE ? OR d.province LIKE ? OR d.city LIKE ? OR d.contact_person LIKE ? OR d.notes LIKE ?)'
+      '(d.company_name LIKE ? OR d.group_name LIKE ? OR d.direct_unit LIKE ? OR d.job_title LIKE ? OR d.job_level LIKE ? OR d.business_field LIKE ? OR d.talent_type LIKE ? OR d.directions LIKE ? OR d.requirements LIKE ? OR d.location LIKE ? OR d.province LIKE ? OR d.city LIKE ? OR d.contact_person LIKE ? OR d.notes LIKE ?)'
     );
-    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like, like);
   }
   if (only_gap === 'true') {
     conditions.push(`d.priority != '已停止' AND COALESCE(rec_agg.rec_count, 0) = 0`);
@@ -193,6 +195,10 @@ demandsRouter.post('/', (req, res) => {
     const statusCheck = validateEnumValue(b.status, DEMAND_PRIORITY_SET, '需求状态');
     if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
   }
+  if (b.talent_type !== undefined && String(b.talent_type).trim() !== '') {
+    const talentCheck = validateEnumValue(b.talent_type, DEMAND_TALENT_TYPE_SET, '需求人才类型');
+    if (!talentCheck.valid) return res.status(400).json({ error: talentCheck.error });
+  }
   const numErr = validateDemandNumericFields(b);
   if (numErr) return res.status(400).json({ error: numErr });
 
@@ -203,19 +209,21 @@ demandsRouter.post('/', (req, res) => {
   const province = toText(b.province).trim();
   const city = toText(b.city).trim();
   const location = toText(b.location).trim() || joinLocationLabel(province, city);
+  const category = b.category === 'special' ? 'special' : 'non_special';
+  const talentType = category === 'special' ? toText(b.talent_type).trim() : '';
 
   const stmt = db.prepare(`
     INSERT INTO demands (
       category, start_time, group_name, direct_unit, company_name, job_title, job_level, business_field,
       priority, directions, requirements, location, province, city, headcount, contact_person, notes,
-      talent_cc, talent_bsh, talent_phd,
+      talent_cc, talent_bsh, talent_phd, talent_type,
       max_age, min_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
       is_confidential, confidential_note, no_ai_comment
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const info = stmt.run(
-    b.category === 'special' ? 'special' : 'non_special',
+    category,
     toText(b.start_time),
     toText(b.group_name),
     toText(b.direct_unit).trim(),
@@ -235,6 +243,7 @@ demandsRouter.post('/', (req, res) => {
     toFlag(b.talent_cc),
     toFlag(b.talent_bsh),
     toFlag(b.talent_phd),
+    talentType,
     b.max_age !== undefined ? toNullableNumber(b.max_age) : autoRules.max_age,
     b.min_age !== undefined ? toNullableNumber(b.min_age) : autoRules.min_age,
     b.min_degree !== undefined ? toText(b.min_degree) : autoRules.min_degree,
@@ -280,6 +289,10 @@ demandsRouter.put('/:id', (req, res) => {
     const statusCheck = validateEnumValue(b.status, DEMAND_PRIORITY_SET, '需求状态');
     if (!statusCheck.valid) return res.status(400).json({ error: statusCheck.error });
   }
+  if (b.talent_type !== undefined && String(b.talent_type).trim() !== '') {
+    const talentCheck = validateEnumValue(b.talent_type, DEMAND_TALENT_TYPE_SET, '需求人才类型');
+    if (!talentCheck.valid) return res.status(400).json({ error: talentCheck.error });
+  }
   const numErr = validateDemandNumericFields(b);
   if (numErr) return res.status(400).json({ error: numErr });
   const reqText = b.requirements !== undefined ? toText(b.requirements) : existing.requirements;
@@ -296,6 +309,13 @@ demandsRouter.put('/:id', (req, res) => {
       : b.province !== undefined || b.city !== undefined
         ? joinLocationLabel(nextProvince, nextCity)
         : existing.location;
+  const nextCategory = b.category !== undefined ? String(b.category).trim() : existing.category;
+  const nextTalentType =
+    nextCategory === 'special'
+      ? b.talent_type !== undefined
+        ? toText(b.talent_type).trim()
+        : existing.talent_type || ''
+      : '';
 
   db.prepare(`
     UPDATE demands SET
@@ -303,14 +323,14 @@ demandsRouter.put('/:id', (req, res) => {
       job_title = ?, job_level = ?, business_field = ?, priority = ?,
       directions = ?, requirements = ?, location = ?, province = ?, city = ?, headcount = ?,
       contact_person = ?, notes = ?,
-      talent_cc = ?, talent_bsh = ?, talent_phd = ?,
+      talent_cc = ?, talent_bsh = ?, talent_phd = ?, talent_type = ?,
       max_age = ?, min_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
       salary_min = ?, salary_max = ?,
       school_requirement = ?, is_confidential = ?, confidential_note = ?, no_ai_comment = ?,
       updated_at = datetime('now', 'localtime')
     WHERE id = ?
   `).run(
-    b.category ?? existing.category,
+    nextCategory,
     b.start_time !== undefined ? toText(b.start_time) : existing.start_time,
     b.group_name !== undefined ? toText(b.group_name) : existing.group_name,
     b.direct_unit !== undefined ? toText(b.direct_unit).trim() : existing.direct_unit,
@@ -330,6 +350,7 @@ demandsRouter.put('/:id', (req, res) => {
     b.talent_cc !== undefined ? toFlag(b.talent_cc) : existing.talent_cc,
     b.talent_bsh !== undefined ? toFlag(b.talent_bsh) : existing.talent_bsh,
     b.talent_phd !== undefined ? toFlag(b.talent_phd) : existing.talent_phd,
+    nextTalentType,
     b.max_age !== undefined
       ? toNullableNumber(b.max_age)
       : shouldReExtract && autoRules
@@ -392,6 +413,47 @@ demandsRouter.put('/:id', (req, res) => {
 
   const updated = db.prepare('SELECT * FROM demands WHERE id = ?').get(id);
   res.json(updated);
+});
+
+// Batch soft delete demands into recycle bin
+demandsRouter.post('/batch-delete', (req, res) => {
+  const rawIds = req.body?.ids;
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return res.status(400).json({ error: '请选择至少一个职位' });
+  }
+  if (rawIds.length > 500) {
+    return res.status(400).json({ error: '单次批量删除最多支持 500 个职位' });
+  }
+
+  const ids: number[] = [];
+  for (const raw of rawIds) {
+    const id = parsePositiveIntId(raw);
+    if (id === null) return res.status(400).json({ error: '无效的职位 ID 列表' });
+    ids.push(id);
+  }
+  const uniqueIds = Array.from(new Set(ids));
+
+  const deletedIds = runInTransaction(() => {
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const existingRows = db
+      .prepare(`SELECT id FROM demands WHERE id IN (${placeholders}) AND deleted_at IS NULL`)
+      .all(...uniqueIds) as Array<{ id: number }>;
+    const updateStmt = db.prepare(
+      `UPDATE demands SET deleted_at = datetime('now', 'localtime'), updated_at = datetime('now', 'localtime') WHERE id = ?`
+    );
+    const changedIds: number[] = [];
+    for (const row of existingRows) {
+      updateStmt.run(row.id);
+      changedIds.push(row.id);
+    }
+    return changedIds;
+  });
+
+  for (const id of deletedIds) {
+    syncDemandIndex(id);
+  }
+
+  res.json({ ok: true, softDeleted: true, deletedCount: deletedIds.length, ids: deletedIds });
 });
 
 // Soft delete demand
@@ -498,6 +560,7 @@ function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
       changedFields.push(flag);
     }
   }
+  merged.talent_type = existing.talent_type || '';
 
   const reqOrNotesChanged = changedFields.includes('requirements') || changedFields.includes('notes');
   const nextRules = reqOrNotesChanged

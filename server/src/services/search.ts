@@ -228,6 +228,7 @@ export function buildDemandEmbeddingText(row: any): string {
     row.job_title,
     row.job_level,
     row.business_field,
+    row.talent_type,
     row.location || [row.province, row.city].filter(Boolean).join(''),
     row.directions,
     row.requirements,

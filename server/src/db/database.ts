@@ -199,7 +199,7 @@ export function syncDemandIndex(demandId: number): void {
     tokenizeForFts(`${row.group_name || ''} ${row.direct_unit || ''}`),
     tokenizeForFts(`${row.company_name || ''} ${row.location || ''} ${row.province || ''} ${row.city || ''}`),
     tokenizeForFts(
-      `${row.directions || ''} ${row.job_title || ''} ${row.job_level || ''} ${row.business_field || ''}`
+      `${row.directions || ''} ${row.job_title || ''} ${row.job_level || ''} ${row.business_field || ''} ${row.talent_type || ''}`
     ),
     tokenizeForFts(`${row.requirements || ''} ${row.school_requirement || ''} ${row.min_degree || ''}`),
     tokenizeForFts(row.notes),
@@ -255,6 +255,7 @@ export function initDatabase(): void {
       talent_cc INTEGER NOT NULL DEFAULT 0,
       talent_bsh INTEGER NOT NULL DEFAULT 0,
       talent_phd INTEGER NOT NULL DEFAULT 0,
+      talent_type TEXT DEFAULT '',
       max_age INTEGER,
       min_age INTEGER,
       min_degree TEXT DEFAULT '',
@@ -393,6 +394,7 @@ export function initDatabase(): void {
   ensureColumn('demands', 'city', "TEXT DEFAULT ''");
   ensureColumn('demands', 'headcount', 'INTEGER');
   ensureColumn('demands', 'min_age', 'INTEGER');
+  ensureColumn('demands', 'talent_type', "TEXT DEFAULT ''");
   ensureColumn('candidates', 'birth_year', 'INTEGER');
   ensureColumn('candidates', 'education_history', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'deleted_at', 'TEXT DEFAULT NULL');

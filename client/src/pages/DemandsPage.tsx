@@ -54,10 +54,13 @@ const DEMAND_FIELD_LABELS: Record<string, string> = {
   talent_cc: 'CC',
   talent_bsh: 'BSH',
   talent_phd: '应届博士',
+  talent_type: '需求人才类型',
   max_age: '年龄上限',
   min_age: '年龄下限',
   min_degree: '学历',
 };
+
+const DEMAND_TALENT_TYPES = ['CC', 'BSH', '应届博士', '卓越工程师'] as const;
 
 function demandLocationLabel(d: Pick<Demand, 'location' | 'province' | 'city'>): string {
   return (d.location || '').trim() || [d.province, d.city].filter(Boolean).join('');
@@ -134,6 +137,10 @@ export function DemandsPage({
   const [trashList, setTrashList] = useState<Demand[]>([]);
   const [loadingTrash, setLoadingTrash] = useState(false);
 
+  // Batch selection state
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+
   // Saved Report Viewer/Editor Modal inside Demand Detail
   const [reportModal, setReportModal] = useState<{
     recId: number;
@@ -168,6 +175,7 @@ export function DemandsPage({
     talent_cc: 0,
     talent_bsh: 0,
     talent_phd: 0,
+    talent_type: '',
   });
   const [form, setForm] = useState<Partial<Demand>>(makeEmptyForm);
 
@@ -203,6 +211,14 @@ export function DemandsPage({
       if (seq === loadSeqRef.current) setLoading(false);
     }
   };
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [tab, priorityFilter, debouncedQuery]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => prev.filter((id) => demands.some((d) => d.id === id)));
+  }, [demands]);
 
   useEffect(() => {
     void load();
@@ -261,6 +277,62 @@ export function DemandsPage({
     }
   };
 
+  const handleToggleSelectAll = () => {
+    if (demands.length === 0) return;
+    if (selectedIds.length === demands.length) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(demands.map((d) => d.id));
+    }
+  };
+
+  const handleToggleSelectOne = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleDeleteDemand = async (d: Demand) => {
+    const ok = await confirm({
+      title: `将「${d.company_name}」移入回收站？`,
+      description: '移入回收站后该职位将暂不参与匹配，可在右上角「回收站」随时恢复。',
+      confirmLabel: '移入回收站',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteDemand(d.id);
+      toast('info', '职位已移入回收站');
+      if (selectedDemand?.id === d.id) closeDetail();
+      setSelectedIds((prev) => prev.filter((id) => id !== d.id));
+      await load();
+    } catch (e: any) {
+      toast('error', e.message || '删除失败');
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.length === 0 || batchDeleting) return;
+    const ids = [...selectedIds];
+    const ok = await confirm({
+      title: `将选中的 ${ids.length} 个职位移入回收站？`,
+      description: '移入回收站后这些职位将暂不参与匹配，可在右上角「回收站」随时恢复。',
+      confirmLabel: '批量移入回收站',
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchDeleting(true);
+    try {
+      const res = await api.batchDeleteDemands(ids);
+      toast('info', `已将 ${res.deletedCount} 个职位移入回收站`);
+      if (selectedDemand && ids.includes(selectedDemand.id)) closeDetail();
+      setSelectedIds([]);
+      await load();
+    } catch (e: any) {
+      toast('error', e.message || '批量删除失败');
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
   const startEditing = () => {
     if (!selectedDemand) return;
     const locParts = splitLocationToProvinceCity(selectedDemand.location || '');
@@ -284,6 +356,7 @@ export function DemandsPage({
       talent_cc: selectedDemand.talent_cc,
       talent_bsh: selectedDemand.talent_bsh,
       talent_phd: selectedDemand.talent_phd,
+      talent_type: selectedDemand.talent_type || '',
       min_age: selectedDemand.min_age ?? null,
       max_age: selectedDemand.max_age,
       min_degree: selectedDemand.min_degree,
@@ -592,6 +665,39 @@ export function DemandsPage({
 
       {/* Demands List */}
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+        {!loading && demands.length > 0 && (
+          <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <label className="flex items-center gap-2 text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                aria-label="全选当前列表职位"
+                checked={demands.length > 0 && selectedIds.length === demands.length}
+                ref={(el) => {
+                  if (el) {
+                    el.indeterminate = selectedIds.length > 0 && selectedIds.length < demands.length;
+                  }
+                }}
+                onChange={handleToggleSelectAll}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>
+                全选当前列表（{demands.length}）
+                {selectedIds.length > 0 && (
+                  <span className="ml-1.5 text-blue-700 font-medium">已选 {selectedIds.length} 个</span>
+                )}
+              </span>
+            </label>
+            <button
+              type="button"
+              disabled={selectedIds.length === 0 || batchDeleting}
+              onClick={() => void handleBatchDelete()}
+              className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-600 font-medium hover:bg-rose-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors"
+            >
+              {batchDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+              {batchDeleting ? '正在删除...' : `批量删除${selectedIds.length > 0 ? `（${selectedIds.length}）` : ''}`}
+            </button>
+          </div>
+        )}
         {loading ? (
           <CardListSkeleton rows={5} />
         ) : demands.length === 0 ? (
@@ -616,12 +722,25 @@ export function DemandsPage({
           />
         ) : (
           <div className="divide-y divide-slate-100">
-            {demands.map((d) => (
+            {demands.map((d) => {
+              const checked = selectedIds.includes(d.id);
+              return (
               <div
                 key={d.id}
                 onClick={() => openDetail(d.id)}
-                className="p-4 hover:bg-slate-50/80 cursor-pointer transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                className={`p-4 cursor-pointer transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                  checked ? 'bg-blue-50/40 hover:bg-blue-50/70' : 'hover:bg-slate-50/80'
+                }`}
               >
+                <div className="shrink-0 pt-0.5 lg:pt-0" onClick={(e) => e.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    aria-label={`选择职位 ${d.job_title || d.company_name}`}
+                    checked={checked}
+                    onChange={() => handleToggleSelectOne(d.id)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                </div>
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     {d.job_title ? (
@@ -649,6 +768,11 @@ export function DemandsPage({
 
                     {d.category === 'special' && (
                       <div className="flex items-center gap-1">
+                        {d.talent_type && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                            {d.talent_type}
+                          </span>
+                        )}
                         {Boolean(d.talent_cc) && (
                           <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-blue-50 text-blue-700">
                             CC
@@ -765,9 +889,18 @@ export function DemandsPage({
                   >
                     人才库检索
                   </button>
+                  <button
+                    onClick={() => void handleDeleteDemand(d)}
+                    title="移入回收站"
+                    aria-label={`删除职位 ${d.job_title || d.company_name}`}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -937,8 +1070,23 @@ export function DemandsPage({
           </div>
 
           {form.category === 'special' && (
-            <div className="flex items-center gap-5 px-3.5 py-2.5 rounded-xl bg-indigo-50/60 border border-indigo-100 text-xs">
-              <span className="font-medium text-indigo-900">需求人才类型：</span>
+            <div className="flex flex-wrap items-center gap-5 px-3.5 py-2.5 rounded-xl bg-indigo-50/60 border border-indigo-100 text-xs">
+              <label className="flex items-center gap-2 font-medium text-indigo-900">
+                需求人才类型：
+                <select
+                  value={form.talent_type || ''}
+                  onChange={(e) => setForm({ ...form, talent_type: e.target.value })}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 bg-white text-slate-800"
+                >
+                  <option value="">请选择（可不选）</option>
+                  {DEMAND_TALENT_TYPES.map((type) => (
+                    <option key={type} value={type}>
+                      {type}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className="font-medium text-indigo-900">专项标签：</span>
               <label className="flex items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -1405,23 +1553,7 @@ export function DemandsPage({
                     人才库检索
                   </button>
                   <button
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: `将「${selectedDemand.company_name}」移入回收站？`,
-                        description: '移入回收站后该职位将暂不参与匹配，可在右上角「回收站」随时恢复。',
-                        confirmLabel: '移入回收站',
-                        danger: true,
-                      });
-                      if (!ok) return;
-                      try {
-                        await api.deleteDemand(selectedDemand.id);
-                        closeDetail();
-                        toast('info', '职位已移入回收站');
-                        await load();
-                      } catch (e: any) {
-                        toast('error', e.message || '删除失败');
-                      }
-                    }}
+                    onClick={() => void handleDeleteDemand(selectedDemand)}
                     title="移入回收站"
                     className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                   >
@@ -1527,8 +1659,23 @@ export function DemandsPage({
             </div>
 
             {editForm.category === 'special' && (
-              <div className="flex items-center gap-5 px-3.5 py-2.5 rounded-xl bg-indigo-50/60 border border-indigo-100">
-                <span className="font-medium text-indigo-900">专项人才类型：</span>
+              <div className="flex flex-wrap items-center gap-5 px-3.5 py-2.5 rounded-xl bg-indigo-50/60 border border-indigo-100 text-xs">
+                <label className="flex items-center gap-2 font-medium text-indigo-900">
+                  需求人才类型：
+                  <select
+                    value={editForm.talent_type || ''}
+                    onChange={(e) => setEditForm({ ...editForm, talent_type: e.target.value })}
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 bg-white text-slate-800"
+                  >
+                    <option value="">请选择（可不选）</option>
+                    {DEMAND_TALENT_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="font-medium text-indigo-900">专项标签：</span>
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -1842,6 +1989,10 @@ export function DemandsPage({
                     { label: '岗位名称', value: selectedDemand.job_title },
                     { label: '职位层级', value: selectedDemand.job_level },
                     { label: '业务领域', value: selectedDemand.business_field },
+                    {
+                      label: '需求人才类型',
+                      value: selectedDemand.category === 'special' ? selectedDemand.talent_type : '',
+                    },
                     {
                       label: '工作地点',
                       value:

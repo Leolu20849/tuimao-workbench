@@ -314,13 +314,19 @@ export function evaluateHardRules(candidate: any, demand: any): {
     }
   }
 
-  // 8. Special talent type check (CC / BSH / 应届博士)
+  // 8. Special talent type check (CC / BSH / 应届博士 / 卓越工程师)
   if (demand.category === 'special') {
     const candTypes = parseJsonArray(candidate.talent_types);
-    const demandTypes: string[] = [];
-    if (demand.talent_cc) demandTypes.push('CC');
-    if (demand.talent_bsh) demandTypes.push('BSH');
-    if (demand.talent_phd) demandTypes.push('应届博士');
+    const demandTypes = Array.from(
+      new Set(
+        [
+          demand.talent_cc ? 'CC' : '',
+          demand.talent_bsh ? 'BSH' : '',
+          demand.talent_phd ? '应届博士' : '',
+          String(demand.talent_type || '').trim(),
+        ].filter(Boolean)
+      )
+    );
 
     if (demandTypes.length > 0 && candTypes.length > 0) {
       const overlap = demandTypes.filter((t) => candTypes.includes(t));
@@ -536,7 +542,12 @@ export async function matchDemandsForCandidate(
     .map(({ demand, hard }) => {
       const spTypes =
         demand.category === 'special'
-          ? [demand.talent_cc ? 'CC' : '', demand.talent_bsh ? 'BSH' : '', demand.talent_phd ? '博士' : '']
+          ? [
+              demand.talent_cc ? 'CC' : '',
+              demand.talent_bsh ? 'BSH' : '',
+              demand.talent_phd ? '博士' : '',
+              String(demand.talent_type || '').trim(),
+            ]
               .filter(Boolean)
               .join('/')
           : '非专项';

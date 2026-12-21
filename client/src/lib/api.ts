@@ -125,6 +125,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteDemand: (id: number) => request<{ ok: boolean; softDeleted?: boolean }>(`/api/demands/${id}`, { method: 'DELETE' }),
+  batchDeleteDemands: (ids: number[]) =>
+    request<{ ok: boolean; softDeleted: boolean; deletedCount: number; ids: number[] }>('/api/demands/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    }),
   restoreDemand: (id: number) => request<{ ok: boolean; demand: Demand }>(`/api/demands/${id}/restore`, { method: 'POST' }),
   permanentDeleteDemand: (id: number) =>
     request<{ ok: boolean; permanent?: boolean }>(`/api/demands/${id}/permanent`, { method: 'DELETE' }),

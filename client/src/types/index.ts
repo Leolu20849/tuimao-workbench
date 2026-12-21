@@ -28,6 +28,7 @@ export interface Demand {
   talent_cc: number;
   talent_bsh: number;
   talent_phd: number;
+  talent_type?: string;
   max_age: number | null;
   min_age?: number | null;
   min_degree: string;

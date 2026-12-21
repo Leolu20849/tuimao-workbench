@@ -307,3 +307,178 @@ test('StandardDemand-3: 新增/编辑职位标准字段与地点派生、硬条�
   });
   assert.equal(badNum.status, 400);
 });
+
+test('StandardDemand-4: 新专项「需求人才类型」单选字段（枚举校验、清除、保留与匹配）', async () => {
+  // 1. 创建专项职位，填写需求人才类型 + 保留旧多选标签
+  const created = await apiFetch('/api/demands', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      company_name: '专项人才类型测试单位',
+      category: 'special',
+      talent_type: '卓越工程师',
+      talent_cc: 1,
+      directions: '智能制造',
+      contact_person: '李经理',
+    }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.category, 'special');
+  assert.equal(created.json.talent_type, '卓越工程师');
+  assert.equal(created.json.talent_cc, 1);
+  const id = created.json.id;
+
+  // 2. 非法枚举值被拦截
+  const invalid = await apiFetch('/api/demands', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      company_name: '非法类型单位',
+      category: 'special',
+      talent_type: '不存在的类型',
+    }),
+  });
+  assert.equal(invalid.status, 400);
+
+  // 3. 非专项职位即使传入也不落库
+  const nonSpecial = await apiFetch('/api/demands', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      company_name: '非专项人才类型测试单位',
+      category: 'non_special',
+      talent_type: 'CC',
+      directions: '化工',
+    }),
+  });
+  assert.equal(nonSpecial.status, 201);
+  assert.equal(nonSpecial.json.talent_type, '');
+
+  // 4. 仅更新优先级保留 talent_type / 旧标签
+  const prioUpdated = await apiFetch(`/api/demands/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ priority: '重点关注' }),
+  });
+  assert.equal(prioUpdated.status, 200);
+  assert.equal(prioUpdated.json.talent_type, '卓越工程师');
+  assert.equal(prioUpdated.json.talent_cc, 1);
+
+  // 5. 切换枚举值成功，非法值拦截
+  const changed = await apiFetch(`/api/demands/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ talent_type: '应届博士' }),
+  });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.json.talent_type, '应届博士');
+
+  const badUpdate = await apiFetch(`/api/demands/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ talent_type: '社招' }),
+  });
+  assert.equal(badUpdate.status, 400);
+
+  // 6. 列表搜索命中需求人才类型
+  const searchRes = await apiFetch('/api/demands?q=' + encodeURIComponent('应届博士'));
+  assert.equal(searchRes.status, 200);
+  assert.ok(searchRes.json.some((d) => d.id === id));
+
+  // 7. 切换为非专项时清除该字段
+  const switched = await apiFetch(`/api/demands/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category: 'non_special' }),
+  });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.json.talent_type, '');
+
+  // 8. 硬性规则与匹配：需求人才类型参与专项类型比对
+  const passRes = evaluateHardRules(
+    { age: 35, highest_degree: '硕士', school_tags: '[]', talent_types: JSON.stringify(['卓越工程师']) },
+    { category: 'special', talent_type: '卓越工程师', min_degree: '硕士' }
+  );
+  const passCheck = passRes.checks.find((c) => c.label === '专项类型');
+  assert.ok(passCheck);
+  assert.equal(passCheck.status, 'pass');
+
+  const warnRes = evaluateHardRules(
+    { age: 35, highest_degree: '硕士', school_tags: '[]', talent_types: JSON.stringify(['CC']) },
+    { category: 'special', talent_type: '卓越工程师', min_degree: '硕士' }
+  );
+  const warnCheck = warnRes.checks.find((c) => c.label === '专项类型');
+  assert.ok(warnCheck);
+  assert.equal(warnCheck.status, 'warn');
+});
+
+test('StandardDemand-5: 职位单条删除与批量删除移入回收站并支持恢复', async () => {
+  const mk = async (name) => {
+    const res = await apiFetch('/api/demands', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ company_name: name, directions: '删除测试方向', contact_person: '测试人' }),
+    });
+    assert.equal(res.status, 201);
+    return res.json;
+  };
+
+  const single = await mk('单条删除测试单位');
+  const batchA = await mk('批量删除测试单位A');
+  const batchB = await mk('批量删除测试单位B');
+  const keep = await mk('保留职位测试单位');
+
+  // 1. 单条删除进入回收站，列表不再返回
+  const del = await apiFetch(`/api/demands/${single.id}`, { method: 'DELETE' });
+  assert.equal(del.status, 200);
+  assert.equal(del.json.softDeleted, true);
+  assert.ok(!(await apiFetch('/api/demands')).json.some((d) => d.id === single.id));
+  assert.ok((await apiFetch('/api/demands/trash')).json.some((d) => d.id === single.id));
+
+  // 2. 批量删除软删除所选职位，不影响未选职位
+  const batchRes = await apiFetch('/api/demands/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [batchA.id, batchB.id, batchA.id, 99999999] }),
+  });
+  assert.equal(batchRes.status, 200);
+  assert.equal(batchRes.json.deletedCount, 2);
+  assert.deepEqual(batchRes.json.ids.sort((a, b) => a - b), [batchA.id, batchB.id].sort((a, b) => a - b));
+
+  const activeList = (await apiFetch('/api/demands')).json;
+  assert.ok(activeList.some((d) => d.id === keep.id));
+  assert.ok(!activeList.some((d) => d.id === batchA.id || d.id === batchB.id));
+
+  const trashList = (await apiFetch('/api/demands/trash')).json;
+  for (const id of [single.id, batchA.id, batchB.id]) {
+    assert.ok(trashList.some((d) => d.id === id));
+  }
+
+  // 3. 重复批量删除已删除职位不报错且计数为 0
+  const again = await apiFetch('/api/demands/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [batchA.id] }),
+  });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.deletedCount, 0);
+
+  // 4. 回收站恢复
+  const restored = await apiFetch(`/api/demands/${batchB.id}/restore`, { method: 'POST' });
+  assert.equal(restored.status, 200);
+  assert.ok((await apiFetch('/api/demands')).json.some((d) => d.id === batchB.id));
+
+  // 5. 非法参数拦截
+  const empty = await apiFetch('/api/demands/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [] }),
+  });
+  assert.equal(empty.status, 400);
+  const badId = await apiFetch('/api/demands/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: ['abc'] }),
+  });
+  assert.equal(badId.status, 400);
+});

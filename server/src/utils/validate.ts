@@ -32,6 +32,8 @@ export const VALID_DEMAND_PRIORITIES = [
 
 export const VALID_DEMAND_CATEGORIES = ['non_special', 'special'] as const;
 
+export const VALID_DEMAND_TALENT_TYPES = ['CC', 'BSH', '应届博士', '卓越工程师'] as const;
+
 export const VALID_TASK_TYPES = [
   'follow_up',
   'client_nudge',
@@ -51,6 +53,7 @@ export const RECOMMENDATION_STAGE_SET = new Set<string>(VALID_RECOMMENDATION_STA
 export const CANDIDATE_STATUS_SET = new Set<string>(VALID_CANDIDATE_STATUSES);
 export const DEMAND_PRIORITY_SET = new Set<string>(VALID_DEMAND_PRIORITIES);
 export const DEMAND_CATEGORY_SET = new Set<string>(VALID_DEMAND_CATEGORIES);
+export const DEMAND_TALENT_TYPE_SET = new Set<string>(VALID_DEMAND_TALENT_TYPES);
 export const TASK_TYPE_SET = new Set<string>(VALID_TASK_TYPES);
 export const TASK_PRIORITY_SET = new Set<string>(VALID_TASK_PRIORITIES);
 export const TASK_STATUS_SET = new Set<string>(VALID_TASK_STATUSES);
