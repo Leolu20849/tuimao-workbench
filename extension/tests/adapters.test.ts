@@ -18,8 +18,10 @@ import {
   parseWechat,
   parseWorkYears,
   parseCompanyTitleBlock,
+  extractFirstExperienceFromText,
   stripCandidateNameNoise,
 } from '../src/shared/parsers.ts';
+import { querySectionItemTexts } from '../src/content/types.ts';
 import { parseBossSnapshot } from '../src/content/adapters/boss.ts';
 import { parseLiepinSnapshot } from '../src/content/adapters/liepin.ts';
 import { parseMaimaiSnapshot } from '../src/content/adapters/maimai.ts';
@@ -633,4 +635,106 @@ test('BOSS fills current company and title from flattened items, section fallbac
   assert.equal(fromLabels.name, '陈先生');
   assert.equal(fromLabels.current_company, '字节跳动');
   assert.equal(fromLabels.current_title, '资深架构师');
+});
+
+test('company/title parser ignores descriptions, industry lines, locations, and keeps research orgs intact', () => {
+  const withDesc = parseCompanyTitleBlock(
+    '华为技术有限公司 高级算法工程师\n2021.03-至今\n负责大模型架构设计与算法研发',
+    'company-first'
+  );
+  assert.equal(withDesc.company, '华为技术有限公司');
+  assert.equal(withDesc.title, '高级算法工程师');
+
+  const withIndustry = parseCompanyTitleBlock(
+    '华为技术有限公司\n计算机软件 · 10000人以上\n高级算法工程师',
+    'company-first'
+  );
+  assert.equal(withIndustry.company, '华为技术有限公司');
+  assert.equal(withIndustry.title, '高级算法工程师');
+
+  const linkedinGrouped = parseCompanyTitleBlock(
+    'Google\nFull-time · 5 yrs 2 mos\nMountain View, California, United States\nStaff Software Engineer',
+    'title-first'
+  );
+  assert.equal(linkedinGrouped.company, 'Google');
+  assert.equal(linkedinGrouped.title, 'Staff Software Engineer');
+
+  const msResearch = parseCompanyTitleBlock('Microsoft Research', 'title-first');
+  assert.equal(msResearch.company, 'Microsoft Research');
+  assert.equal(msResearch.title, '');
+
+  const cas = parseCompanyTitleBlock('中科院自动化研究所', 'title-first');
+  assert.equal(cas.company, '中科院自动化研究所');
+  assert.equal(cas.title, '');
+
+  const fromBodyDesc = extractFirstExperienceFromText(
+    '工作经历\n华为技术有限公司 高级算法工程师\n负责核心架构与算法研发',
+    'company-first'
+  );
+  assert.equal(fromBodyDesc.company, '华为技术有限公司');
+  assert.equal(fromBodyDesc.title, '高级算法工程师');
+
+  // Job titles and org names should not be accepted as candidate names
+  assert.equal(stripCandidateNameNoise('高级算法工程师'), '');
+  assert.equal(stripCandidateNameNoise('华为技术有限公司'), '');
+  assert.equal(stripCandidateNameNoise('陈博士'), '陈博士');
+
+  // LinkedIn body fallback should accept lowercase nobiliary particles
+  const particleName = parseLinkedinSnapshot({
+    url: 'https://www.linkedin.com/in/guido-van-rossum/',
+    nameText: '',
+    headlineText: '',
+    locationText: '',
+    experienceItems: [],
+    educationItems: [],
+    aboutText: '',
+    selectionText: '',
+    bodyText:
+      'Skip to main content\nGuido van Rossum\nDistinguished Engineer at Microsoft\nExperience\nDistinguished Engineer\nMicrosoft',
+  });
+  assert.equal(particleName.name, 'Guido van Rossum');
+});
+
+test('querySectionItemTexts does not run fallback selectors once section anchor yields items', () => {
+  const mkEl = (tag: string, text: string, children: any[] = []): any => {
+    const node: any = {
+      tagName: tag.toUpperCase(),
+      innerText: text,
+      textContent: text,
+      parentElement: null,
+      contains(target: any) {
+        if (target === node) return true;
+        return children.some((c) => c.contains(target));
+      },
+      querySelectorAll(sel: string) {
+        if (sel.includes('li')) {
+          return children.filter((c) => c.tagName === 'LI');
+        }
+        return [];
+      },
+      closest() {
+        return null;
+      },
+    };
+    for (const c of children) c.parentElement = node;
+    return node;
+  };
+
+  const expLi = mkEl('li', 'Staff Engineer\nGoogle');
+  const expSection = mkEl('section', 'Experience', [expLi]);
+  const unrelatedActivityLi = mkEl('li', 'Posted an update about AI Summit 2026');
+
+  const fakeDoc: any = {
+    querySelector(sel: string) {
+      if (sel === '#experience') return expSection;
+      return null;
+    },
+    querySelectorAll(sel: string) {
+      if (sel === 'li.fallback') return [unrelatedActivityLi];
+      return [];
+    },
+  };
+
+  const items = querySectionItemTexts(fakeDoc, ['#experience'], ['li.fallback'], 6);
+  assert.deepEqual(items, ['Staff Engineer\nGoogle']);
 });

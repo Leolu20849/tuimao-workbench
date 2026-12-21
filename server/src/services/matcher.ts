@@ -391,7 +391,7 @@ function extractWeightedKeywords(text: string): Map<string, number> {
 export function computeLocalKeywordScore(candidate: any, demand: any): number {
   const skills = parseJsonArray(candidate.skills);
   const candBag = `${candidate.summary || ''} ${candidate.current_title || ''} ${candidate.current_company || ''} ${skills.join(' ')} ${formatWorkExperienceText(candidate.work_experience)} ${formatProjectExperienceText(candidate.project_experience)} ${candidate.raw_resume_text || ''}`.toLowerCase();
-  const demandText = `${demand.directions || ''} ${demand.requirements || ''} ${demand.doc_summary || ''}`.toLowerCase();
+  const demandText = `${demand.direct_unit || ''} ${demand.job_title || ''} ${demand.job_level || ''} ${demand.business_field || ''} ${demand.talent_type || ''} ${demand.directions || ''} ${demand.requirements || ''} ${demand.doc_summary || ''}`.toLowerCase();
 
   const weightedTokens = extractWeightedKeywords(demandText);
   if (weightedTokens.size === 0) return 35;
@@ -568,7 +568,9 @@ export async function matchDemandsForCandidate(
           ? '无硬性条件'
           : hard.checks.map((c) => `${c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✗'}${c.label}`).join(',');
       const noteSnippet = clip(demand.notes || demand.doc_summary, 65);
-      return `${demand.id}|${demand.group_name ? demand.group_name + '-' : ''}${demand.company_name}(${spTypes})|${clip(demand.location, 15)}|${clip(demand.directions, 100)}|${clip(demand.requirements, 80)}|${noteSnippet}|${hardSummary}`;
+      const roleMeta = [demand.job_title, demand.job_level, demand.business_field].filter(Boolean).join('/');
+      const dirWithRole = roleMeta ? `[${roleMeta}] ${demand.directions || ''}` : demand.directions || '';
+      return `${demand.id}|${demand.group_name ? demand.group_name + '-' : ''}${demand.company_name}(${spTypes})|${clip(demand.location, 15)}|${clip(dirWithRole, 120)}|${clip(demand.requirements, 80)}|${noteSnippet}|${hardSummary}`;
     })
     .join('\n');
 
@@ -679,6 +681,11 @@ export async function matchCandidatesForDemand(
   }
 
   const demandQueryText = [
+    demand.direct_unit,
+    demand.job_title,
+    demand.job_level,
+    demand.business_field,
+    demand.talent_type,
     demand.directions,
     demand.requirements,
     demand.doc_summary,
@@ -736,26 +743,53 @@ export async function matchCandidatesForDemand(
       const tags = parseJsonArray(candidate.school_tags);
       const skills = parseJsonArray(candidate.skills).slice(0, 6);
       const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
+      const workBrief = clip(formatWorkExperienceText(candidate.work_experience), 140);
+      const projBrief = clip(formatProjectExperienceText(candidate.project_experience), 100);
+      const expBrief = [workBrief ? `工作:${workBrief}` : '', projBrief ? `项目:${projBrief}` : '']
+        .filter(Boolean)
+        .join('；');
       const hardSummary =
         hard.checks.length === 0
           ? '无硬性条件'
           : hard.checks.map((c) => `${c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✗'}${c.label}`).join(',');
-      return `${candidate.id}|${candidate.highest_degree || '?'}·${clip(candidate.university, 28)}${tags.length ? `[${tags.join(',')}]` : ''}|${effectiveAge ?? '?'}岁/${candidate.work_years ?? '?'}年(海${candidate.overseas_years ?? 0})/${candidate.expected_salary_text || '?'}|${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 35)}|${skills.join('、')}|${clip(candidate.summary, 90)}|${hardSummary}`;
+      return `${candidate.id}|${candidate.highest_degree || '?'}·${clip(candidate.university, 28)}${tags.length ? `[${tags.join(',')}]` : ''}|${effectiveAge ?? '?'}岁/${candidate.work_years ?? '?'}年(海${candidate.overseas_years ?? 0})/${candidate.expected_salary_text || '?'}|${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 35)}|${skills.join('、')}|${clip(expBrief || candidate.summary, 180)}|${hardSummary}`;
     })
     .join('\n');
+
+  const demandSpTypes =
+    demand.category === 'special'
+      ? Array.from(
+          new Set(
+            [
+              demand.talent_type ? String(demand.talent_type).trim() : '',
+              demand.talent_cc ? 'CC' : '',
+              demand.talent_bsh ? 'BSH' : '',
+              demand.talent_phd ? '应届博士' : '',
+            ].filter(Boolean)
+          )
+        ).join('/')
+      : '';
+  const demandRoleLine = [
+    demand.job_title ? `岗位：${demand.job_title}` : '',
+    demand.job_level ? `层级：${demand.job_level}` : '',
+    demand.business_field ? `业务领域：${demand.business_field}` : '',
+    demandSpTypes ? `专项人才类型：${demandSpTypes}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const prompt = `你是资深央国企高层次人才猎头。请为以下客户需求，从人才库中做深度语义匹配，挑出最契合的 Top 8 位候选人。
 要求：直接输出最终的合法 JSON 数组，禁止输出思考分析过程或多余解释；每条 reason 35~65 字，risks 最多 2 条简短提醒。
 输出格式：[{"candidate_id":数字,"score":0-100整数,"reason":"契合理由","risks":["需确认项"]}]
 
 【客户需求】
-单位：${demand.group_name ? demand.group_name + '-' : ''}${demand.company_name}（${demand.location || '地点不限'}）
+单位：${[demand.group_name, demand.direct_unit, demand.company_name].filter(Boolean).join('-')}（${demand.location || [demand.province, demand.city].filter(Boolean).join('') || '地点不限'}）${demandRoleLine ? `\n${demandRoleLine}` : ''}
 方向：${clip(demand.directions, 180)}
 要求：${clip(demand.requirements, 160)}
 备注：${clip(demand.notes, 100)}
 ${demand.doc_summary ? `附件要点：${clip(demand.doc_summary, 240)}` : ''}
 
-【候选人列表（格式：ID|学历院校[属性]|年龄/年限/薪资|现职|技能|亮点|硬性条件）】
+【候选人列表（格式：ID|学历院校[属性]|年龄/年限/薪资|现职|技能|工作项目经历与亮点|硬性条件）】
 ${candLines}`;
 
   const { data: aiList, providerName, latencyMs } = await callLLMJson<

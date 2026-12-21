@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-20 13:50
+> 最后更新：2026-12-21 21:40
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -134,6 +134,15 @@
   - **审计修复范围**：`server` 加固接口入参校验、上传处理、LLM/匹配/通知等逻辑并新增 `server/tests/hardening.test.mjs`（全量测试扩展至 **45/45**）；`client` 修复请求竞态、流式清理、错误态与交互健壮性；`extension` 加固 API 契约解析、雷达竞态与 SPA 状态并补充 `tests/spa.test.ts`、`tests/workflow.test.ts`（全量测试扩展至 **33/33**）。
   - **三端构建与全量验证**：`server` `npm run build` 通过、`npm test` **45/45 全部通过**；`client` `npx tsc --noEmit` 零错误、`npx vite build` 生产构建成功；`extension` `npm run typecheck` 零错误、`npm test` **33/33 全部通过**、`npm run build` 产出完整 MV3 产物（`manifest.json`、`background.js`、`content.js`、`sidepanel.html`、`assets/`、`icons/`）。
   - **文案验证与生产发布**：检索三端源码与构建产物确认无「一鱼多吃」「库内捞人」旧文案；已以 `SIGTERM` 优雅停止 3888 端口旧进程并以独立会话重启 `NODE_ENV=production node server/dist/index.js`（监听 `127.0.0.1:3888`），`GET /` 与 `GET /api/health`（`ok/dbOk/fts5Ok` 全 `true`）均返回 HTTP 200，日志 `/tmp/tuimao-workbench.log` 无报错。
+- **标准岗位表优化、简历工作/项目经历、三站点插件修复与全面代码审计加固（分支 `Leolu20849/brill`，2026-12-21）**：
+  - **标准岗位展示、新建表单与 Excel 模板（`8fa7d08`、`13a06e9`）**：按《岗位详情》标准表补齐直属单位、岗位名称、职位层级、业务领域、省份/城市、学历、年龄上下限、需求人数等字段，新增 `/api/demands/import/template` 标准模板下载、新专项单选 `talent_type`（`CC/BSH/应届博士/卓越工程师`）与职位单条/批量软删除（`POST /api/demands/batch-delete`）。
+  - **简历工作/项目经历与截断提示（`babcf49`、`1d266cd`）**：支持多段 `work_experience`/`project_experience` AI 提取、多页扫描 PDF（最多 4 页）、博士后统一迁出教育经历并幂等迁入工作经历、详情页展示与编辑、报告导出及 `maxTokens=16384`/`timeoutMs=240s` 截断明确报错。
+  - **浏览器插件三站点识别修复（`630db55`、`3d2e772`）**：修复领英全英文连字符姓名与现代 DOM/标题/正文兜底，补齐猎聘/BOSS 姓名与当前公司/职位选择器、无空格中文公司职位拆分及正文标签兜底。
+  - **全量审计 Bug 一次性修复与回归测试加固**：
+    - 插件端：修复 `querySectionItemTexts` 仅在锚点无命中（`results.length === 0`）时才执行回退，并移除领英全局 `li.pvs-list__paged-list-item`/`li.artdeco-list__item` 回退选择器防经历与教育跨区污染；加固 `parseCompanyTitleBlock` 与 `extractFirstExperienceFromText` 优先拆分首行同排公司+职位、过滤行业/人数/地点/职责描述行并避免误拆 `Microsoft Research`/`中科院自动化研究所` 等科研机构；移除猎聘/BOSS 过宽的 `user-name`/`h1` 姓名选择器并在 `isNonPersonName` 过滤岗位/机构名；领英正文姓名兜底兼容 `Guido van Rossum` 等小写介词姓氏（扩展单测至 **40/40**）。
+    - 职位与匹配端：修复 Excel `upsert` 漏检 `min_age`/`max_age`/`min_degree` 单独变更且优先采用显式列值；标准表支持向下继承缺省 `direct_unit` 且无优先级列默认「重点关注」；新增 `min_age > max_age` 交叉校验；人才库 `TALENT_TYPE_OPTIONS` 与简历解析 Prompt 补齐「卓越工程师」；`computeLocalKeywordScore` 与「岗找人」匹配同步纳入岗位新字段与候选人工作/项目经历。
+    - 简历与脱敏端：`llm.ts` 同步识别 Anthropic `stop_reason: 'max_tokens'` 与 OpenAI `finish_reason: 'length'` 截断并打日志报错；`reportExport.ts` 盲推脱敏扩展至全部 `work_experience` 过往任职公司；前端「新建候选人」弹窗补齐工作/项目经历录入（服务端单测 **56/56** 全部通过）。
+  - **三端构建与本地生产发布**：`server`（`tsc` + 56/56）、`client`（`tsc --noEmit` + Vite 生产打包）、`extension`（`tsc --noEmit` + 40/40 + MV3 三入口构建）全部通过，合入 `/Users/a1-6/Projects/腿毛工作台` 本地 `main`（未推送远程）并启动 `http://127.0.0.1:3888` 验证 `/api/health` 与首页均 200 正常。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。

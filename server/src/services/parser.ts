@@ -470,6 +470,7 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
 
       const cellStr = (r: any[], col?: number): string =>
         col !== undefined ? String(r[col] ?? '').trim() : '';
+      let lastDirectUnit = '';
 
       for (let i = dataStartRow; i < rows.length; i++) {
         const r = rows[i] || [];
@@ -481,12 +482,18 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         }
 
         const groupName = cellStr(r, colMap.group_name);
-        const directUnit = cellStr(r, colMap.direct_unit);
+        let directUnit = cellStr(r, colMap.direct_unit);
+        if (directUnit) {
+          lastDirectUnit = directUnit;
+        } else if (lastDirectUnit && company.startsWith(lastDirectUnit)) {
+          directUnit = lastDirectUnit;
+        }
         const jobTitle = cellStr(r, colMap.job_title);
         const jobLevel = cellStr(r, colMap.job_level);
         const businessField = cellStr(r, colMap.business_field);
         const startTime = cellStr(r, colMap.start_time);
-        const priority = normalizePriority(cellStr(r, colMap.priority));
+        const priority =
+          colMap.priority !== undefined ? normalizePriority(cellStr(r, colMap.priority)) : '重点关注';
         const directions = cellStr(r, colMap.directions);
         const requirements = cellStr(r, colMap.requirements);
         const locationCol = cellStr(r, colMap.location);
@@ -955,7 +962,7 @@ JSON Schema：
   "expected_salary_min": 数字或null（单位：万/年，例如40）,
   "expected_salary_max": 数字或null（单位：万/年，例如60）,
   "expected_salary_text": "如：45-60万/年 或 面议",
-  "talent_types": ["判断可能适配的专项类型，可多选：CC, BSH, 应届博士, 社招"],
+  "talent_types": ["判断可能适配的专项类型，可多选：CC, BSH, 应届博士, 卓越工程师, 社招"],
   "current_company": "当前或最近任职单位/院校",
   "current_title": "当前职位或头衔",
   "location": "当前所在城市/国家",

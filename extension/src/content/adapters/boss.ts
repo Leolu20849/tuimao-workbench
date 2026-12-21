@@ -235,8 +235,9 @@ export const bossAdapter: SiteAdapter = {
         '[class*="candidate-name"]',
         '[class*="resume-header"] h2',
         '[class*="resume-header"] h1',
+        '.resume-detail-wrap h1',
+        '.resume-box h1',
         '[class*="name-box"] [class*="name"]',
-        'h1',
       ]),
       baseTags: queryAllTexts(
         doc,

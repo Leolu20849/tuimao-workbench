@@ -212,9 +212,10 @@ export const liepinAdapter: SiteAdapter = {
         '[class*="candidate-name"]',
         '[class*="resume-name"]',
         '[class*="basic-info"] [class*="name"]',
-        '[class*="user-name"]',
         '[class*="name-box"] [class*="name"]',
-        'h1',
+        '[class*="resume-header"] h1',
+        '[class*="resume-detail"] h1',
+        '[class*="basic-info"] h1',
       ]),
       basicTags: queryAllTexts(
         doc,

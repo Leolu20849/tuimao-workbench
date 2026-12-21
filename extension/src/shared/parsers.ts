@@ -118,6 +118,11 @@ export function looksLikeCompanyName(input: string | null | undefined): boolean 
   return false;
 }
 
+const WHOLE_KNOWN_COMPANY_RE = new RegExp(`^(?:${KNOWN_COMPANY_RE.source})$`, 'i');
+
+const CN_ORG_ONLY_SUFFIX_RE =
+  /(?:股份有限公司|有限责任公司|有限公司|公司|集团|有限合伙|研究院|研究所|实验室|工作室|银行|证券|基金|资本|控股|实业|大学|学院|医院)$/;
+
 export function looksLikeJobTitle(input: string | null | undefined): boolean {
   const text = cleanInline(
     cleanPunctuation(
@@ -127,7 +132,9 @@ export function looksLikeJobTitle(input: string | null | undefined): boolean {
     )
   );
   if (!text || text.length > 96) return false;
-  if (/(?:股份有限公司|有限责任公司|有限公司|公司|集团)$/.test(text)) return false;
+  if (CN_ORG_ONLY_SUFFIX_RE.test(text)) return false;
+  if (WHOLE_KNOWN_COMPANY_RE.test(text)) return false;
+  if (EN_COMPANY_SUFFIX_RE.test(text)) return false;
   if (KNOWN_COMPANY_RE.test(text) && !EN_JOB_TITLE_WORD_RE.test(text) && !CN_JOB_TITLE_KEYWORD_RE.test(text)) {
     return false;
   }
@@ -169,12 +176,43 @@ function isNoiseOnlyBlockLine(line: string): boolean {
   return stripped.length === 0;
 }
 
+const WORK_META_HEADCOUNT_RE = /^\d+(?:\s*[-~～]\s*\d+)?\s*人(?:以上|以下)?$/;
+
+const WORK_META_INDUSTRY_RE =
+  /^(?:计算机软件|计算机硬件|互联网|移动互联网|人工智能|电子(?:技术)?|半导体|集成电路|通信|电信|金融|证券|银行|保险|基金|新能源|生物医药|制药|汽车|医疗健康|电子商务|电商|企业服务|游戏|咨询|教育培训|智能硬件|云计算|大数据|信息安全|物联网|新材料|航空航天|机械制造|科研)(?:[/·•,，、\s]*(?:计算机软件|计算机硬件|互联网|移动互联网|人工智能|电子(?:技术)?|半导体|集成电路|通信|电信|金融|证券|银行|保险|基金|新能源|生物医药|制药|汽车|医疗健康|电子商务|电商|企业服务|游戏|咨询|教育培训|智能硬件|云计算|大数据|信息安全|物联网|新材料|航空航天|机械制造|科研))*$/;
+
+const WORK_DESC_PREFIX_RE =
+  /^(?:工作内容|工作职责|主要职责|岗位职责|业绩描述|项目描述|核心成果|职责描述|个人职责|工作描述|Responsibilities|Key\s+achievements?|Achievements?)\s*[:：]?/i;
+
+const WORK_DESC_SENTENCE_RE =
+  /^(?:负责|主导|参与|完成|带领|协助|开发了?|设计了?|搭建了?|推动|实现|维护|管理团队|优化|Led|Built|Developed|Designed|Managed|Implemented|Architected|Spearheaded|Responsible\s+for)\b/i;
+
+const WORK_LOCATION_ONLY_RE =
+  /^(?:(?:中国|China|United\s+States|USA|US|United\s+Kingdom|UK|Germany|Switzerland|Singapore|Japan|Canada|Australia|France|Netherlands|Hong\s+Kong|Taiwan|California|New\s+York|Massachusetts|Washington|Texas|London|Berlin|Zurich|Tokyo|Toronto|Sydney|Melbourne|San\s+Francisco(?:\s+Bay\s+Area)?|Bay\s+Area|Mountain\s+View|Menlo\s+Park|Palo\s+Alto|Sunnyvale|Santa\s+Clara|Cupertino|Seattle|Redmond|Boston|Cambridge|Austin|Chicago|Los\s+Angeles|Greater\s+[A-Z][A-Za-z\s]+Area|北京|上海|深圳|广州|杭州|成都|南京|武汉|苏州|西安|厦门|长沙|重庆|天津|合肥|青岛|郑州|大连|宁波|无锡|珠海|香港|澳门|台湾|海外|远程|中国大陆)(?:[\s,，·•/\-]+(?:中国|China|United\s+States|USA|US|United\s+Kingdom|UK|Germany|Switzerland|Singapore|Japan|Canada|Australia|France|Netherlands|Hong\s+Kong|Taiwan|California|New\s+York|Massachusetts|Washington|Texas|CA|NY|MA|WA|TX|London|Berlin|Zurich|Tokyo|Toronto|Sydney|Melbourne|San\s+Francisco(?:\s+Bay\s+Area)?|Bay\s+Area|Mountain\s+View|Menlo\s+Park|Palo\s+Alto|Sunnyvale|Santa\s+Clara|Cupertino|Seattle|Redmond|Boston|Cambridge|Austin|Chicago|Los\s+Angeles|Remote|Hybrid|On-?site|北京|上海|深圳|广州|杭州|成都|南京|武汉|苏州|西安|厦门|长沙|重庆|天津|合肥|青岛|郑州|大连|宁波|无锡|珠海|香港|澳门|台湾|市|省|区))*)$/i;
+
+function isWorkBlockMetaOrDescLine(text: string): boolean {
+  const cleaned = cleanPunctuation(stripDateAndTypeNoise(text));
+  if (!cleaned) return true;
+  if (WORK_META_HEADCOUNT_RE.test(cleaned)) return true;
+  if (WORK_META_INDUSTRY_RE.test(cleaned)) return true;
+  if (WORK_DESC_PREFIX_RE.test(cleaned)) return true;
+  if (WORK_DESC_SENTENCE_RE.test(cleaned) && cleaned.length >= 10) return true;
+  if (cleaned.length > 56 && /[。！？;；]/.test(cleaned)) return true;
+  if (WORK_LOCATION_ONLY_RE.test(cleaned) && !looksLikeCompanyName(cleaned) && !looksLikeJobTitle(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
 function splitSingleCompanyTitleLine(
   raw: string,
   defaultOrder: 'company-first' | 'title-first'
 ): { company: string; title: string } {
   const cleaned = cleanPunctuation(stripDateAndTypeNoise(raw));
   if (!cleaned) return { company: '', title: '' };
+  if (WHOLE_KNOWN_COMPANY_RE.test(cleaned)) {
+    return { company: cleanCompanyName(cleaned), title: '' };
+  }
 
   // Chinese company suffix followed by a title: "华为技术有限公司 高级算法工程师"
   const cnCompanyFirst = cleaned.match(
@@ -277,7 +315,7 @@ export function parseCompanyTitleBlock(
     for (const segment of segments) {
       if (isNoiseOnlyBlockLine(segment)) continue;
       const cleanedSeg = cleanPunctuation(stripDateAndTypeNoise(segment));
-      if (!cleanedSeg) continue;
+      if (!cleanedSeg || isWorkBlockMetaOrDescLine(cleanedSeg)) continue;
       if (!candidates.includes(cleanedSeg)) {
         candidates.push(cleanedSeg);
       }
@@ -289,25 +327,47 @@ export function parseCompanyTitleBlock(
     return splitSingleCompanyTitleLine(candidates[0], defaultOrder);
   }
 
-  const a = candidates[0];
-  const b = candidates[1];
-  const aCompany = looksLikeCompanyName(a);
-  const aTitle = looksLikeJobTitle(a);
-  const bCompany = looksLikeCompanyName(b);
-  const bTitle = looksLikeJobTitle(b);
+  // If the very first candidate already encodes BOTH company and title on one line
+  // (e.g. "华为技术有限公司 高级算法工程师\n负责..."), split it before touching later lines.
+  const firstSplit = splitSingleCompanyTitleLine(candidates[0], defaultOrder);
+  if (firstSplit.company && firstSplit.title) {
+    return firstSplit;
+  }
 
-  if (aCompany && !aTitle && bTitle && !bCompany) {
-    return { company: cleanCompanyName(a), title: cleanJobTitle(b) };
+  const pool = candidates.slice(0, 6);
+  const scored = pool.map((text, idx) => ({
+    text,
+    idx,
+    isCompany: looksLikeCompanyName(text),
+    isTitle: looksLikeJobTitle(text),
+  }));
+
+  const pureCompany = scored.find((item) => item.isCompany && !item.isTitle);
+  const pureTitle = scored.find((item) => item.isTitle && !item.isCompany);
+  if (pureCompany && pureTitle) {
+    return {
+      company: cleanCompanyName(pureCompany.text),
+      title: cleanJobTitle(pureTitle.text),
+    };
   }
-  if (aTitle && !aCompany && bCompany && !bTitle) {
-    return { company: cleanCompanyName(b), title: cleanJobTitle(a) };
+
+  const anyCompany = pureCompany || scored.find((item) => item.isCompany);
+  const anyTitle =
+    pureTitle || scored.find((item) => item.isTitle && item.idx !== anyCompany?.idx);
+  if (anyCompany && anyTitle) {
+    return {
+      company: cleanCompanyName(anyCompany.text),
+      title: cleanJobTitle(anyTitle.text),
+    };
   }
-  if (aCompany && bTitle) {
-    return { company: cleanCompanyName(a), title: cleanJobTitle(b) };
-  }
-  if (aTitle && bCompany) {
-    return { company: cleanCompanyName(b), title: cleanJobTitle(a) };
-  }
+
+  const a = pool[0];
+  const b = pool[1];
+  const aCompany = scored[0].isCompany;
+  const aTitle = scored[0].isTitle;
+  const bCompany = scored[1].isCompany;
+  const bTitle = scored[1].isTitle;
+
   if (bCompany && !aCompany) {
     return { company: cleanCompanyName(b), title: cleanJobTitle(a) };
   }
@@ -391,17 +451,20 @@ export function extractFirstExperienceFromText(
     if (!collecting) continue;
 
     const block: string[] = [];
-    if (inlineRest && !OTHER_SECTION_HEADING_RE.test(inlineRest)) {
+    if (inlineRest && !OTHER_SECTION_HEADING_RE.test(inlineRest) && !isWorkBlockMetaOrDescLine(inlineRest)) {
       block.push(inlineRest);
+      const parsedInline = parseCompanyTitleBlock(block[0], defaultOrder);
+      if (parsedInline.company && parsedInline.title) {
+        return parsedInline;
+      }
     }
-    for (let j = i + 1; j < lines.length && block.length < 10; j++) {
+    for (let j = i + 1; j < lines.length && block.length < 6; j++) {
       const next = lines[j];
       if (OTHER_SECTION_HEADING_RE.test(next) || WORK_SECTION_HEADING_RE.test(next)) break;
-      if (isNoiseOnlyBlockLine(next)) continue;
-      // Stop once we already have a company/title pair plus a date line, so descriptions don't pollute
+      if (isNoiseOnlyBlockLine(next) || isWorkBlockMetaOrDescLine(next)) continue;
       block.push(next);
-      const parsedNow = block.length >= 2 ? parseCompanyTitleBlock(block.slice(0, 2).join('\n'), defaultOrder) : null;
-      if (parsedNow && parsedNow.company && parsedNow.title) {
+      const parsedNow = parseCompanyTitleBlock(block.join('\n'), defaultOrder);
+      if (parsedNow.company && parsedNow.title) {
         return parsedNow;
       }
     }
@@ -1008,12 +1071,16 @@ const NON_PERSON_EXACT_SET = new Set([
 const NON_PERSON_PATTERN =
   /(?:首页\s+职位|推荐牛人|搜索牛人|搜索结果|职位列表|简历列表|师资队伍|教师名录|版权所有|登录\s*[/|]\s*注册|Copyright|All Rights Reserved|https?:\/\/|\.com\b|\.cn\b|菜单|导航)/i;
 
+const NON_PERSON_TITLE_OR_ORG_RE =
+  /(?:工程师|架构师|产品经理|项目经理|研发经理|技术经理|部门经理|总经理|副总经理|总监|主管|研究员|科学家|专家|负责人|实习生|顾问|分析师|设计师|程序员|开发|测试|算法|有限公司|股份有限公司|有限责任公司|集团|研究院|研究所|实验室|大学|学院)$/;
+
 export function isNonPersonName(name: string): boolean {
   const trimmed = cleanPunctuation(name);
   if (!trimmed) return true;
   const lower = trimmed.toLowerCase();
   if (NON_PERSON_EXACT_SET.has(lower)) return true;
   if (NON_PERSON_PATTERN.test(trimmed)) return true;
+  if (NON_PERSON_TITLE_OR_ORG_RE.test(trimmed)) return true;
   if (/^\d+$/.test(trimmed)) return true;
   if (trimmed.length > 28) return true;
 

@@ -745,8 +745,25 @@ export function CandidatesPage({
     e.preventDefault();
     if (creatingCandidate) return;
     setCreatingCandidate(true);
+    const workList = (form.work_experience || []).filter(
+      (w) =>
+        (w.company && w.company.trim()) ||
+        (w.title && w.title.trim()) ||
+        (w.description && w.description.trim())
+    );
+    const projectList = (form.project_experience || []).filter(
+      (p) =>
+        (p.name && p.name.trim()) ||
+        (p.role && p.role.trim()) ||
+        (p.description && p.description.trim())
+    );
+    const createPayload = {
+      ...form,
+      work_experience: workList,
+      project_experience: projectList,
+    };
     try {
-      const created = await api.createCandidate({ ...form, onDuplicate: 'warn' });
+      const created = await api.createCandidate({ ...createPayload, onDuplicate: 'warn' });
       setCreateModalOpen(false);
       setForm(emptyForm);
       toast('success', `候选人「${created.name}」已建档`);
@@ -757,7 +774,7 @@ export function CandidatesPage({
           {
             mode: 'manual',
             file: '手动建档',
-            parsed: { ...form },
+            parsed: createPayload,
             matches: err.data.matches || [],
           },
         ]);
@@ -2477,6 +2494,182 @@ export function CandidatesPage({
               onChange={(e) => setForm({ ...form, summary: e.target.value })}
               className="w-full p-3 text-xs rounded-xl border border-slate-200"
             />
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-slate-700">工作经历（含博士后，可选）</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    work_experience: [
+                      ...(form.work_experience || []),
+                      { company: '', title: '', start_date: '', end_date: '', description: '' },
+                    ],
+                  })
+                }
+                className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+              >
+                + 添加工作经历
+              </button>
+            </div>
+            {(form.work_experience || []).map((w: WorkExperienceEntry, idx: number) => (
+              <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2 space-y-1.5">
+                <div className="grid grid-cols-12 gap-1.5 items-center">
+                  <input
+                    value={w.company || ''}
+                    onChange={(e) => {
+                      const next = [...(form.work_experience || [])];
+                      next[idx] = { ...w, company: e.target.value };
+                      setForm({ ...form, work_experience: next });
+                    }}
+                    placeholder="任职单位/公司/高校"
+                    className="col-span-4 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <input
+                    value={w.title || ''}
+                    onChange={(e) => {
+                      const next = [...(form.work_experience || [])];
+                      next[idx] = { ...w, title: e.target.value };
+                      setForm({ ...form, work_experience: next });
+                    }}
+                    placeholder="职位/头衔（博士后）"
+                    className="col-span-3 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <input
+                    value={w.start_date || ''}
+                    onChange={(e) => {
+                      const next = [...(form.work_experience || [])];
+                      next[idx] = { ...w, start_date: e.target.value };
+                      setForm({ ...form, work_experience: next });
+                    }}
+                    placeholder="开始 YYYY-MM"
+                    className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <input
+                    value={w.end_date || ''}
+                    onChange={(e) => {
+                      const next = [...(form.work_experience || [])];
+                      next[idx] = { ...w, end_date: e.target.value };
+                      setForm({ ...form, work_experience: next });
+                    }}
+                    placeholder="结束/至今"
+                    className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = (form.work_experience || []).filter((_, i) => i !== idx);
+                      setForm({ ...form, work_experience: next });
+                    }}
+                    className="col-span-1 text-slate-400 hover:text-rose-600 flex justify-center"
+                  >
+                    ×
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={w.description || ''}
+                  onChange={(e) => {
+                    const next = [...(form.work_experience || [])];
+                    next[idx] = { ...w, description: e.target.value };
+                    setForm({ ...form, work_experience: next });
+                  }}
+                  placeholder="主要职责、技术方向与核心成果"
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] resize-y"
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-slate-700">项目经历（可选）</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    project_experience: [
+                      ...(form.project_experience || []),
+                      { name: '', role: '', start_date: '', end_date: '', description: '' },
+                    ],
+                  })
+                }
+                className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+              >
+                + 添加项目经历
+              </button>
+            </div>
+            {(form.project_experience || []).map((p: ProjectExperienceEntry, idx: number) => (
+              <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2 space-y-1.5">
+                <div className="grid grid-cols-12 gap-1.5 items-center">
+                  <input
+                    value={p.name || ''}
+                    onChange={(e) => {
+                      const next = [...(form.project_experience || [])];
+                      next[idx] = { ...p, name: e.target.value };
+                      setForm({ ...form, project_experience: next });
+                    }}
+                    placeholder="项目/课题名称"
+                    className="col-span-4 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <input
+                    value={p.role || ''}
+                    onChange={(e) => {
+                      const next = [...(form.project_experience || [])];
+                      next[idx] = { ...p, role: e.target.value };
+                      setForm({ ...form, project_experience: next });
+                    }}
+                    placeholder="担任角色"
+                    className="col-span-3 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <input
+                    value={p.start_date || ''}
+                    onChange={(e) => {
+                      const next = [...(form.project_experience || [])];
+                      next[idx] = { ...p, start_date: e.target.value };
+                      setForm({ ...form, project_experience: next });
+                    }}
+                    placeholder="开始 YYYY-MM"
+                    className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <input
+                    value={p.end_date || ''}
+                    onChange={(e) => {
+                      const next = [...(form.project_experience || [])];
+                      next[idx] = { ...p, end_date: e.target.value };
+                      setForm({ ...form, project_experience: next });
+                    }}
+                    placeholder="结束 YYYY-MM"
+                    className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = (form.project_experience || []).filter((_, i) => i !== idx);
+                      setForm({ ...form, project_experience: next });
+                    }}
+                    className="col-span-1 text-slate-400 hover:text-rose-600 flex justify-center"
+                  >
+                    ×
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={p.description || ''}
+                  onChange={(e) => {
+                    const next = [...(form.project_experience || [])];
+                    next[idx] = { ...p, description: e.target.value };
+                    setForm({ ...form, project_experience: next });
+                  }}
+                  placeholder="项目背景、职责与核心成果"
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] resize-y"
+                />
+              </div>
+            ))}
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">

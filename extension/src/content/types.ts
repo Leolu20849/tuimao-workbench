@@ -215,7 +215,8 @@ export function querySectionItemTexts(
     }
   }
 
-  if (results.length < limit) {
+  // Only run fallback selectors when no section-scoped anchor matched anything
+  if (results.length === 0) {
     const elements: Element[] = [];
     const seenEls = new Set<Element>();
     for (const sel of fallbackItemSelectors) {

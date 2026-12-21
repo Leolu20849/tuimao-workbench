@@ -445,6 +445,13 @@ test('Experience-5: 推荐报告占位符、内置模板导出与盲推脱敏覆
         end_date: '2023-06',
         description: '林志远主导液冷架构设计，联系 138-1234-5678',
       },
+      {
+        company: '比亚迪半导体股份有限公司',
+        title: '研发工程师',
+        start_date: '2019-07',
+        end_date: '2021-06',
+        description: '在比亚迪半导体主导车规级功率芯片封装研发',
+      },
     ]),
     project_experience: JSON.stringify([
       {
@@ -470,12 +477,18 @@ test('Experience-5: 推荐报告占位符、内置模板导出与盲推脱敏覆
     expected_salary_text: '60-80万/年',
   };
 
-  const anon = anonymizeCandidateForBlindReport(candidate, '正文提到林志远和华为数字能源有限公司', '');
+  const anon = anonymizeCandidateForBlindReport(
+    candidate,
+    '正文提到林志远、华为数字能源有限公司和比亚迪半导体股份有限公司',
+    ''
+  );
   const workStr = JSON.stringify(anon.candidate.work_experience);
   const projectStr = JSON.stringify(anon.candidate.project_experience);
   assert.ok(!workStr.includes('林志远'));
   assert.ok(!workStr.includes('138-1234-5678'));
   assert.ok(!workStr.includes('华为数字能源有限公司'));
+  assert.ok(!workStr.includes('比亚迪半导体'), '历史任职公司也必须在盲推工作经历中脱敏');
+  assert.ok(!anon.reportContent.includes('比亚迪半导体'), '历史任职公司也必须在盲推报告正文中脱敏');
   assert.ok(workStr.includes('林博士') || workStr.includes('脱敏'));
   assert.ok(!projectStr.includes('林志远'));
 
@@ -553,6 +566,40 @@ test('Experience-6: 模型输出因 max_tokens 截断时给出明确错误而非
         }),
       /长度上限/
     );
+
+    // Anthropic Messages API stop_reason: 'max_tokens' 同样应触发明确截断提示
+    const anthropicServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            stop_reason: 'max_tokens',
+            content: [{ type: 'text', text: '{"name":"李四","work_experience":[{"company":"测试"' }],
+            usage: { input_tokens: 120, output_tokens: 8192 },
+          })
+        );
+      });
+    });
+    await new Promise((resolve) => anthropicServer.listen(0, '127.0.0.1', resolve));
+    const anthropicBase = `http://127.0.0.1:${anthropicServer.address().port}/anthropic`;
+    db.prepare(
+      "UPDATE model_providers SET base_url = ?, api_key = 'sk-mock-anthropic', vendor = 'anthropic', model_name = 'claude-mock', enabled = 1, is_default_text = 1 WHERE id = (SELECT id FROM model_providers ORDER BY id ASC LIMIT 1)"
+    ).run(anthropicBase);
+    try {
+      await assert.rejects(
+        () =>
+          callLLMJson({
+            messages: [{ role: 'user', content: 'parse' }],
+            maxTokens: 8192,
+            scene: 'resume_parse',
+          }),
+        /长度上限/
+      );
+    } finally {
+      anthropicServer.close();
+    }
   } finally {
     db.prepare("UPDATE model_providers SET api_key = ''").run();
     mockServer.close();

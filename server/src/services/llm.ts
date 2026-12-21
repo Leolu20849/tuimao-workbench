@@ -40,6 +40,10 @@ export interface LlmCallResult {
   finishReason?: string;
 }
 
+function isTruncatedFinishReason(reason?: string): boolean {
+  return reason === 'length' || reason === 'max_tokens';
+}
+
 const DEFAULT_TIMEOUT_MS = 90_000;
 const DEFAULT_RETRY_DELAYS_MS = [500, 1500];
 
@@ -485,10 +489,17 @@ async function executeNonStreamAttempt(
       );
     }
 
+    const finishReason = typeof data?.stop_reason === 'string' ? data.stop_reason : undefined;
+    if (isTruncatedFinishReason(finishReason)) {
+      console.warn(
+        `[LLM] ${provider.name} (${provider.model_name}) 输出达到 max_tokens=${maxTokens} 被截断，completion_tokens=${usage.completionTokens}`
+      );
+    }
+
     return {
       content: cleaned,
       usage,
-      finishReason: typeof data?.stop_reason === 'string' ? data.stop_reason : undefined,
+      finishReason,
     };
   }
 
@@ -991,7 +1002,7 @@ export async function callLLMJson<T>(options: {
   try {
     parsed = extractJsonFromText<T>(res.content);
   } catch (err) {
-    if (res.finishReason === 'length') {
+    if (isTruncatedFinishReason(res.finishReason)) {
       throw new Error(
         `模型输出达到长度上限（max_tokens=${resolveMaxTokens(options.maxTokens, 4096)}）被截断，未能生成完整 JSON，请重试或缩短输入内容`
       );

@@ -155,7 +155,10 @@ function extractNameFromBody(body: string): string {
       .replace(/\s*[|｜].*$/, '')
       .replace(/,\s*(?:PhD|Ph\.?D\.?|MBA|MD|PMP|CPA).*$/i, '')
       .trim();
-    const isEnglishName = /^[A-Z][A-Za-z'’.-]*(?:\s+[A-Z][A-Za-z'’.-]*){1,3}$/.test(base);
+    const isEnglishName =
+      /^[A-Z][A-Za-z'’.-]*(?:\s+(?:(?:van|von|de|da|di|del|della|la|le|du|al|bin|ibn)\s+)*[A-Z][A-Za-z'’.-]*){1,3}$/.test(
+        base
+      );
     const isChineseName = /^[\u4e00-\u9fa5]{2,4}(?:先生|女士|同学|博士)?$/.test(base);
     if (!isEnglishName && !isChineseName) continue;
     if (
@@ -382,10 +385,11 @@ export const linkedinAdapter: SiteAdapter = {
       ],
       [
         '#experience ~ .pvs-list__outer-container > ul > li',
+        '#experience ~ div li.pvs-list__paged-list-item',
         'section[id*="experience"] li',
         'section.experience-section li',
-        'li.pvs-list__paged-list-item',
-        'li.artdeco-list__item',
+        '[data-view-name="profile-experience"] li',
+        '[data-view-name="profile-experience"] [data-view-name="profile-component-entity"]',
       ],
       6
     );
@@ -400,10 +404,11 @@ export const linkedinAdapter: SiteAdapter = {
       ],
       [
         '#education ~ .pvs-list__outer-container > ul > li',
+        '#education ~ div li.pvs-list__paged-list-item',
         'section[id*="education"] li',
         'section.education-section li',
-        'li.pvs-list__paged-list-item',
-        'li.artdeco-list__item',
+        '[data-view-name="profile-education"] li',
+        '[data-view-name="profile-education"] [data-view-name="profile-component-entity"]',
       ],
       6
     );

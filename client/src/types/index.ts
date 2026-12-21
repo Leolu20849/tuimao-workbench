@@ -686,4 +686,4 @@ export const REC_STAGES = [
 export const PRIORITIES = ['重点关注', '佛系推进', '基本无反馈', '已停止'] as const;
 export const DEGREES = ['博士后', '博士', '硕士', '本科', '其他'] as const;
 export const SCHOOL_TAG_OPTIONS = ['QS50', 'QS100', 'QS200', 'C9', '985', '211', '海外高校', '双一流'] as const;
-export const TALENT_TYPE_OPTIONS = ['CC', 'BSH', '应届博士', '社招'] as const;
+export const TALENT_TYPE_OPTIONS = ['CC', 'BSH', '应届博士', '卓越工程师', '社招'] as const;

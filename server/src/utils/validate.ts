@@ -172,6 +172,11 @@ export function validateDemandNumericFields(body: Record<string, any>): string |
   for (const c of checks) {
     if (!c.valid) return c.error;
   }
+  const minAge = toNullableNumber(body.min_age);
+  const maxAge = toNullableNumber(body.max_age);
+  if (minAge !== null && maxAge !== null && minAge > maxAge) {
+    return '年龄下限不能大于年龄上限';
+  }
   return null;
 }
 

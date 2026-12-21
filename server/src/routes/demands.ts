@@ -317,6 +317,22 @@ demandsRouter.put('/:id', (req, res) => {
         : existing.talent_type || ''
       : '';
 
+  const nextMaxAge =
+    b.max_age !== undefined
+      ? toNullableNumber(b.max_age)
+      : shouldReExtract && autoRules
+        ? autoRules.max_age
+        : existing.max_age;
+  const nextMinAge =
+    b.min_age !== undefined
+      ? toNullableNumber(b.min_age)
+      : shouldReExtract && autoRules
+        ? autoRules.min_age
+        : existing.min_age;
+  if (nextMinAge !== null && nextMaxAge !== null && nextMinAge > nextMaxAge) {
+    return res.status(400).json({ error: '年龄下限不能大于年龄上限' });
+  }
+
   db.prepare(`
     UPDATE demands SET
       category = ?, start_time = ?, group_name = ?, direct_unit = ?, company_name = ?,
@@ -351,16 +367,8 @@ demandsRouter.put('/:id', (req, res) => {
     b.talent_bsh !== undefined ? toFlag(b.talent_bsh) : existing.talent_bsh,
     b.talent_phd !== undefined ? toFlag(b.talent_phd) : existing.talent_phd,
     nextTalentType,
-    b.max_age !== undefined
-      ? toNullableNumber(b.max_age)
-      : shouldReExtract && autoRules
-        ? autoRules.max_age
-        : existing.max_age,
-    b.min_age !== undefined
-      ? toNullableNumber(b.min_age)
-      : shouldReExtract && autoRules
-        ? autoRules.min_age
-        : existing.min_age,
+    nextMaxAge,
+    nextMinAge,
     b.min_degree !== undefined
       ? toText(b.min_degree)
       : shouldReExtract && autoRules
@@ -567,9 +575,12 @@ function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
     ? extractHardRulesFromText(merged.requirements, merged.notes)
     : null;
 
-  merged.max_age = nextRules?.max_age ?? incoming.max_age ?? existing.max_age ?? null;
-  merged.min_age = nextRules?.min_age ?? incoming.min_age ?? existing.min_age ?? null;
+  merged.max_age = incoming.max_age ?? nextRules?.max_age ?? existing.max_age ?? null;
+  merged.min_age = incoming.min_age ?? nextRules?.min_age ?? existing.min_age ?? null;
   merged.min_degree = incoming.min_degree || nextRules?.min_degree || existing.min_degree || '';
+  if (merged.max_age !== (existing.max_age ?? null)) changedFields.push('max_age');
+  if (merged.min_age !== (existing.min_age ?? null)) changedFields.push('min_age');
+  if (String(merged.min_degree || '') !== String(existing.min_degree || '')) changedFields.push('min_degree');
   merged.min_work_years = nextRules?.min_work_years ?? incoming.min_work_years ?? existing.min_work_years ?? null;
   merged.min_overseas_years =
     nextRules?.min_overseas_years ?? incoming.min_overseas_years ?? existing.min_overseas_years ?? null;

@@ -173,25 +173,32 @@ function scrubSensitiveText(
     wechat: string;
     realCompany: string;
     maskedCompany: string;
+    additionalCompanies?: Array<{ real: string; masked: string }>;
   }
 ): string {
   let out = String(text || '');
   if (!out) return out;
 
-  // Replace exact company name (and stripped corporate suffix core name if >= 3 chars)
-  const companyCandidates = new Set<string>();
-  const rawComp = secrets.realCompany.trim();
-  if (rawComp.length >= 2) {
-    companyCandidates.add(rawComp);
-    const stripped = rawComp
+  // Replace exact company names (current + historical work experience companies, longest first)
+  const companyMap = new Map<string, string>();
+  const registerCompany = (raw: string, masked: string) => {
+    const clean = String(raw || '').trim();
+    if (clean.length < 2) return;
+    if (!companyMap.has(clean)) companyMap.set(clean, masked);
+    const stripped = clean
       .replace(/(股份有限公司|有限责任公司|有限公司|集团有限公司|集团|科技|技术)+$/g, '')
       .trim();
-    if (stripped.length >= 3) companyCandidates.add(stripped);
+    if (stripped.length >= 3 && !companyMap.has(stripped)) {
+      companyMap.set(stripped, masked);
+    }
+  };
+  registerCompany(secrets.realCompany, secrets.maskedCompany);
+  for (const extra of secrets.additionalCompanies || []) {
+    registerCompany(extra.real, extra.masked);
   }
-  // Sort longest first so partial replacements don't leave dangling fragments
-  const sortedComps = Array.from(companyCandidates).sort((a, b) => b.length - a.length);
-  for (const comp of sortedComps) {
-    out = out.replace(new RegExp(escapeRegExp(comp), 'gi'), secrets.maskedCompany);
+  const sortedComps = Array.from(companyMap.entries()).sort((a, b) => b[0].length - a[0].length);
+  for (const [comp, masked] of sortedComps) {
+    out = out.replace(new RegExp(escapeRegExp(comp), 'gi'), masked);
   }
 
   // Replace exact real name (if length >= 2)
@@ -259,6 +266,17 @@ export function anonymizeCandidateForBlindReport(
   const maskedName = maskCandidateName(realName, String(candidate.gender || ''), String(candidate.highest_degree || ''));
   const maskedCompany = generalizeCompanyName(realCompany, skills, summary);
 
+  const rawWork = sanitizeWorkExperience(parseExperienceArray(candidate.work_experience));
+  const additionalCompanies: Array<{ real: string; masked: string }> = [];
+  for (const w of rawWork) {
+    const comp = String(w.company || '').trim();
+    if (!comp || comp === realCompany) continue;
+    additionalCompanies.push({
+      real: comp,
+      masked: generalizeCompanyName(comp, skills, `${w.title || ''} ${w.description || ''} ${summary}`),
+    });
+  }
+
   const secrets = {
     realName,
     maskedName,
@@ -267,12 +285,13 @@ export function anonymizeCandidateForBlindReport(
     wechat: realWechat,
     realCompany,
     maskedCompany,
+    additionalCompanies,
   };
 
   const scrub = (val: unknown) => scrubSensitiveText(String(val || ''), secrets);
-  const maskedWork = sanitizeWorkExperience(parseExperienceArray(candidate.work_experience)).map((w) => ({
+  const maskedWork = rawWork.map((w) => ({
     ...w,
-    company: scrub(w.company),
+    company: w.company ? scrub(w.company) : '',
     title: scrub(w.title),
     start_date: scrub(w.start_date),
     end_date: scrub(w.end_date),

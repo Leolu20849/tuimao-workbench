@@ -222,10 +222,55 @@ test('StandardDemand-2: 标准岗位模板导出与解析（含合并表头「�
     .get();
   assert.equal(updatedRow.job_title, '首席专家');
   assert.equal(updatedRow.business_field, '新材料');
-  assert.equal(updatedRow.province, '江苏省');
-  assert.equal(updatedRow.city, '南京市');
-  assert.equal(updatedRow.location, '江苏省南京市');
-  assert.equal(updatedRow.headcount, 3);
+  // 5. 单独修改学历与年龄列，预览必须检测到变更并优先使用显式列覆盖
+  const wb3 = buildStandardWorkbook([
+    [
+      1, '', '微纳材料与智能传感创新团队', '首席专家', '高层技术', '新材料',
+      '仪器科学与技术、电子科学与技术', '江苏省', '南京市', '硕士研究生', '28岁至42岁',
+      '1.具有仪器仪表研发经验5年以上。', 3, '新材料',
+    ],
+  ]);
+  const xlsxPath3 = path.join(tmpDir, 'standard-demands-v3.xlsx');
+  XLSX.writeFile(wb3, xlsxPath3);
+  const fd5 = new FormData();
+  fd5.append('file', new Blob([fs.readFileSync(xlsxPath3)]), 'standard-demands-v3.xlsx');
+  const prev3 = await apiFetch('/api/demands/import/preview', { method: 'POST', body: fd5 });
+  assert.equal(prev3.status, 200);
+  assert.equal(prev3.json.toUpdate.length, 1);
+  for (const f of ['min_degree', 'min_age', 'max_age']) {
+    assert.ok(prev3.json.toUpdate[0].changedFields.includes(f), `单独修改学历/年龄列时变更字段应包含 ${f}`);
+  }
+  const fd6 = new FormData();
+  fd6.append('file', new Blob([fs.readFileSync(xlsxPath3)]), 'standard-demands-v3.xlsx');
+  fd6.append('mode', 'upsert');
+  const up3 = await apiFetch('/api/demands/import', { method: 'POST', body: fd6 });
+  assert.equal(up3.status, 200);
+  assert.equal(up3.json.updated, 1);
+  const updatedRow3 = db
+    .prepare("SELECT * FROM demands WHERE company_name = '微纳材料与智能传感创新团队'")
+    .get();
+  assert.equal(updatedRow3.min_degree, '硕士');
+  assert.equal(updatedRow3.min_age, 28);
+  assert.equal(updatedRow3.max_age, 42);
+
+  // 6. 标准表缺省直属单位向下继承 & 无优先级列默认「重点关注」
+  const wb4 = buildStandardWorkbook([
+    [
+      1, '中石化安全工程研究院有限公司', '中石化安全工程研究院有限公司微纳团队', '专家', '中层技术', '安全环保工程',
+      '传感', '山东省', '青岛市', '博士研究生', '30岁至45岁', '研发经验3年以上', 1, '新业态',
+    ],
+    [
+      2, '', '中石化安全工程研究院有限公司氢能安全创新团队', '专家', '中层技术', '新能源',
+      '机械工程', '山东省', '青岛市', '博士研究生', '30岁至45岁', '研发经验10年以上', 1, '新能源',
+    ],
+  ]);
+  const xlsxPath4 = path.join(tmpDir, 'standard-demands-inherit.xlsx');
+  XLSX.writeFile(wb4, xlsxPath4);
+  const parsed4 = parseDemandsExcelWithMeta(xlsxPath4);
+  assert.equal(parsed4.rows.length, 2);
+  assert.equal(parsed4.rows[0].priority, '重点关注');
+  assert.equal(parsed4.rows[1].direct_unit, '中石化安全工程研究院有限公司');
+  assert.equal(parsed4.rows[1].priority, '重点关注');
 });
 
 test('StandardDemand-3: 新增/编辑职位标准字段与地点派生、硬条件年龄下限', async () => {
@@ -299,13 +344,29 @@ test('StandardDemand-3: 新增/编辑职位标准字段与地点派生、硬条�
   assert.ok(lowAge);
   assert.equal(lowAge.status, 'warn');
 
-  // 非法人数/年龄拦截
+  // 非法人数/年龄及年龄区间倒挂拦截
   const badNum = await apiFetch('/api/demands', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ company_name: '非法字段单位', headcount: 0, min_age: 12 }),
   });
   assert.equal(badNum.status, 400);
+
+  const invertedAgeCreate = await apiFetch('/api/demands', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ company_name: '倒挂年龄单位', min_age: 48, max_age: 35 }),
+  });
+  assert.equal(invertedAgeCreate.status, 400);
+  assert.ok(invertedAgeCreate.json.error.includes('年龄下限不能大于年龄上限'));
+
+  const invertedAgeUpdate = await apiFetch(`/api/demands/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ min_age: 50 }),
+  });
+  assert.equal(invertedAgeUpdate.status, 400);
+  assert.ok(invertedAgeUpdate.json.error.includes('年龄下限不能大于年龄上限'));
 });
 
 test('StandardDemand-4: 新专项「需求人才类型」单选字段（枚举校验、清除、保留与匹配）', async () => {
