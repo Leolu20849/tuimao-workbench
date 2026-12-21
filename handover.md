@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-21 21:40
+> 最后更新：2026-12-21 21:55
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -143,6 +143,7 @@
     - 职位与匹配端：修复 Excel `upsert` 漏检 `min_age`/`max_age`/`min_degree` 单独变更且优先采用显式列值；标准表支持向下继承缺省 `direct_unit` 且无优先级列默认「重点关注」；新增 `min_age > max_age` 交叉校验；人才库 `TALENT_TYPE_OPTIONS` 与简历解析 Prompt 补齐「卓越工程师」；`computeLocalKeywordScore` 与「岗找人」匹配同步纳入岗位新字段与候选人工作/项目经历。
     - 简历与脱敏端：`llm.ts` 同步识别 Anthropic `stop_reason: 'max_tokens'` 与 OpenAI `finish_reason: 'length'` 截断并打日志报错；`reportExport.ts` 盲推脱敏扩展至全部 `work_experience` 过往任职公司；前端「新建候选人」弹窗补齐工作/项目经历录入（服务端单测 **56/56** 全部通过）。
   - **三端构建与本地生产发布**：`server`（`tsc` + 56/56）、`client`（`tsc --noEmit` + Vite 生产打包）、`extension`（`tsc --noEmit` + 40/40 + MV3 三入口构建）全部通过，合入 `/Users/a1-6/Projects/腿毛工作台` 本地 `main`（未推送远程）并启动 `http://127.0.0.1:3888` 验证 `/api/health` 与首页均 200 正常。
+  - **Whisper / ASR 前端入口暂时隐藏**：新增 `client/src/lib/features.ts`（`ENABLE_WHISPER_FEATURES = false`），在设置页「扩展与工具」与候选人详情抽屉中隐藏电话录音转写（Whisper / ASR）面板并跳过 `/api/settings/asr-status` 探测请求，保留后端接口与历史录音时间轴展示以便后续随时开启。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。

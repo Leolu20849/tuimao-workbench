@@ -29,6 +29,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { ENABLE_WHISPER_FEATURES } from '../lib/features';
 import type {
   AsrStatus,
   BackupStatus,
@@ -327,7 +328,7 @@ export function SettingsPage() {
       const [res, tokenRes, asrRes, tplRes, healthRes, usageRes] = await Promise.all([
         api.getSettings(),
         api.getExtensionToken(),
-        api.getAsrStatus(),
+        ENABLE_WHISPER_FEATURES ? api.getAsrStatus() : Promise.resolve(null),
         api.getReportTemplates(),
         api.getHealth().catch(() => null),
         api.getLlmUsage(usageDays).catch(() => null),
@@ -1994,7 +1995,8 @@ export function SettingsPage() {
             )}
           </div>
 
-          {/* 3. Phone Recording Transcription (Whisper / ASR, Optional — Compact 1-Line Default) */}
+          {/* 3. Phone Recording Transcription (Whisper / ASR, Optional — Hidden via feature flag) */}
+          {ENABLE_WHISPER_FEATURES && (
           <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
             <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2201,6 +2203,7 @@ export function SettingsPage() {
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 

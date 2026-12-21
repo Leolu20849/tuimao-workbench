@@ -46,6 +46,7 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { ENABLE_WHISPER_FEATURES } from '../lib/features';
 import { openPrintableReportWindow } from '../lib/reportPrint';
 import {
   CANDIDATE_STATUSES,
@@ -429,7 +430,9 @@ export function CandidatesPage({
         if (def) setSelectedTemplateId(def.id);
       })
       .catch(() => {});
-    api.getAsrStatus().then(setAsrStatus).catch(() => {});
+    if (ENABLE_WHISPER_FEATURES) {
+      api.getAsrStatus().then(setAsrStatus).catch(() => {});
+    }
   }, []);
 
   const copyText = async (val: string, key: string, label: string) => {
@@ -3879,7 +3882,8 @@ export function CandidatesPage({
                 )}
               </div>
 
-              {/* Phase 2C: Phone Call Audio Transcription & 6-Dim Interview Summary Panel */}
+              {/* Phase 2C: Phone Call Audio Transcription & 6-Dim Interview Summary Panel (Hidden via feature flag) */}
+              {ENABLE_WHISPER_FEATURES && (
               <div className="p-4 rounded-2xl border border-violet-200/80 bg-violet-50/25 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
@@ -4121,6 +4125,7 @@ export function CandidatesPage({
                   </div>
                 )}
               </div>
+              )}
 
               {/* AI Assistant Tools & Word .docx Delivery Pipeline (Phase 2C) */}
               <div className="p-4 rounded-2xl border border-slate-200/80 bg-white space-y-3">
