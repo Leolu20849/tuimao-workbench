@@ -110,6 +110,13 @@ export function evaluateHardRules(candidate: any, demand: any): {
       hasFail = true;
     }
   }
+  if (demand.min_age && effectiveAge != null && effectiveAge < demand.min_age) {
+    checks.push({
+      label: '年龄偏轻',
+      status: 'warn',
+      detail: `${effectiveAge}岁 < ${demand.min_age}岁岗位年龄下限`,
+    });
+  }
 
   // 2. Degree check
   if (demand.min_degree) {

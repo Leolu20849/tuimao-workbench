@@ -223,8 +223,12 @@ export function buildCandidateEmbeddingText(row: any): string {
 export function buildDemandEmbeddingText(row: any): string {
   return [
     row.group_name,
+    row.direct_unit,
     row.company_name,
-    row.location,
+    row.job_title,
+    row.job_level,
+    row.business_field,
+    row.location || [row.province, row.city].filter(Boolean).join(''),
     row.directions,
     row.requirements,
     row.school_requirement,

@@ -29,6 +29,58 @@ export function computeEffectiveAge(
   return typeof age === 'number' && Number.isFinite(age) ? age : null;
 }
 
+export function normalizeDegree(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (/博士后|博后/.test(s)) return '博士后';
+  if (/博士/.test(s)) return '博士';
+  if (/硕士|研究生/.test(s)) return '硕士';
+  if (/本科|学士/.test(s)) return '本科';
+  return s;
+}
+
+export function parseAgeRequirement(raw: unknown): { min_age: number | null; max_age: number | null } {
+  const s = String(raw ?? '').trim();
+  if (!s) return { min_age: null, max_age: null };
+  const range = s.match(/(\d{2})\s*周?岁?\s*[-~—至到]\s*(\d{2})\s*周?岁/);
+  if (range) {
+    const a = parseInt(range[1], 10);
+    const b = parseInt(range[2], 10);
+    if (a >= 16 && a <= 80 && b >= 16 && b <= 80) {
+      return { min_age: Math.min(a, b), max_age: Math.max(a, b) };
+    }
+  }
+  const upper =
+    s.match(/(\d{2})\s*周?岁(?:以下|以内|及以下)/) || s.match(/(?:不超过|小于|不满)\s*(\d{2})\s*周?岁/);
+  if (upper) {
+    const n = parseInt(upper[1], 10);
+    if (n >= 16 && n <= 80) return { min_age: null, max_age: n };
+  }
+  return { min_age: null, max_age: null };
+}
+
+export function splitLocationToProvinceCity(raw: unknown): { province: string; city: string } {
+  const s = String(raw ?? '').trim();
+  if (!s) return { province: '', city: '' };
+  const m = s.match(/^(.{2,10}?(?:省|自治区|特别行政区))([\s·,，]*)(.+)$/);
+  if (m) {
+    const city = m[3].trim();
+    if (city) return { province: m[1].trim(), city };
+  }
+  return { province: '', city: s };
+}
+
+export function joinLocationLabel(province: unknown, city: unknown): string {
+  const p = String(province ?? '').trim();
+  const c = String(city ?? '').trim();
+  if (p && c) {
+    if (p === c || c.startsWith(p)) return c;
+    if (p.startsWith(c)) return p;
+    return `${p}${c}`;
+  }
+  return p || c;
+}
+
 export interface ParsedDemandRow {
   category: 'non_special' | 'special';
   start_time: string;
@@ -44,6 +96,7 @@ export interface ParsedDemandRow {
   talent_bsh: number;
   talent_phd: number;
   max_age: number | null;
+  min_age: number | null;
   min_degree: string;
   min_work_years: number | null;
   min_overseas_years: number | null;
@@ -53,10 +106,18 @@ export interface ParsedDemandRow {
   is_confidential: number;
   confidential_note: string;
   no_ai_comment: number;
+  direct_unit: string;
+  job_title: string;
+  job_level: string;
+  business_field: string;
+  province: string;
+  city: string;
+  headcount: number | null;
 }
 
 export function extractHardRulesFromText(requirements: string, notes: string): {
   max_age: number | null;
+  min_age: number | null;
   min_degree: string;
   min_work_years: number | null;
   min_overseas_years: number | null;
@@ -69,11 +130,24 @@ export function extractHardRulesFromText(requirements: string, notes: string): {
 } {
   const combined = `${requirements || ''}\n${notes || ''}`;
 
-  // Age limit: e.g. 40岁以下 / 不超过42岁 / 年龄40以下
+  // Age range first: e.g. 30岁至45岁 / 35-45岁
+  let min_age: number | null = null;
   let max_age: number | null = null;
-  const ageMatch = combined.match(/(?:不超过|小于|以下|以内)\s*(\d{2})\s*岁|(\d{2})\s*岁(?:以下|以内)/);
-  if (ageMatch) {
-    max_age = parseInt(ageMatch[1] || ageMatch[2], 10);
+  const ageRangeMatch = combined.match(/(\d{2})\s*岁?\s*[-~—至到]\s*(\d{2})\s*岁/);
+  if (ageRangeMatch) {
+    const a = parseInt(ageRangeMatch[1], 10);
+    const b = parseInt(ageRangeMatch[2], 10);
+    if (a >= 16 && a <= 80 && b >= 16 && b <= 80) {
+      min_age = Math.min(a, b);
+      max_age = Math.max(a, b);
+    }
+  }
+  if (max_age === null) {
+    // Age limit: e.g. 40岁以下 / 不超过42岁 / 年龄40以下
+    const ageMatch = combined.match(/(?:不超过|小于|以下|以内)\s*(\d{2})\s*岁|(\d{2})\s*岁(?:以下|以内)/);
+    if (ageMatch) {
+      max_age = parseInt(ageMatch[1] || ageMatch[2], 10);
+    }
   }
 
   // Degree
@@ -148,6 +222,7 @@ export function extractHardRulesFromText(requirements: string, notes: string): {
 
   return {
     max_age,
+    min_age,
     min_degree,
     min_work_years,
     min_overseas_years,
@@ -201,12 +276,21 @@ export interface ParsedDemandsExcelResult {
 
 type DemandHeaderField =
   | 'group_name'
+  | 'direct_unit'
   | 'company_name'
+  | 'job_title'
+  | 'job_level'
+  | 'business_field'
   | 'start_time'
   | 'priority'
   | 'directions'
   | 'requirements'
   | 'location'
+  | 'province'
+  | 'city'
+  | 'headcount'
+  | 'min_degree'
+  | 'age_range'
   | 'contact_person'
   | 'notes'
   | 'doc_ref'
@@ -214,13 +298,36 @@ type DemandHeaderField =
   | 'talent_bsh'
   | 'talent_phd';
 
+const SUB_HEADER_FIELDS = new Set<DemandHeaderField>([
+  'talent_cc',
+  'talent_bsh',
+  'talent_phd',
+  'min_degree',
+  'age_range',
+  'requirements',
+  'province',
+  'city',
+]);
+
 function classifyHeaderCell(rawCell: unknown): DemandHeaderField | null {
   const s = String(rawCell ?? '').replace(/\s+/g, '').trim();
   if (!s || s.length > 24) return null;
+  if (/^序号$|^编号$|^no\.?$/i.test(s)) return null;
 
   if (/^cc$/i.test(s) || /^cc[人才专项]*$/i.test(s)) return 'talent_cc';
   if (/^bsh$/i.test(s) || /博士后|博后/.test(s)) return 'talent_bsh';
   if (/^应届博士$|^博士$|^phd$/i.test(s)) return 'talent_phd';
+
+  if (/^直属单位$|^直属企业$|^直属机构$/.test(s)) return 'direct_unit';
+  if (/^岗位名称$|^职位名称$|^岗位$/.test(s)) return 'job_title';
+  if (/^职位层级$|^岗位层级$|^职级$/.test(s)) return 'job_level';
+  if (/^业务领域$|^业务板块$/.test(s)) return 'business_field';
+  if (/^需求人数$|^招聘人数$|^需求数量$|^人数$/.test(s)) return 'headcount';
+  if (/^(?:工作地点)?[（(]?省份[)）]?$|^省$/.test(s)) return 'province';
+  if (/^(?:工作地点)?[（(]?城市[)）]?$|^市$/.test(s)) return 'city';
+  if (/^学历$|^最低学历$|^学历要求$|^学历条件$/.test(s)) return 'min_degree';
+  if (/^年龄$|^年龄要求$|^年龄范围$|^年龄条件$/.test(s)) return 'age_range';
+  if (/^岗位基本条件$|^基本条件$|^岗位条件$/.test(s)) return null;
 
   if (/对接人|联系人|负责人|客户对接|^hr$/i.test(s)) return 'contact_person';
   if (/所属集团|客户集团|集团名称|^集团$/.test(s)) return 'group_name';
@@ -229,6 +336,7 @@ function classifyHeaderCell(rawCell: unknown): DemandHeaderField | null {
   }
   if (/启动时间|立项时间|提出时间|创建时间|^时间$|^日期$/.test(s)) return 'start_time';
   if (/优先级|关注度|推进状态|紧迫度|跟进级别|^状态$/.test(s)) return 'priority';
+  if (/^其他岗位要求$|^岗位任职要求$|^任职要求$/.test(s)) return 'requirements';
   if (/方向|岗位|职位|需求方向|招聘岗位|专业方向|技术方向|^领域$/.test(s)) return 'directions';
   if (/要求|门槛|任职|条件|画像|资质|^jd$/i.test(s)) return 'requirements';
   if (/地点|城市|地区|工作地|^base$/i.test(s)) return 'location';
@@ -270,14 +378,14 @@ function detectDynamicHeaders(rows: any[][]): {
     }
 
     let dataStartRow = r + 1;
-    // Check if next row is a sub-header row (e.g., CC / BSH / 应届博士 under merged 需求人才类型)
+    // Check if next row is a sub-header row (e.g., CC/BSH/应届博士, or 学历/年龄/其他岗位要求 under merged 岗位基本条件)
     if (r + 1 < rows.length) {
       const nextRow = rows[r + 1] || [];
-      let subMatches = 0;
       const subMap: Partial<Record<DemandHeaderField, number>> = {};
+      let subMatches = 0;
       for (let c = 0; c < nextRow.length; c++) {
         const subField = classifyHeaderCell(nextRow[c]);
-        if (subField && ['talent_cc', 'talent_bsh', 'talent_phd'].includes(subField)) {
+        if (subField && SUB_HEADER_FIELDS.has(subField)) {
           subMap[subField] = c;
           subMatches++;
         }
@@ -368,15 +476,30 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         }
 
         const groupName = cellStr(r, colMap.group_name);
+        const directUnit = cellStr(r, colMap.direct_unit);
+        const jobTitle = cellStr(r, colMap.job_title);
+        const jobLevel = cellStr(r, colMap.job_level);
+        const businessField = cellStr(r, colMap.business_field);
         const startTime = cellStr(r, colMap.start_time);
         const priority = normalizePriority(cellStr(r, colMap.priority));
         const directions = cellStr(r, colMap.directions);
         const requirements = cellStr(r, colMap.requirements);
-        const location = cellStr(r, colMap.location);
+        const locationCol = cellStr(r, colMap.location);
+        let province = cellStr(r, colMap.province);
+        let city = cellStr(r, colMap.city);
+        if (!province && !city && locationCol) {
+          const split = splitLocationToProvinceCity(locationCol);
+          province = split.province;
+          city = split.city;
+        }
+        const location = locationCol || joinLocationLabel(province, city);
         const contact = cellStr(r, colMap.contact_person);
         const docRef = cellStr(r, colMap.doc_ref);
         const primaryNote = cellStr(r, colMap.notes);
         const extraNotes = extraNoteCols.map((c) => cellStr(r, c));
+        const headcount = numberOrNull(cellStr(r, colMap.headcount));
+        const explicitDegree = normalizeDegree(cellStr(r, colMap.min_degree));
+        const ageReq = parseAgeRequirement(cellStr(r, colMap.age_range));
 
         const noteParts = [
           primaryNote && !primaryNote.startsWith('#NAME') ? primaryNote : '',
@@ -401,6 +524,16 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
           talent_bsh: colMap.talent_bsh !== undefined ? isCheckedCell(r[colMap.talent_bsh]) : 0,
           talent_phd: colMap.talent_phd !== undefined ? isCheckedCell(r[colMap.talent_phd]) : 0,
           ...rules,
+          min_degree: explicitDegree || rules.min_degree,
+          min_age: ageReq.min_age ?? rules.min_age,
+          max_age: ageReq.max_age ?? rules.max_age,
+          direct_unit: directUnit,
+          job_title: jobTitle,
+          job_level: jobLevel,
+          business_field: businessField,
+          province,
+          city,
+          headcount,
         });
         sheetParsed++;
       }
@@ -460,6 +593,13 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
           talent_bsh: bsh,
           talent_phd: phd,
           ...rules,
+          direct_unit: '',
+          job_title: '',
+          job_level: '',
+          business_field: '',
+          province: '',
+          city: '',
+          headcount: null,
         });
         sheetParsed++;
       }
@@ -500,6 +640,13 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
           talent_bsh: 0,
           talent_phd: 0,
           ...rules,
+          direct_unit: '',
+          job_title: '',
+          job_level: '',
+          business_field: '',
+          province: '',
+          city: '',
+          headcount: null,
         });
         sheetParsed++;
       }
@@ -842,16 +989,26 @@ export async function parseDemandWithAI(input: {
   imageDataUrl?: string;
 }): Promise<Partial<ParsedDemandRow>> {
   const defaultYearMonth = getCurrentYearMonth();
-  const systemPrompt = `你是央国企高层次人才引进猎头助理。请从客户发来的微信需求文字/截图/JD文档中提取结构化需求字段，严格返回合法 JSON：
+  const systemPrompt = `你是央国企高层次人才引进猎头助理。请从客户发来的微信需求文字/截图/JD文档中提取结构化需求字段（若内容是《高层次及“四新”领域人才引进需求调查汇总表》类的标准岗位表，也要按下列字段映射：直属单位、单位名称、岗位名称、职位层级、业务领域、专业方向、工作地点省份/城市、岗位基本条件-学历/年龄/其他岗位要求、需求人数、备注），严格返回合法 JSON：
 {
   "category": "special（涉及CC/BSH/博士后/应届博士/海引专项）或 non_special（普通社招/高管/非专项）",
   "start_time": "如 ${defaultYearMonth}",
   "group_name": "所属集团（如 南网集团、中广核集团等，未知留空）",
-  "company_name": "具体招聘公司/研究院名称",
+  "direct_unit": "直属单位（如 中石化安全工程研究院有限公司，未知留空）",
+  "company_name": "具体招聘公司/研究院/单位名称",
+  "job_title": "岗位名称（如 专家、高级工程师，未知留空）",
+  "job_level": "职位层级（如 中层技术、高层管理，未知留空）",
+  "business_field": "业务领域（如 安全环保工程、新材料，未知留空）",
   "priority": "重点关注 | 佛系推进 | 基本无反馈 | 已停止（默认重点关注）",
-  "directions": "招聘岗位与技术方向关键词汇总",
-  "requirements": "学历、年龄、院校、工作年限、海外年限、薪酬等具体要求",
-  "location": "工作地点城市",
+  "directions": "专业方向 / 招聘岗位与技术方向关键词汇总",
+  "requirements": "其他岗位要求（学历、年龄、院校、工作年限、海外年限、薪酬等具体要求原文）",
+  "location": "工作地点（如 山东省青岛市 / 北京）",
+  "province": "工作地点省份（如 山东省，未知留空）",
+  "city": "工作地点城市（如 青岛市，未知留空）",
+  "headcount": 数字或null（需求人数，未知填null）,
+  "min_degree": "最低学历：博士后 | 博士 | 硕士 | 本科 | 其他（未知留空）",
+  "min_age": 数字或null（年龄下限，如 30岁至45岁 中的30）,
+  "max_age": 数字或null（年龄上限，如 30岁至45岁 中的45）,
   "contact_person": "对接人姓名（无则留空）",
   "notes": "补充备注、目标寻访公司、保密/脱敏要求、补贴说明等",
   "talent_cc": 0或1,
@@ -885,23 +1042,91 @@ export async function parseDemandWithAI(input: {
   const requirements = String(data.requirements || '').trim();
   const notes = String(data.notes || '').trim();
   const rules = extractHardRulesFromText(requirements, notes);
+  const province = String(data.province || '').trim();
+  const city = String(data.city || '').trim();
+  const explicitDegree = normalizeDegree(data.min_degree);
+  const explicitMinAge = numberOrNull(data.min_age);
+  const explicitMaxAge = numberOrNull(data.max_age);
 
   return {
     category: data.category === 'special' ? 'special' : 'non_special',
     start_time: String(data.start_time || defaultYearMonth).trim(),
     group_name: String(data.group_name || '').trim(),
+    direct_unit: String(data.direct_unit || '').trim(),
     company_name: String(data.company_name || '未命名客户').trim(),
+    job_title: String(data.job_title || '').trim(),
+    job_level: String(data.job_level || '').trim(),
+    business_field: String(data.business_field || '').trim(),
     priority: normalizePriority(String(data.priority || '重点关注')),
     directions: String(data.directions || '').trim(),
     requirements,
-    location: String(data.location || '').trim(),
+    location: String(data.location || '').trim() || joinLocationLabel(province, city),
+    province,
+    city,
+    headcount: numberOrNull(data.headcount),
     contact_person: String(data.contact_person || '').trim(),
     notes,
     talent_cc: Number(data.talent_cc) ? 1 : 0,
     talent_bsh: Number(data.talent_bsh) ? 1 : 0,
     talent_phd: Number(data.talent_phd) ? 1 : 0,
     ...rules,
+    min_degree: explicitDegree || rules.min_degree,
+    min_age: explicitMinAge ?? rules.min_age,
+    max_age: explicitMaxAge ?? rules.max_age,
   };
+}
+
+export function buildDemandImportTemplateXlsx(): Buffer {
+  const headersTop = [
+    '序号',
+    '直属单位',
+    '单位名称',
+    '岗位名称',
+    '职位层级',
+    '业务领域',
+    '专业方向',
+    '工作地点（省份）',
+    '工作地点（城市）',
+    '岗位基本条件',
+    '',
+    '',
+    '需求人数',
+    '备注',
+  ];
+  const headersSub = ['', '', '', '', '', '', '', '', '', '学历', '年龄', '其他岗位要求', '', ''];
+  const sampleRow = [
+    1,
+    '示例直属单位名称',
+    '示例研究院/创新团队名称',
+    '专家',
+    '中层技术',
+    '安全环保工程',
+    '仪器科学与技术、电子科学与技术、智能感知工程',
+    '山东省',
+    '青岛市',
+    '博士研究生',
+    '30岁至45岁',
+    '1.熟练掌握至少一种嵌入式软硬件开发技术，具有3年以上相关研发工作经验。\n2.承担过国家级科研项目或主导过相关产品开发者优先。',
+    1,
+    '新业态（备注可填业务方向/特殊说明）',
+  ];
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['高层次及“四新”领域人才引进需求调查汇总表'],
+    headersTop,
+    headersSub,
+    sampleRow,
+  ]);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 13 } },
+    { s: { r: 1, c: 9 }, e: { r: 1, c: 11 } },
+  ];
+  ws['!cols'] = [
+    { wch: 6 }, { wch: 22 }, { wch: 30 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 32 },
+    { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 60 }, { wch: 10 }, { wch: 18 },
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '需求计划表');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }
 
 export interface SuggestedFollowUpTask {

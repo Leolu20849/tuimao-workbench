@@ -2,8 +2,10 @@ import { Router, Request, Response } from 'express';
 import fs from 'node:fs';
 import { db, runInTransaction, syncDemandIndex, UPLOADS_DIR } from '../db/database.js';
 import {
+  buildDemandImportTemplateXlsx,
   extractHardRulesFromText,
   extractTextFromFile,
+  joinLocationLabel,
   ParsedDemandRow,
   parseDemandsExcelWithMeta,
   parseDemandWithAI,
@@ -80,9 +82,9 @@ demandsRouter.get('/', (req, res) => {
   if (q && String(q).trim()) {
     const like = `%${String(q).trim()}%`;
     conditions.push(
-      '(d.company_name LIKE ? OR d.group_name LIKE ? OR d.directions LIKE ? OR d.requirements LIKE ? OR d.location LIKE ? OR d.contact_person LIKE ? OR d.notes LIKE ?)'
+      '(d.company_name LIKE ? OR d.group_name LIKE ? OR d.direct_unit LIKE ? OR d.job_title LIKE ? OR d.job_level LIKE ? OR d.business_field LIKE ? OR d.directions LIKE ? OR d.requirements LIKE ? OR d.location LIKE ? OR d.province LIKE ? OR d.city LIKE ? OR d.contact_person LIKE ? OR d.notes LIKE ?)'
     );
-    params.push(like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like);
   }
   if (only_gap === 'true') {
     conditions.push(`d.priority != '已停止' AND COALESCE(rec_agg.rec_count, 0) = 0`);
@@ -198,31 +200,43 @@ demandsRouter.post('/', (req, res) => {
   const notes = toText(b.notes);
   const autoRules = extractHardRulesFromText(requirements, notes);
   const priority = b.priority && String(b.priority).trim() ? String(b.priority).trim() : '重点关注';
+  const province = toText(b.province).trim();
+  const city = toText(b.city).trim();
+  const location = toText(b.location).trim() || joinLocationLabel(province, city);
 
   const stmt = db.prepare(`
     INSERT INTO demands (
-      category, start_time, group_name, company_name, priority, directions, requirements,
-      location, contact_person, notes, talent_cc, talent_bsh, talent_phd,
-      max_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
+      category, start_time, group_name, direct_unit, company_name, job_title, job_level, business_field,
+      priority, directions, requirements, location, province, city, headcount, contact_person, notes,
+      talent_cc, talent_bsh, talent_phd,
+      max_age, min_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
       is_confidential, confidential_note, no_ai_comment
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const info = stmt.run(
     b.category === 'special' ? 'special' : 'non_special',
     toText(b.start_time),
     toText(b.group_name),
+    toText(b.direct_unit).trim(),
     companyName,
+    toText(b.job_title).trim(),
+    toText(b.job_level).trim(),
+    toText(b.business_field).trim(),
     priority,
     toText(b.directions),
     requirements,
-    toText(b.location),
+    location,
+    province,
+    city,
+    b.headcount !== undefined ? toNullableNumber(b.headcount) : null,
     toText(b.contact_person),
     notes,
     toFlag(b.talent_cc),
     toFlag(b.talent_bsh),
     toFlag(b.talent_phd),
     b.max_age !== undefined ? toNullableNumber(b.max_age) : autoRules.max_age,
+    b.min_age !== undefined ? toNullableNumber(b.min_age) : autoRules.min_age,
     b.min_degree !== undefined ? toText(b.min_degree) : autoRules.min_degree,
     b.min_work_years !== undefined ? toNullableNumber(b.min_work_years) : autoRules.min_work_years,
     b.min_overseas_years !== undefined ? toNullableNumber(b.min_overseas_years) : autoRules.min_overseas_years,
@@ -274,13 +288,23 @@ demandsRouter.put('/:id', (req, res) => {
   const notesChanged = b.notes !== undefined && notesText !== existing.notes;
   const shouldReExtract = (reqChanged || notesChanged) && !b.rules_locked;
   const autoRules = shouldReExtract ? extractHardRulesFromText(reqText, notesText) : null;
+  const nextProvince = b.province !== undefined ? toText(b.province).trim() : existing.province || '';
+  const nextCity = b.city !== undefined ? toText(b.city).trim() : existing.city || '';
+  const nextLocation =
+    b.location !== undefined
+      ? toText(b.location).trim()
+      : b.province !== undefined || b.city !== undefined
+        ? joinLocationLabel(nextProvince, nextCity)
+        : existing.location;
 
   db.prepare(`
     UPDATE demands SET
-      category = ?, start_time = ?, group_name = ?, company_name = ?, priority = ?,
-      directions = ?, requirements = ?, location = ?, contact_person = ?, notes = ?,
+      category = ?, start_time = ?, group_name = ?, direct_unit = ?, company_name = ?,
+      job_title = ?, job_level = ?, business_field = ?, priority = ?,
+      directions = ?, requirements = ?, location = ?, province = ?, city = ?, headcount = ?,
+      contact_person = ?, notes = ?,
       talent_cc = ?, talent_bsh = ?, talent_phd = ?,
-      max_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
+      max_age = ?, min_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
       salary_min = ?, salary_max = ?,
       school_requirement = ?, is_confidential = ?, confidential_note = ?, no_ai_comment = ?,
       updated_at = datetime('now', 'localtime')
@@ -289,11 +313,18 @@ demandsRouter.put('/:id', (req, res) => {
     b.category ?? existing.category,
     b.start_time !== undefined ? toText(b.start_time) : existing.start_time,
     b.group_name !== undefined ? toText(b.group_name) : existing.group_name,
+    b.direct_unit !== undefined ? toText(b.direct_unit).trim() : existing.direct_unit,
     b.company_name !== undefined ? b.company_name.trim() : existing.company_name,
+    b.job_title !== undefined ? toText(b.job_title).trim() : existing.job_title,
+    b.job_level !== undefined ? toText(b.job_level).trim() : existing.job_level,
+    b.business_field !== undefined ? toText(b.business_field).trim() : existing.business_field,
     b.priority ?? existing.priority,
     b.directions !== undefined ? toText(b.directions) : existing.directions,
     reqText,
-    b.location !== undefined ? toText(b.location) : existing.location,
+    nextLocation,
+    nextProvince,
+    nextCity,
+    b.headcount !== undefined ? toNullableNumber(b.headcount) : existing.headcount,
     b.contact_person !== undefined ? toText(b.contact_person) : existing.contact_person,
     notesText,
     b.talent_cc !== undefined ? toFlag(b.talent_cc) : existing.talent_cc,
@@ -304,6 +335,11 @@ demandsRouter.put('/:id', (req, res) => {
       : shouldReExtract && autoRules
         ? autoRules.max_age
         : existing.max_age,
+    b.min_age !== undefined
+      ? toNullableNumber(b.min_age)
+      : shouldReExtract && autoRules
+        ? autoRules.min_age
+        : existing.min_age,
     b.min_degree !== undefined
       ? toText(b.min_degree)
       : shouldReExtract && autoRules
@@ -426,9 +462,15 @@ function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
   const textFields: Array<keyof ParsedDemandRow> = [
     'start_time',
     'group_name',
+    'direct_unit',
+    'job_title',
+    'job_level',
+    'business_field',
     'priority',
     'requirements',
     'location',
+    'province',
+    'city',
     'contact_person',
     'notes',
   ];
@@ -441,6 +483,12 @@ function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
     } else {
       merged[field] = existing[field] ?? '';
     }
+  }
+
+  const incomingHeadcount = incoming.headcount ?? null;
+  merged.headcount = incomingHeadcount ?? existing.headcount ?? null;
+  if (incomingHeadcount !== null && incomingHeadcount !== (existing.headcount ?? null)) {
+    changedFields.push('headcount');
   }
 
   for (const flag of ['talent_cc', 'talent_bsh', 'talent_phd'] as const) {
@@ -457,7 +505,8 @@ function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
     : null;
 
   merged.max_age = nextRules?.max_age ?? incoming.max_age ?? existing.max_age ?? null;
-  merged.min_degree = nextRules?.min_degree || incoming.min_degree || existing.min_degree || '';
+  merged.min_age = nextRules?.min_age ?? incoming.min_age ?? existing.min_age ?? null;
+  merged.min_degree = incoming.min_degree || nextRules?.min_degree || existing.min_degree || '';
   merged.min_work_years = nextRules?.min_work_years ?? incoming.min_work_years ?? existing.min_work_years ?? null;
   merged.min_overseas_years =
     nextRules?.min_overseas_years ?? incoming.min_overseas_years ?? existing.min_overseas_years ?? null;
@@ -572,18 +621,20 @@ function handleImportDemandsExcel(req: Request, res: Response) {
 
     const insertStmt = db.prepare(`
       INSERT INTO demands (
-        category, start_time, group_name, company_name, priority, directions, requirements,
-        location, contact_person, notes, talent_cc, talent_bsh, talent_phd,
-        max_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
+        category, start_time, group_name, direct_unit, company_name, job_title, job_level, business_field,
+        priority, directions, requirements, location, province, city, headcount, contact_person, notes,
+        talent_cc, talent_bsh, talent_phd,
+        max_age, min_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
         is_confidential, confidential_note, no_ai_comment
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const updateStmt = db.prepare(`
       UPDATE demands SET
-        start_time = ?, group_name = ?, priority = ?, requirements = ?, location = ?,
+        start_time = ?, group_name = ?, direct_unit = ?, job_title = ?, job_level = ?, business_field = ?,
+        priority = ?, requirements = ?, location = ?, province = ?, city = ?, headcount = ?,
         contact_person = ?, notes = ?, talent_cc = ?, talent_bsh = ?, talent_phd = ?,
-        max_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
+        max_age = ?, min_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
         salary_min = ?, salary_max = ?, school_requirement = ?,
         is_confidential = ?, confidential_note = ?, no_ai_comment = ?,
         updated_at = datetime('now', 'localtime')
@@ -606,15 +657,23 @@ function handleImportDemandsExcel(req: Request, res: Response) {
           updateStmt.run(
             merged.start_time,
             merged.group_name,
+            merged.direct_unit,
+            merged.job_title,
+            merged.job_level,
+            merged.business_field,
             merged.priority,
             merged.requirements,
             merged.location,
+            merged.province,
+            merged.city,
+            merged.headcount,
             merged.contact_person,
             merged.notes,
             merged.talent_cc,
             merged.talent_bsh,
             merged.talent_phd,
             merged.max_age,
+            merged.min_age,
             merged.min_degree,
             merged.min_work_years,
             merged.min_overseas_years,
@@ -635,17 +694,25 @@ function handleImportDemandsExcel(req: Request, res: Response) {
           row.category,
           row.start_time,
           row.group_name,
+          row.direct_unit,
           row.company_name,
+          row.job_title,
+          row.job_level,
+          row.business_field,
           row.priority,
           row.directions,
           row.requirements,
           row.location,
+          row.province,
+          row.city,
+          row.headcount,
           row.contact_person,
           row.notes,
           row.talent_cc,
           row.talent_bsh,
           row.talent_phd,
           row.max_age,
+          row.min_age,
           row.min_degree,
           row.min_work_years,
           row.min_overseas_years,
@@ -684,6 +751,22 @@ function handleImportDemandsExcel(req: Request, res: Response) {
 
 demandsRouter.post('/import', upload.single('file'), handleImportDemandsExcel);
 demandsRouter.post('/import-excel', upload.single('file'), handleImportDemandsExcel);
+
+demandsRouter.get('/import/template', (_req, res) => {
+  try {
+    const buf = buildDemandImportTemplateXlsx();
+    const encodedName = encodeURIComponent('岗位需求导入模板.xlsx');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="demand-import-template.xlsx"; filename*=UTF-8''${encodedName}`
+    );
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.send(buf);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '生成导入模板失败' });
+  }
+});
 
 demandsRouter.post('/parse-ai', upload.single('file'), async (req, res) => {
   try {

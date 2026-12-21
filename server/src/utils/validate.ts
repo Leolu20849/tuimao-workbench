@@ -159,6 +159,8 @@ export function validateCandidateNumericFields(body: Record<string, any>): strin
 export function validateDemandNumericFields(body: Record<string, any>): string | null {
   const checks = [
     validateOptionalNumberRange(body.max_age, { min: 18, max: 80, label: '年龄上限', integer: true }),
+    validateOptionalNumberRange(body.min_age, { min: 18, max: 80, label: '年龄下限', integer: true }),
+    validateOptionalNumberRange(body.headcount, { min: 1, max: 100000, label: '需求人数', integer: true }),
     validateOptionalNumberRange(body.min_work_years, { min: 0, max: 60, label: '最低工作年限' }),
     validateOptionalNumberRange(body.min_overseas_years, { min: 0, max: 60, label: '最低海外年限' }),
     validateOptionalNumberRange(body.salary_min, { min: 0, label: '薪酬下限' }),

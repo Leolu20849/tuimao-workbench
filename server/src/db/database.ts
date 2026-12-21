@@ -196,9 +196,11 @@ export function syncDemandIndex(demandId: number): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
-    tokenizeForFts(row.group_name),
-    tokenizeForFts(`${row.company_name || ''} ${row.location || ''}`),
-    tokenizeForFts(row.directions),
+    tokenizeForFts(`${row.group_name || ''} ${row.direct_unit || ''}`),
+    tokenizeForFts(`${row.company_name || ''} ${row.location || ''} ${row.province || ''} ${row.city || ''}`),
+    tokenizeForFts(
+      `${row.directions || ''} ${row.job_title || ''} ${row.job_level || ''} ${row.business_field || ''}`
+    ),
     tokenizeForFts(`${row.requirements || ''} ${row.school_requirement || ''} ${row.min_degree || ''}`),
     tokenizeForFts(row.notes),
     tokenizeForFts(String(row.doc_summary || '').slice(0, 20000))
@@ -241,12 +243,20 @@ export function initDatabase(): void {
       directions TEXT DEFAULT '',
       requirements TEXT DEFAULT '',
       location TEXT DEFAULT '',
+      province TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      direct_unit TEXT DEFAULT '',
+      job_title TEXT DEFAULT '',
+      job_level TEXT DEFAULT '',
+      business_field TEXT DEFAULT '',
+      headcount INTEGER,
       contact_person TEXT DEFAULT '',
       notes TEXT DEFAULT '',
       talent_cc INTEGER NOT NULL DEFAULT 0,
       talent_bsh INTEGER NOT NULL DEFAULT 0,
       talent_phd INTEGER NOT NULL DEFAULT 0,
       max_age INTEGER,
+      min_age INTEGER,
       min_degree TEXT DEFAULT '',
       min_work_years INTEGER,
       salary_min INTEGER,
@@ -375,6 +385,14 @@ export function initDatabase(): void {
   // Backward-compatible schema migrations (safe for existing workbench.db)
   ensureColumn('demands', 'min_overseas_years', 'REAL');
   ensureColumn('demands', 'deleted_at', 'TEXT DEFAULT NULL');
+  ensureColumn('demands', 'direct_unit', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'job_title', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'job_level', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'business_field', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'province', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'city', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'headcount', 'INTEGER');
+  ensureColumn('demands', 'min_age', 'INTEGER');
   ensureColumn('candidates', 'birth_year', 'INTEGER');
   ensureColumn('candidates', 'education_history', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'deleted_at', 'TEXT DEFAULT NULL');

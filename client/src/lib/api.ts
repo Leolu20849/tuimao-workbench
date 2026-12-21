@@ -145,6 +145,33 @@ export const api = {
       body: fd,
     });
   },
+  downloadDemandImportTemplate: async (): Promise<{ fileName: string }> => {
+    const res = await fetch('/api/demands/import/template', {
+      headers: { 'X-Workbench-Client': 'local-ui' },
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new ApiError(errData.error || `下载导入模板失败 (${res.status})`, res.status, errData);
+    }
+    const blob = await res.blob();
+    let fileName = '岗位需求导入模板.xlsx';
+    const cd = res.headers.get('Content-Disposition') || '';
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    if (m?.[1]) {
+      try {
+        fileName = decodeURIComponent(m[1]);
+      } catch {}
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return { fileName };
+  },
   parseDemandAI: (payload: { text?: string; imageDataUrl?: string; file?: File }) => {
     if (payload.file) {
       const fd = new FormData();

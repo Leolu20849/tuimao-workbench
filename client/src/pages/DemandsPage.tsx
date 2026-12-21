@@ -38,15 +38,45 @@ import {
 const DEMAND_FIELD_LABELS: Record<string, string> = {
   start_time: '启动时间',
   group_name: '所属集团',
+  direct_unit: '直属单位',
+  job_title: '岗位名称',
+  job_level: '职位层级',
+  business_field: '业务领域',
   priority: '优先级',
-  requirements: '硬性要求',
+  directions: '专业方向',
+  requirements: '其他岗位要求',
   location: '地点',
+  province: '省份',
+  city: '城市',
+  headcount: '需求人数',
   contact_person: '对接人',
   notes: '备注',
   talent_cc: 'CC',
   talent_bsh: 'BSH',
   talent_phd: '应届博士',
+  max_age: '年龄上限',
+  min_age: '年龄下限',
+  min_degree: '学历',
 };
+
+function demandLocationLabel(d: Pick<Demand, 'location' | 'province' | 'city'>): string {
+  return (d.location || '').trim() || [d.province, d.city].filter(Boolean).join('');
+}
+
+function splitLocationToProvinceCity(location: string): { province: string; city: string } {
+  const s = String(location || '').trim();
+  if (!s) return { province: '', city: '' };
+  const m = s.match(/^(.{2,10}?(?:省|自治区|特别行政区))([\s·,，]*)(.+)$/);
+  if (m && m[3].trim()) return { province: m[1].trim(), city: m[3].trim() };
+  return { province: '', city: s };
+}
+
+function formatAgeRequirement(minAge?: number | null, maxAge?: number | null): string {
+  if (minAge && maxAge) return `${minAge}-${maxAge}岁`;
+  if (minAge) return `≥${minAge}岁`;
+  if (maxAge) return `≤${maxAge}岁`;
+  return '';
+}
 
 function getCurrentYearMonth(): string {
   const now = new Date();
@@ -93,6 +123,7 @@ export function DemandsPage({
   const [importPreview, setImportPreview] = useState<DemandImportPreview | null>(null);
   const [importMode, setImportMode] = useState<'skip' | 'upsert'>('upsert');
   const [importingExcel, setImportingExcel] = useState(false);
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
 
   const [uploadingAtt, setUploadingAtt] = useState(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
@@ -122,11 +153,16 @@ export function DemandsPage({
     category: 'non_special',
     start_time: getCurrentYearMonth(),
     group_name: '',
+    direct_unit: '',
     company_name: '',
+    job_title: '',
+    job_level: '',
+    business_field: '',
     priority: '重点关注',
     directions: '',
     requirements: '',
-    location: '',
+    province: '',
+    city: '',
     contact_person: '',
     notes: '',
     talent_cc: 0,
@@ -227,20 +263,28 @@ export function DemandsPage({
 
   const startEditing = () => {
     if (!selectedDemand) return;
+    const locParts = splitLocationToProvinceCity(selectedDemand.location || '');
     setEditForm({
       category: selectedDemand.category,
       start_time: selectedDemand.start_time,
       group_name: selectedDemand.group_name,
+      direct_unit: selectedDemand.direct_unit || '',
       company_name: selectedDemand.company_name,
+      job_title: selectedDemand.job_title || '',
+      job_level: selectedDemand.job_level || '',
+      business_field: selectedDemand.business_field || '',
       priority: selectedDemand.priority,
       directions: selectedDemand.directions,
       requirements: selectedDemand.requirements,
-      location: selectedDemand.location,
+      province: selectedDemand.province || locParts.province,
+      city: selectedDemand.city || locParts.city,
+      headcount: selectedDemand.headcount ?? null,
       contact_person: selectedDemand.contact_person,
       notes: selectedDemand.notes,
       talent_cc: selectedDemand.talent_cc,
       talent_bsh: selectedDemand.talent_bsh,
       talent_phd: selectedDemand.talent_phd,
+      min_age: selectedDemand.min_age ?? null,
       max_age: selectedDemand.max_age,
       min_degree: selectedDemand.min_degree,
       min_work_years: selectedDemand.min_work_years,
@@ -363,7 +407,12 @@ export function DemandsPage({
     if (creatingDemand) return;
     setCreatingDemand(true);
     try {
-      await api.createDemand(form);
+      const payload: Partial<Demand> = { ...form };
+      if (!payload.min_degree) delete payload.min_degree;
+      if (payload.min_age === null || payload.min_age === undefined) delete payload.min_age;
+      if (payload.max_age === null || payload.max_age === undefined) delete payload.max_age;
+      if (payload.headcount === null || payload.headcount === undefined) delete payload.headcount;
+      await api.createDemand(payload);
       setCreateModalOpen(false);
       setForm(makeEmptyForm());
       toast('success', '职位已归档入库');
@@ -372,6 +421,19 @@ export function DemandsPage({
       toast('error', err.message);
     } finally {
       setCreatingDemand(false);
+    }
+  };
+
+  const handleDownloadTemplate = async () => {
+    if (downloadingTemplate) return;
+    setDownloadingTemplate(true);
+    try {
+      const { fileName } = await api.downloadDemandImportTemplate();
+      toast('success', `标准岗位模板已下载：${fileName}`);
+    } catch (err: any) {
+      toast('error', err.message || '模板下载失败');
+    } finally {
+      setDownloadingTemplate(false);
     }
   };
 
@@ -562,10 +624,18 @@ export function DemandsPage({
               >
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-900">
-                      {d.group_name ? `${d.group_name} · ` : ''}
-                      {d.company_name}
-                    </span>
+                    {d.job_title ? (
+                      <span className="text-sm font-semibold text-slate-900">
+                        {d.job_title}
+                        <span className="mx-1.5 text-slate-300 font-normal">|</span>
+                        <span className="font-medium text-slate-700">{d.company_name}</span>
+                      </span>
+                    ) : (
+                      <span className="text-sm font-semibold text-slate-900">
+                        {d.group_name ? `${d.group_name} · ` : ''}
+                        {d.company_name}
+                      </span>
+                    )}
                     <PriorityBadge priority={d.priority} />
                     <span
                       className={`px-1.5 py-0.5 text-[10px] font-medium rounded border ${
@@ -610,14 +680,49 @@ export function DemandsPage({
                     )}
                   </div>
 
+                  {(d.direct_unit || d.group_name || d.job_level || d.business_field) && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                      {d.direct_unit && <span>直属单位：{d.direct_unit}</span>}
+                      {d.group_name && <span>集团：{d.group_name}</span>}
+                      {d.job_level && (
+                        <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-100 font-medium">
+                          {d.job_level}
+                        </span>
+                      )}
+                      {d.business_field && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-100 font-medium">
+                          {d.business_field}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <p className="text-xs text-slate-700 line-clamp-2 leading-relaxed">
-                    {d.directions || '暂无方向描述'}
+                    {d.directions ? (
+                      <>
+                        <span className="text-slate-400">专业方向：</span>
+                        {d.directions}
+                      </>
+                    ) : (
+                      '暂无专业方向描述'
+                    )}
                   </p>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
-                    {d.location && (
+                    {demandLocationLabel(d) && (
                       <span className="inline-flex items-center gap-1">
-                        <MapPin className="w-3 h-3" /> {d.location}
+                        <MapPin className="w-3 h-3" /> {demandLocationLabel(d)}
+                      </span>
+                    )}
+                    {d.headcount != null && (
+                      <span className="inline-flex items-center gap-1 text-slate-600 font-medium">
+                        <Users className="w-3 h-3" /> 需求 {d.headcount} 人
+                      </span>
+                    )}
+                    {d.min_degree && <span>学历：{d.min_degree}</span>}
+                    {formatAgeRequirement(d.min_age, d.max_age) && (
+                      <span className="text-slate-600 font-medium">
+                        {formatAgeRequirement(d.min_age, d.max_age)}
                       </span>
                     )}
                     {d.contact_person && (
@@ -626,7 +731,6 @@ export function DemandsPage({
                       </span>
                     )}
                     {d.start_time && <span>启动：{d.start_time}</span>}
-                    {d.max_age && <span className="text-slate-600 font-medium">≤{d.max_age}岁</span>}
                     {d.min_overseas_years ? (
                       <span className="text-indigo-600 font-medium">海外≥{d.min_overseas_years}年</span>
                     ) : null}
@@ -771,7 +875,16 @@ export function DemandsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">直属单位</label>
+              <input
+                value={form.direct_unit || ''}
+                onChange={(e) => setForm({ ...form, direct_unit: e.target.value })}
+                placeholder="如 安全工程研究院"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">所属集团</label>
               <input
@@ -782,12 +895,42 @@ export function DemandsPage({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">招聘公司 / 研究院 *</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">单位名称 *</label>
               <input
                 required
                 value={form.company_name || ''}
                 onChange={(e) => setForm({ ...form, company_name: e.target.value })}
                 placeholder="如 南网电算"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">岗位名称</label>
+              <input
+                value={form.job_title || ''}
+                onChange={(e) => setForm({ ...form, job_title: e.target.value })}
+                placeholder="如 高层次人才（AI 算法）"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">职位层级</label>
+              <input
+                value={form.job_level || ''}
+                onChange={(e) => setForm({ ...form, job_level: e.target.value })}
+                placeholder="如 高层次 / 领军 / 骨干"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">业务领域</label>
+              <input
+                value={form.business_field || ''}
+                onChange={(e) => setForm({ ...form, business_field: e.target.value })}
+                placeholder="如 人工智能 / 新能源"
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
               />
             </div>
@@ -823,13 +966,35 @@ export function DemandsPage({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-4 gap-3">
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">工作地点</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">工作地点（省份）</label>
               <input
-                value={form.location || ''}
-                onChange={(e) => setForm({ ...form, location: e.target.value })}
-                placeholder="如 北京 / 深圳 / 广州"
+                value={form.province || ''}
+                onChange={(e) => setForm({ ...form, province: e.target.value })}
+                placeholder="如 山东省"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">工作地点（城市）</label>
+              <input
+                value={form.city || ''}
+                onChange={(e) => setForm({ ...form, city: e.target.value })}
+                placeholder="如 青岛市"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">需求人数</label>
+              <input
+                type="number"
+                min={1}
+                value={form.headcount ?? ''}
+                onChange={(e) =>
+                  setForm({ ...form, headcount: e.target.value ? Number(e.target.value) : null })
+                }
+                placeholder="如 2"
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
               />
             </div>
@@ -845,7 +1010,7 @@ export function DemandsPage({
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">需求方向 / 岗位关键词</label>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">专业方向</label>
             <textarea
               rows={3}
               value={form.directions || ''}
@@ -855,15 +1020,59 @@ export function DemandsPage({
             />
           </div>
 
-          <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">硬性要求（学历、年龄、院校、年限、薪酬）</label>
-            <textarea
-              rows={2}
-              value={form.requirements || ''}
-              onChange={(e) => setForm({ ...form, requirements: e.target.value })}
-              placeholder="如：40岁以下，本硕博211，QS前100，3年以上海外工作经验..."
-              className="w-full p-3 text-xs rounded-xl border border-slate-200"
-            />
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
+            <div className="text-[11px] font-semibold text-slate-700">岗位基本条件（留空时将自动从下方要求文本识别）</div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">学历</label>
+                <select
+                  value={form.min_degree || ''}
+                  onChange={(e) => setForm({ ...form, min_degree: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                >
+                  <option value="">自动识别 / 不限</option>
+                  {DEGREES.map((deg) => (
+                    <option key={deg} value={deg}>
+                      {deg}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">年龄下限（岁）</label>
+                <input
+                  type="number"
+                  value={form.min_age ?? ''}
+                  onChange={(e) =>
+                    setForm({ ...form, min_age: e.target.value ? Number(e.target.value) : null })
+                  }
+                  placeholder="如 30"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">年龄上限（岁）</label>
+                <input
+                  type="number"
+                  value={form.max_age ?? ''}
+                  onChange={(e) =>
+                    setForm({ ...form, max_age: e.target.value ? Number(e.target.value) : null })
+                  }
+                  placeholder="如 45"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">其他岗位要求</label>
+              <textarea
+                rows={2}
+                value={form.requirements || ''}
+                onChange={(e) => setForm({ ...form, requirements: e.target.value })}
+                placeholder="如：40岁以下，本硕博211，QS前100，3年以上海外工作经验..."
+                className="w-full p-3 text-xs rounded-xl border border-slate-200 bg-white"
+              />
+            </div>
           </div>
 
           <div>
@@ -902,7 +1111,7 @@ export function DemandsPage({
         open={importModalOpen}
         onClose={() => !importingExcel && !previewLoading && setImportModalOpen(false)}
         title="导入 Excel 职位列表（预览与增量确认）"
-        subtitle="支持动态表头识别与合并单元格展开，先预览新增/更新明细再确认落库"
+        subtitle="支持标准岗位模板（直属单位/单位名称/岗位名称/职位层级/业务领域/专业方向/省份/城市/学历/年龄/其他岗位要求/需求人数/备注）及动态表头识别"
         maxWidth="max-w-3xl"
       >
         <div className="space-y-4 text-xs">
@@ -916,37 +1125,58 @@ export function DemandsPage({
 
           {/* Step 1: File Picker / Dropzone */}
           {!importPreview ? (
-            <div
-              onClick={() => !previewLoading && excelInputRef.current?.click()}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (!previewLoading) {
-                  void handleSelectExcelForPreview(e.dataTransfer.files?.[0] || null);
-                }
-              }}
-              className="border-2 border-dashed border-slate-300 hover:border-blue-400 bg-slate-50/70 hover:bg-blue-50/30 rounded-2xl p-10 text-center cursor-pointer transition-all"
-            >
-              {previewLoading ? (
-                <div className="flex flex-col items-center gap-2.5">
-                  <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
-                  <p className="text-xs font-semibold text-slate-800">
-                    正在解析工作表结构并比对现有职位列表差异...
-                  </p>
-                  <p className="text-[11px] text-slate-400">{importFile?.name}</p>
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                <div className="text-[11px] text-emerald-900">
+                  <span className="font-semibold">标准岗位模板：</span>
+                  按《岗位详情》字段规范整理，支持合并表头「岗位基本条件（学历 / 年龄 / 其他岗位要求）」，可下载后直接填写再导入。
                 </div>
-              ) : (
-                <div className="flex flex-col items-center gap-2">
-                  <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
-                  <p className="text-xs font-semibold text-slate-800">
-                    点击选择或拖拽 Excel 职位列表文件（.xlsx / .xls）
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    自动识别《非专项》《新专项》表头与 CC/BSH/应届博士复选框，导入前可完整核对差异
-                  </p>
-                </div>
-              )}
-            </div>
+                <button
+                  type="button"
+                  disabled={downloadingTemplate}
+                  onClick={() => void handleDownloadTemplate()}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11px] font-medium hover:bg-emerald-50 disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
+                >
+                  {downloadingTemplate ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                  )}
+                  下载标准模板
+                </button>
+              </div>
+              <div
+                onClick={() => !previewLoading && excelInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (!previewLoading) {
+                    void handleSelectExcelForPreview(e.dataTransfer.files?.[0] || null);
+                  }
+                }}
+                className="border-2 border-dashed border-slate-300 hover:border-blue-400 bg-slate-50/70 hover:bg-blue-50/30 rounded-2xl p-10 text-center cursor-pointer transition-all"
+              >
+                {previewLoading ? (
+                  <div className="flex flex-col items-center gap-2.5">
+                    <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+                    <p className="text-xs font-semibold text-slate-800">
+                      正在解析工作表结构并比对现有职位列表差异...
+                    </p>
+                    <p className="text-[11px] text-slate-400">{importFile?.name}</p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-2">
+                    <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
+                    <p className="text-xs font-semibold text-slate-800">
+                      点击选择或拖拽 Excel 职位列表文件（.xlsx / .xls）
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      自动识别标准岗位模板与《非专项》《新专项》表头，导入前可完整核对差异
+                    </p>
+                  </div>
+                )}
+              </div>
+            </>
           ) : (
             /* Step 2: Preview Summary & Mode Confirmation */
             <div className="space-y-4">
@@ -1039,8 +1269,13 @@ export function DemandsPage({
                     <div key={`create-${idx}`} className="px-3.5 py-2 flex items-center justify-between gap-3 bg-white">
                       <div className="min-w-0">
                         <div className="font-semibold text-slate-900 truncate">
-                          {row.group_name ? `${row.group_name} · ` : ''}
+                          {row.job_title ? `${row.job_title} · ` : ''}
                           {row.company_name}
+                          {(row.province || row.city) && (
+                            <span className="ml-1.5 font-normal text-slate-400 text-[11px]">
+                              {[row.province, row.city].filter(Boolean).join('')}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">{row.directions || '—'}</div>
                       </div>
@@ -1052,7 +1287,10 @@ export function DemandsPage({
                   {importPreview.toUpdate.slice(0, 12).map((u) => (
                     <div key={`upd-${u.existingId}`} className="px-3.5 py-2 flex items-center justify-between gap-3 bg-blue-50/25">
                       <div className="min-w-0">
-                        <div className="font-semibold text-slate-900 truncate">{u.company_name}</div>
+                        <div className="font-semibold text-slate-900 truncate">
+                          {u.incoming?.job_title ? `${u.incoming.job_title} · ` : ''}
+                          {u.company_name}
+                        </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           变更字段：{u.changedFields.map((f) => DEMAND_FIELD_LABELS[f] || f).join('、')}
                         </div>
@@ -1134,12 +1372,14 @@ export function DemandsPage({
         onClose={closeDetail}
         title={
           selectedDemand
-            ? `${selectedDemand.group_name ? selectedDemand.group_name + ' · ' : ''}${selectedDemand.company_name}`
+            ? selectedDemand.job_title
+              ? `${selectedDemand.job_title} · ${selectedDemand.company_name}`
+              : `${selectedDemand.group_name ? selectedDemand.group_name + ' · ' : ''}${selectedDemand.company_name}`
             : ''
         }
         subtitle={
           selectedDemand
-            ? `${selectedDemand.category === 'special' ? '新专项职位' : '非专项职位'} · ${selectedDemand.location || '地点待定'} · 对接人：${selectedDemand.contact_person || '未填'}`
+            ? `${selectedDemand.category === 'special' ? '新专项职位' : '非专项职位'} · ${demandLocationLabel(selectedDemand) || '地点待定'} · 对接人：${selectedDemand.contact_person || '未填'}`
             : ''
         }
         headerRight={
@@ -1231,7 +1471,15 @@ export function DemandsPage({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">直属单位</label>
+                <input
+                  value={editForm.direct_unit || ''}
+                  onChange={(e) => setEditForm({ ...editForm, direct_unit: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">所属集团</label>
                 <input
@@ -1241,11 +1489,38 @@ export function DemandsPage({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">招聘公司 / 研究院 *</label>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">单位名称 *</label>
                 <input
                   required
                   value={editForm.company_name || ''}
                   onChange={(e) => setEditForm({ ...editForm, company_name: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">岗位名称</label>
+                <input
+                  value={editForm.job_title || ''}
+                  onChange={(e) => setEditForm({ ...editForm, job_title: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">职位层级</label>
+                <input
+                  value={editForm.job_level || ''}
+                  onChange={(e) => setEditForm({ ...editForm, job_level: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">业务领域</label>
+                <input
+                  value={editForm.business_field || ''}
+                  onChange={(e) => setEditForm({ ...editForm, business_field: e.target.value })}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
                 />
               </div>
@@ -1281,12 +1556,32 @@ export function DemandsPage({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-4 gap-3">
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">工作地点</label>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">工作地点（省份）</label>
                 <input
-                  value={editForm.location || ''}
-                  onChange={(e) => setEditForm({ ...editForm, location: e.target.value })}
+                  value={editForm.province || ''}
+                  onChange={(e) => setEditForm({ ...editForm, province: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">工作地点（城市）</label>
+                <input
+                  value={editForm.city || ''}
+                  onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">需求人数</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editForm.headcount ?? ''}
+                  onChange={(e) =>
+                    setEditForm({ ...editForm, headcount: e.target.value ? Number(e.target.value) : null })
+                  }
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
                 />
               </div>
@@ -1301,7 +1596,7 @@ export function DemandsPage({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">需求方向</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">专业方向</label>
               <textarea
                 rows={3}
                 value={editForm.directions || ''}
@@ -1311,7 +1606,7 @@ export function DemandsPage({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">核心要求原文</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">其他岗位要求</label>
               <textarea
                 rows={3}
                 value={editForm.requirements || ''}
@@ -1325,19 +1620,31 @@ export function DemandsPage({
               <div className="text-[11px] font-semibold text-slate-700">硬性条件规则精调（人工修改后切换优先级不会被覆写）</div>
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">最高年龄（岁）</label>
+                  <label className="block text-[11px] text-slate-500 mb-1">年龄下限（岁）</label>
+                  <input
+                    type="number"
+                    value={editForm.min_age ?? ''}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, min_age: e.target.value ? Number(e.target.value) : null })
+                    }
+                    placeholder="如 30"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">年龄上限（岁）</label>
                   <input
                     type="number"
                     value={editForm.max_age ?? ''}
                     onChange={(e) =>
                       setEditForm({ ...editForm, max_age: e.target.value ? Number(e.target.value) : null })
                     }
-                    placeholder="如 40"
+                    placeholder="如 45"
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">最低学历</label>
+                  <label className="block text-[11px] text-slate-500 mb-1">学历</label>
                   <select
                     value={editForm.min_degree || ''}
                     onChange={(e) => setEditForm({ ...editForm, min_degree: e.target.value })}
@@ -1524,17 +1831,60 @@ export function DemandsPage({
                 </div>
               </div>
 
+              {/* Standard Position Basic Info */}
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-semibold text-slate-900">岗位基本信息</h4>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  {[
+                    { label: '直属单位', value: selectedDemand.direct_unit },
+                    { label: '所属集团', value: selectedDemand.group_name },
+                    { label: '单位名称', value: selectedDemand.company_name },
+                    { label: '岗位名称', value: selectedDemand.job_title },
+                    { label: '职位层级', value: selectedDemand.job_level },
+                    { label: '业务领域', value: selectedDemand.business_field },
+                    {
+                      label: '工作地点',
+                      value:
+                        [selectedDemand.province, selectedDemand.city].filter(Boolean).join('') ||
+                        selectedDemand.location,
+                    },
+                    {
+                      label: '需求人数',
+                      value: selectedDemand.headcount != null ? `${selectedDemand.headcount} 人` : '',
+                    },
+                    { label: '学历', value: selectedDemand.min_degree },
+                    {
+                      label: '年龄',
+                      value: formatAgeRequirement(selectedDemand.min_age, selectedDemand.max_age),
+                    },
+                    { label: '对接人', value: selectedDemand.contact_person },
+                    { label: '启动时间', value: selectedDemand.start_time },
+                  ]
+                    .filter((item) => item.value)
+                    .map((item) => (
+                      <div
+                        key={item.label}
+                        className="flex items-baseline gap-2 px-3 py-2 rounded-xl bg-slate-50/80 border border-slate-100"
+                      >
+                        <span className="text-[11px] text-slate-400 shrink-0">{item.label}</span>
+                        <span className="text-slate-800 font-medium break-all">{item.value}</span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+
               {/* Structured Hard Rules Summary */}
-              {(selectedDemand.max_age ||
+              {(selectedDemand.min_age ||
+                selectedDemand.max_age ||
                 selectedDemand.min_degree ||
                 selectedDemand.min_work_years ||
                 selectedDemand.min_overseas_years ||
                 selectedDemand.salary_max ||
                 selectedDemand.school_requirement) && (
                 <div className="flex flex-wrap gap-1.5">
-                  {selectedDemand.max_age && (
+                  {formatAgeRequirement(selectedDemand.min_age, selectedDemand.max_age) && (
                     <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-medium">
-                      年龄 ≤ {selectedDemand.max_age}岁
+                      年龄 {formatAgeRequirement(selectedDemand.min_age, selectedDemand.max_age)}
                     </span>
                   )}
                   {selectedDemand.min_degree && (
@@ -1568,13 +1918,13 @@ export function DemandsPage({
               {/* Core Details */}
               <div className="space-y-3 text-xs">
                 <div>
-                  <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">需求方向</h4>
+                  <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">专业方向</h4>
                   <p className="text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50/70 p-3 rounded-xl border border-slate-100">
                     {selectedDemand.directions || '暂无'}
                   </p>
                 </div>
                 <div>
-                  <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">硬性要求</h4>
+                  <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">其他岗位要求</h4>
                   <p className="text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50/70 p-3 rounded-xl border border-slate-100">
                     {selectedDemand.requirements || '暂无'}
                   </p>

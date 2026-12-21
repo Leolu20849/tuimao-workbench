@@ -397,8 +397,9 @@ function buildTemplateVariables(params: {
     summary: String(candidate.summary || ''),
     target_group: targetGroup,
     target_company: targetCompany,
-    target_direction: String(demand.directions || ''),
-    target_location: String(demand.location || '不限'),
+    target_direction: [demand.job_title, demand.directions].filter(Boolean).join(' · '),
+    target_location:
+      String(demand.location || '') || [demand.province, demand.city].filter(Boolean).join('') || '不限',
     report_content: reportContent.trim(),
     candidate_self_comment: effectiveSelfComment,
     generated_date: today,

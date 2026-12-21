@@ -1,0 +1,309 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import XLSX from 'xlsx';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuimao-std-demand-'));
+process.env.WORKBENCH_DATA_DIR = tmpDir;
+
+const { db, initDatabase } = await import('../dist/db/database.js');
+const { createApp } = await import('../dist/app.js');
+const {
+  normalizeDegree,
+  parseAgeRequirement,
+  splitLocationToProvinceCity,
+  joinLocationLabel,
+  parseDemandsExcelWithMeta,
+  buildDemandImportTemplateXlsx,
+} = await import('../dist/services/parser.js');
+const { evaluateHardRules } = await import('../dist/services/matcher.js');
+
+initDatabase();
+
+const app = createApp(0);
+const server = await new Promise((resolve) => {
+  const s = app.listen(0, '127.0.0.1', () => resolve(s));
+});
+const { port } = server.address();
+const BASE = `http://127.0.0.1:${port}`;
+
+async function apiFetch(urlPath, opts = {}) {
+  const res = await fetch(`${BASE}${urlPath}`, {
+    ...opts,
+    headers: {
+      'X-Workbench-Client': 'local-ui',
+      ...(opts.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  return { status: res.status, headers: res.headers, json, text };
+}
+
+test.after(() => {
+  server.close();
+  try {
+    db.close();
+  } catch {}
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+function buildStandardWorkbook(rows) {
+  const wb = XLSX.utils.book_new();
+  const aoa = [
+    ['高层次及“四新”领域人才引进需求调查汇总表', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+    ['附件1', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+    [
+      '序号', '直属单位', '单位名称', '岗位名称', '职位层级', '业务领域', '专业方向',
+      '工作地点\r\n（省份）', '工作地点\r\n（城市）', '岗位基本条件', '', '',
+      '需求\r\n人数', '备注',
+    ],
+    ['', '', '', '', '', '', '', '', '', '学历', '年龄', '其他岗位要求', '', ''],
+    ...rows,
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 12 } },
+    { s: { r: 2, c: 9 }, e: { r: 2, c: 11 } },
+    { s: { r: 2, c: 13 }, e: { r: 3, c: 13 } },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, '需求计划表-安工院');
+  return wb;
+}
+
+test('StandardDemand-1: 标准岗位字段解析工具（学历归一、年龄区间、省市拆分）', () => {
+  assert.equal(normalizeDegree('博士研究生'), '博士');
+  assert.equal(normalizeDegree('硕士研究生'), '硕士');
+  assert.equal(normalizeDegree('本科及以上'), '本科');
+  assert.equal(normalizeDegree('博士后'), '博士后');
+
+  assert.deepEqual(parseAgeRequirement('30岁至45岁'), { min_age: 30, max_age: 45 });
+  assert.deepEqual(parseAgeRequirement('35周岁以下'), { min_age: null, max_age: 35 });
+  assert.deepEqual(parseAgeRequirement('不超过50岁'), { min_age: null, max_age: 50 });
+
+  assert.deepEqual(splitLocationToProvinceCity('山东省青岛市'), { province: '山东省', city: '青岛市' });
+  assert.deepEqual(splitLocationToProvinceCity('北京'), { province: '', city: '北京' });
+  assert.equal(joinLocationLabel('山东省', '青岛市'), '山东省青岛市');
+  assert.equal(joinLocationLabel('', '北京'), '北京');
+});
+
+test('StandardDemand-2: 标准岗位模板导出与解析（含合并表头「岗位基本条件」）', async () => {
+  // 1. 模板导出接口
+  const tplRes = await fetch(`${BASE}/api/demands/import/template`, {
+    headers: { 'X-Workbench-Client': 'local-ui' },
+  });
+  assert.equal(tplRes.status, 200);
+  assert.ok(
+    (tplRes.headers.get('content-type') || '').includes(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+  );
+  assert.ok((tplRes.headers.get('content-disposition') || '').includes("filename*=UTF-8''"));
+  const tplBuf = Buffer.from(await tplRes.arrayBuffer());
+  const tplPath = path.join(tmpDir, 'template.xlsx');
+  fs.writeFileSync(tplPath, tplBuf);
+  const tplParsed = parseDemandsExcelWithMeta(tplPath);
+  assert.equal(tplParsed.sheets[0].mode, 'dynamic');
+  assert.equal(tplParsed.rows.length, 1);
+  const sample = tplParsed.rows[0];
+  assert.ok(sample.direct_unit);
+  assert.ok(sample.job_title);
+  assert.equal(sample.province, '山东省');
+  assert.equal(sample.city, '青岛市');
+  assert.equal(sample.location, '山东省青岛市');
+  assert.equal(sample.min_degree, '博士');
+  assert.equal(sample.min_age, 30);
+  assert.equal(sample.max_age, 45);
+  assert.equal(sample.headcount, 1);
+  assert.ok(sample.requirements);
+
+  // 2. 模拟《岗位详情.xlsx》结构（标题行 + 附件行 + 合并子表头）
+  const wb = buildStandardWorkbook([
+    [
+      1, '中石化安全工程研究院有限公司', '微纳材料与智能传感创新团队', '专家', '中层技术', '安全环保工程',
+      '仪器科学与技术、电子科学与技术', '山东省', '青岛市', '博士研究生', '30岁至45岁',
+      '1.具有仪器仪表研发经验3年以上；2.熟悉工业自动化智能仪表技术。', 2, '新业态',
+    ],
+    [
+      2, '中石化安全工程研究院有限公司', '氢能安全创新团队', '高级专家', '高层技术', '新能源',
+      '机械制造及其自动化、机械工程', '广东省', '深圳市', '硕士研究生', '32岁至40岁',
+      '具有高压氢能设备设计经验10年以上，具备海外经历优先。', 1, '新能源',
+    ],
+  ]);
+  const xlsxPath = path.join(tmpDir, 'standard-demands.xlsx');
+  XLSX.writeFile(wb, xlsxPath);
+
+  const parsed = parseDemandsExcelWithMeta(xlsxPath);
+  assert.equal(parsed.sheets[0].mode, 'dynamic');
+  assert.equal(parsed.rows.length, 2);
+  const first = parsed.rows.find((r) => r.city === '青岛市');
+  assert.equal(first.direct_unit, '中石化安全工程研究院有限公司');
+  assert.equal(first.company_name, '微纳材料与智能传感创新团队');
+  assert.equal(first.job_title, '专家');
+  assert.equal(first.job_level, '中层技术');
+  assert.equal(first.business_field, '安全环保工程');
+  assert.equal(first.province, '山东省');
+  assert.equal(first.location, '山东省青岛市');
+  assert.equal(first.min_degree, '博士');
+  assert.equal(first.min_age, 30);
+  assert.equal(first.max_age, 45);
+  assert.equal(first.headcount, 2);
+  assert.ok(first.requirements.includes('仪器仪表研发经验'));
+  assert.deepEqual(parsed.rows.map((r) => r.job_title).sort(), ['专家', '高级专家']);
+
+  // 3. 预览 + 导入 + 增量更新
+  const fd = new FormData();
+  fd.append('file', new Blob([fs.readFileSync(xlsxPath)]), 'standard-demands.xlsx');
+  const prev = await apiFetch('/api/demands/import/preview', { method: 'POST', body: fd });
+  assert.equal(prev.status, 200);
+  assert.equal(prev.json.toCreate.length, 2);
+  assert.equal(prev.json.toUpdate.length, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) as c FROM demands WHERE company_name = '微纳材料与智能传感创新团队'").get().c, 0);
+
+  const fd2 = new FormData();
+  fd2.append('file', new Blob([fs.readFileSync(xlsxPath)]), 'standard-demands.xlsx');
+  fd2.append('mode', 'skip');
+  const imp = await apiFetch('/api/demands/import', { method: 'POST', body: fd2 });
+  assert.equal(imp.status, 200);
+  assert.equal(imp.json.inserted, 2);
+  assert.equal(imp.json.skipped, 0);
+
+  const saved = db
+    .prepare("SELECT * FROM demands WHERE company_name = '微纳材料与智能传感创新团队'")
+    .get();
+  assert.equal(saved.direct_unit, '中石化安全工程研究院有限公司');
+  assert.equal(saved.job_title, '专家');
+  assert.equal(saved.job_level, '中层技术');
+  assert.equal(saved.business_field, '安全环保工程');
+  assert.equal(saved.province, '山东省');
+  assert.equal(saved.city, '青岛市');
+  assert.equal(saved.location, '山东省青岛市');
+  assert.equal(saved.min_degree, '博士');
+  assert.equal(saved.headcount, 2);
+
+  // 列表搜索支持新字段（岗位名称 / 业务领域）
+  const searchRes = await apiFetch('/api/demands?q=' + encodeURIComponent('高级专家'));
+  assert.equal(searchRes.status, 200);
+  assert.ok(searchRes.json.some((d) => d.job_title === '高级专家'));
+
+  // 修改表格后预览应识别新字段变更
+  const wb2 = buildStandardWorkbook([
+    [
+      1, '中石化安全工程研究院有限公司', '微纳材料与智能传感创新团队', '首席专家', '高层技术', '新材料',
+      '仪器科学与技术、电子科学与技术', '江苏省', '南京市', '博士研究生', '30岁至45岁',
+      '1.具有仪器仪表研发经验5年以上。', 3, '新材料',
+    ],
+  ]);
+  const xlsxPath2 = path.join(tmpDir, 'standard-demands-v2.xlsx');
+  XLSX.writeFile(wb2, xlsxPath2);
+  const fd3 = new FormData();
+  fd3.append('file', new Blob([fs.readFileSync(xlsxPath2)]), 'standard-demands-v2.xlsx');
+  const prev2 = await apiFetch('/api/demands/import/preview', { method: 'POST', body: fd3 });
+  assert.equal(prev2.status, 200);
+  assert.equal(prev2.json.toUpdate.length, 1);
+  const changed = prev2.json.toUpdate[0].changedFields;
+  for (const f of ['job_title', 'job_level', 'business_field', 'province', 'city', 'location', 'headcount']) {
+    assert.ok(changed.includes(f), `变更字段应包含 ${f}`);
+  }
+
+  const fd4 = new FormData();
+  fd4.append('file', new Blob([fs.readFileSync(xlsxPath2)]), 'standard-demands-v2.xlsx');
+  fd4.append('mode', 'upsert');
+  const up = await apiFetch('/api/demands/import', { method: 'POST', body: fd4 });
+  assert.equal(up.status, 200);
+  assert.equal(up.json.updated, 1);
+  const updatedRow = db
+    .prepare("SELECT * FROM demands WHERE company_name = '微纳材料与智能传感创新团队'")
+    .get();
+  assert.equal(updatedRow.job_title, '首席专家');
+  assert.equal(updatedRow.business_field, '新材料');
+  assert.equal(updatedRow.province, '江苏省');
+  assert.equal(updatedRow.city, '南京市');
+  assert.equal(updatedRow.location, '江苏省南京市');
+  assert.equal(updatedRow.headcount, 3);
+});
+
+test('StandardDemand-3: 新增/编辑职位标准字段与地点派生、硬条件年龄下限', async () => {
+  // 新建：仅填省市，后端自动派生 location
+  const created = await apiFetch('/api/demands', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      company_name: '标准字段测试单位',
+      direct_unit: '测试直属单位',
+      group_name: '测试集团',
+      job_title: '传感算法专家',
+      job_level: '中层技术',
+      business_field: '安全环保工程',
+      province: '浙江省',
+      city: '杭州市',
+      headcount: 2,
+      min_degree: '硕士',
+      min_age: 30,
+      max_age: 45,
+      directions: '传感器算法',
+      requirements: '需具备3年以上传感算法研发经验，博士优先。',
+      contact_person: '张经理',
+    }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.direct_unit, '测试直属单位');
+  assert.equal(created.json.job_title, '传感算法专家');
+  assert.equal(created.json.job_level, '中层技术');
+  assert.equal(created.json.business_field, '安全环保工程');
+  assert.equal(created.json.province, '浙江省');
+  assert.equal(created.json.city, '杭州市');
+  assert.equal(created.json.location, '浙江省杭州市');
+  assert.equal(created.json.headcount, 2);
+  assert.equal(created.json.min_age, 30);
+  assert.equal(created.json.max_age, 45);
+
+  const id = created.json.id;
+
+  // 仅切换优先级不得覆写新字段与硬性规则
+  const prioUpdated = await apiFetch(`/api/demands/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ priority: '佛系推进' }),
+  });
+  assert.equal(prioUpdated.status, 200);
+  assert.equal(prioUpdated.json.job_title, '传感算法专家');
+  assert.equal(prioUpdated.json.province, '浙江省');
+  assert.equal(prioUpdated.json.city, '杭州市');
+  assert.equal(prioUpdated.json.location, '浙江省杭州市');
+  assert.equal(prioUpdated.json.headcount, 2);
+  assert.equal(prioUpdated.json.min_age, 30);
+
+  // 修改省份城市 -> location 自动重算
+  const locUpdated = await apiFetch(`/api/demands/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ province: '北京市', city: '北京市', headcount: 4, min_age: 28 }),
+  });
+  assert.equal(locUpdated.status, 200);
+  assert.equal(locUpdated.json.location, '北京市');
+  assert.equal(locUpdated.json.headcount, 4);
+  assert.equal(locUpdated.json.min_age, 28);
+
+  // 硬条件：年龄低于下限给出 warn（而不直接 fail）
+  const evalRes = evaluateHardRules(
+    { age: 25, highest_degree: '硕士', school_tags: '[]' },
+    { max_age: 45, min_age: 30, min_degree: '硕士', school_requirement: '' }
+  );
+  const lowAge = evalRes.checks.find((c) => c.label === '年龄偏轻');
+  assert.ok(lowAge);
+  assert.equal(lowAge.status, 'warn');
+
+  // 非法人数/年龄拦截
+  const badNum = await apiFetch('/api/demands', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ company_name: '非法字段单位', headcount: 0, min_age: 12 }),
+  });
+  assert.equal(badNum.status, 400);
+});
