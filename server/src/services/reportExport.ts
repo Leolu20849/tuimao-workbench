@@ -21,6 +21,11 @@ import {
 } from 'docx';
 import { UPLOADS_DIR } from '../db/database.js';
 import { computeEffectiveAge } from './parser.js';
+import {
+  parseExperienceArray,
+  sanitizeProjectExperience,
+  sanitizeWorkExperience,
+} from '../utils/experience.js';
 
 export type ReportTemplateType = 'builtin_soe' | 'builtin_blind' | 'builtin_exec' | 'custom_docx';
 
@@ -49,6 +54,8 @@ export const REPORT_TEMPLATE_PLACEHOLDERS: ReportPlaceholderDoc[] = [
   { key: '{university}', label: '毕业院校', example: '清华大学 / ETH Zurich' },
   { key: '{school_tags}', label: '院校属性标签', example: 'QS50 / C9 / 985 / 海外高校' },
   { key: '{education_history}', label: '本硕博教育经历明细', example: '博士 · ETH Zurich · 电力电子 (2018-2022)' },
+  { key: '{work_experience}', label: '工作经历明细', example: '某能源集团 · 高级工程师 (2020-07 - 2023-06) · 负责...' },
+  { key: '{project_experience}', label: '项目经历明细', example: '液冷智算中心项目 · 技术负责人 (2021-01 - 2022-12) · 成果...' },
   { key: '{work_years}', label: '工作年限', example: '5年' },
   { key: '{overseas_years}', label: '海外经历年限', example: '3.5年' },
   { key: '{current_company}', label: '现任职单位（盲推时泛化）', example: '某头部能源电力企业（脱敏）' },
@@ -262,6 +269,24 @@ export function anonymizeCandidateForBlindReport(
     maskedCompany,
   };
 
+  const scrub = (val: unknown) => scrubSensitiveText(String(val || ''), secrets);
+  const maskedWork = sanitizeWorkExperience(parseExperienceArray(candidate.work_experience)).map((w) => ({
+    ...w,
+    company: scrub(w.company),
+    title: scrub(w.title),
+    start_date: scrub(w.start_date),
+    end_date: scrub(w.end_date),
+    description: scrub(w.description),
+  }));
+  const maskedProject = sanitizeProjectExperience(parseExperienceArray(candidate.project_experience)).map((p) => ({
+    ...p,
+    name: scrub(p.name),
+    role: scrub(p.role),
+    start_date: scrub(p.start_date),
+    end_date: scrub(p.end_date),
+    description: scrub(p.description),
+  }));
+
   const maskedCandidate = {
     ...candidate,
     name: maskedName,
@@ -271,6 +296,8 @@ export function anonymizeCandidateForBlindReport(
     current_company: maskedCompany,
     summary: scrubSensitiveText(summary, secrets),
     notes: scrubSensitiveText(String(candidate.notes || ''), secrets),
+    work_experience: maskedWork,
+    project_experience: maskedProject,
   };
 
   return {
@@ -342,6 +369,24 @@ function formatEducationLines(candidate: Record<string, any>): string[] {
   return fallback ? [fallback] : ['待补充'];
 }
 
+function formatWorkExperienceLines(candidate: Record<string, any>): string[] {
+  const list = sanitizeWorkExperience(parseExperienceArray(candidate.work_experience));
+  return list.map((w) => {
+    const dates = [w.start_date, w.end_date].filter(Boolean).join(' - ');
+    const head = [w.company, w.title, dates ? `（${dates}）` : ''].filter(Boolean).join(' · ');
+    return w.description ? `${head}：${w.description}` : head;
+  });
+}
+
+function formatProjectExperienceLines(candidate: Record<string, any>): string[] {
+  const list = sanitizeProjectExperience(parseExperienceArray(candidate.project_experience));
+  return list.map((p) => {
+    const dates = [p.start_date, p.end_date].filter(Boolean).join(' - ');
+    const head = [p.name, p.role, dates ? `（${dates}）` : ''].filter(Boolean).join(' · ');
+    return p.description ? `${head}：${p.description}` : head;
+  });
+}
+
 function buildTemplateVariables(params: {
   candidate: Record<string, any>;
   demand: Record<string, any>;
@@ -355,6 +400,8 @@ function buildTemplateVariables(params: {
   const skills = parseJsonArray(candidate.skills);
   const talentTypes = parseJsonArray(candidate.talent_types);
   const eduLines = formatEducationLines(candidate);
+  const workLines = formatWorkExperienceLines(candidate);
+  const projectLines = formatProjectExperienceLines(candidate);
   const today = new Date().toISOString().slice(0, 10);
 
   const salaryText =
@@ -383,6 +430,8 @@ function buildTemplateVariables(params: {
     university: String(candidate.university || '未填'),
     school_tags: schoolTags.join(' / ') || '无',
     education_history: eduLines.join('\n'),
+    work_experience: workLines.join('\n') || '待补充',
+    project_experience: projectLines.join('\n') || '待补充',
     work_years: candidate.work_years != null ? `${candidate.work_years}年` : '未填',
     overseas_years: candidate.overseas_years != null ? `${candidate.overseas_years}年` : '0年',
     current_company: String(candidate.current_company || '未填'),
@@ -772,8 +821,20 @@ async function renderBuiltinDocx(params: {
   if (templateType === 'builtin_soe') {
     profileRows.push(makeKvRow('适配引才专项', vars.talent_types, '核心研究方向', vars.skills, theme.labelBg));
     profileRows.push(makeFullSpanRow('本硕博教育经历', vars.education_history, theme.labelBg));
+    if (vars.work_experience && vars.work_experience !== '待补充') {
+      profileRows.push(makeFullSpanRow('工作经历', vars.work_experience, theme.labelBg));
+    }
+    if (vars.project_experience && vars.project_experience !== '待补充') {
+      profileRows.push(makeFullSpanRow('项目经历', vars.project_experience, theme.labelBg));
+    }
   } else {
     profileRows.push(makeFullSpanRow('核心技术/领域', vars.skills, theme.labelBg));
+    if (vars.work_experience && vars.work_experience !== '待补充') {
+      profileRows.push(makeFullSpanRow('工作经历', vars.work_experience, theme.labelBg));
+    }
+    if (vars.project_experience && vars.project_experience !== '待补充') {
+      profileRows.push(makeFullSpanRow('项目经历', vars.project_experience, theme.labelBg));
+    }
   }
 
   if (!blindMode) {

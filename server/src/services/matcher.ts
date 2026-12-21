@@ -2,6 +2,10 @@ import { db } from '../db/database.js';
 import { callLLM, callLLMJson, callLLMStream, getActiveProvider } from './llm.js';
 import { computeEffectiveAge, extractHardRulesFromText } from './parser.js';
 import { computeHybridRecallScores, upsertEntityEmbedding } from './search.js';
+import {
+  formatProjectExperienceText,
+  formatWorkExperienceText,
+} from '../utils/experience.js';
 
 export interface HardCheckItem {
   label: string;
@@ -386,7 +390,7 @@ function extractWeightedKeywords(text: string): Map<string, number> {
 
 export function computeLocalKeywordScore(candidate: any, demand: any): number {
   const skills = parseJsonArray(candidate.skills);
-  const candBag = `${candidate.summary || ''} ${candidate.current_title || ''} ${candidate.current_company || ''} ${skills.join(' ')} ${candidate.raw_resume_text || ''}`.toLowerCase();
+  const candBag = `${candidate.summary || ''} ${candidate.current_title || ''} ${candidate.current_company || ''} ${skills.join(' ')} ${formatWorkExperienceText(candidate.work_experience)} ${formatProjectExperienceText(candidate.project_experience)} ${candidate.raw_resume_text || ''}`.toLowerCase();
   const demandText = `${demand.directions || ''} ${demand.requirements || ''} ${demand.doc_summary || ''}`.toLowerCase();
 
   const weightedTokens = extractWeightedKeywords(demandText);
@@ -473,6 +477,8 @@ export async function matchDemandsForCandidate(
     candidate.current_company,
     parseJsonArray(candidate.skills).join(' '),
     candidate.summary,
+    formatWorkExperienceText(candidate.work_experience),
+    formatProjectExperienceText(candidate.project_experience),
     String(candidate.raw_resume_text || '').slice(0, 1200),
   ]
     .filter(Boolean)
@@ -533,6 +539,12 @@ export async function matchDemandsForCandidate(
     talentTypes.length ? `专项类型: ${talentTypes.join('/')}` : '',
     `现职: ${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 50) || '未知'}`,
     skills.length ? `方向词: ${skills.join('、')}` : '',
+    formatWorkExperienceText(candidate.work_experience)
+      ? `工作经历: ${clip(formatWorkExperienceText(candidate.work_experience), 500)}`
+      : '',
+    formatProjectExperienceText(candidate.project_experience)
+      ? `项目经历: ${clip(formatProjectExperienceText(candidate.project_experience), 400)}`
+      : '',
     `亮点: ${clip(candidate.summary, 110) || '无'}`,
   ]
     .filter(Boolean)
@@ -949,7 +961,20 @@ export function buildReportPrompt(candidateId: number, demandId: number): {
   const noAiCommentWarning = Boolean(demand.no_ai_comment);
   const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
   const demandDocSnippet = clip(demand.doc_summary, 600);
-  const resumeExcerpt = clip(candidate.raw_resume_text, 3000);
+  const workText = formatWorkExperienceText(candidate.work_experience);
+  const projectText = formatProjectExperienceText(candidate.project_experience);
+  const structuredExperienceText = [
+    workText ? `工作经历：\n${workText}` : '',
+    projectText ? `项目经历：\n${projectText}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const resumeExcerpt = clip(
+    structuredExperienceText
+      ? `${structuredExperienceText}\n简历原文节选：\n${candidate.raw_resume_text || ''}`
+      : candidate.raw_resume_text,
+    3000
+  );
   const activitiesText = activities
     .map((a) => `[${a.created_at}] ${clip(a.content, 260)}`)
     .join('\n');
@@ -1097,6 +1122,8 @@ export function fastMatchDemandsForCandidate(
     candidateLike.current_company,
     parseJsonArray(candidateLike.skills).join(' '),
     candidateLike.summary,
+    formatWorkExperienceText(candidateLike.work_experience),
+    formatProjectExperienceText(candidateLike.project_experience),
     String(candidateLike.raw_resume_text || '').slice(0, 1200),
   ]
     .filter(Boolean)

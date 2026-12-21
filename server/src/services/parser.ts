@@ -7,6 +7,11 @@ import XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import { callLLMJson, ChatMessage, ChatMessagePart, getActiveProvider } from './llm.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
+import {
+  normalizeExperienceData,
+  type ProjectExperienceEntry,
+  type WorkExperienceEntry,
+} from '../utils/experience.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -735,10 +740,47 @@ export async function renderPdfFirstPageToPngDataUrl(filePath: string): Promise<
   }
 }
 
+export async function renderPdfPagesToPngDataUrls(filePath: string, maxPages = 4): Promise<string[]> {
+  const limit = Math.max(1, Math.min(8, Math.trunc(maxPages) || 4));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuimao-pdf-ocr-pages-'));
+  try {
+    try {
+      const outPrefix = path.join(tmpDir, 'page');
+      await execFileAsync(
+        'pdftoppm',
+        ['-png', '-f', '1', '-l', String(limit), '-r', '150', filePath, outPrefix],
+        { timeout: 30_000, maxBuffer: 20 * 1024 * 1024 }
+      );
+      const files = fs
+        .readdirSync(tmpDir)
+        .filter((f) => f.toLowerCase().endsWith('.png'))
+        .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+      const urls: string[] = [];
+      for (const f of files) {
+        try {
+          const full = path.join(tmpDir, f);
+          const stat = fs.statSync(full);
+          if (stat.isFile() && stat.size > 0) {
+            urls.push(`data:image/png;base64,${fs.readFileSync(full).toString('base64')}`);
+          }
+        } catch {}
+      }
+      if (urls.length > 0) return urls;
+    } catch {
+      // fall back to single-page renderers
+    }
+    const single = await renderPdfFirstPageToPngDataUrl(filePath);
+    return single ? [single] : [];
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 export async function extractTextFromFile(filePath: string, mimeType = ''): Promise<{
   text: string;
   isImage: boolean;
   imageDataUrl?: string;
+  imageDataUrls?: string[];
   ocrFallback?: boolean;
 }> {
   const ext = path.extname(filePath).toLowerCase();
@@ -772,14 +814,15 @@ export async function extractTextFromFile(filePath: string, mimeType = ''): Prom
     const extractedText = (pdfData.text || '').trim();
     const nonWhitespaceLen = extractedText.replace(/\s+/g, '').length;
 
-    // Scanned/image-only PDF fallback: render first page to PNG for multimodal vision model
+    // Scanned/image-only PDF fallback: render pages to PNG for multimodal vision model
     if (nonWhitespaceLen < 80) {
-      const pngDataUrl = await renderPdfFirstPageToPngDataUrl(filePath);
-      if (pngDataUrl) {
+      const pngDataUrls = await renderPdfPagesToPngDataUrls(filePath, 4);
+      if (pngDataUrls.length > 0) {
         return {
           text: extractedText,
           isImage: true,
-          imageDataUrl: pngDataUrl,
+          imageDataUrl: pngDataUrls[0],
+          imageDataUrls: pngDataUrls,
           ocrFallback: true,
         };
       }
@@ -849,6 +892,8 @@ export interface ParsedCandidateResult {
   age: number | null;
   birth_year: number | null;
   education_history: EducationEntry[];
+  work_experience: WorkExperienceEntry[];
+  project_experience: ProjectExperienceEntry[];
   expected_salary_min: number | null;
   expected_salary_max: number | null;
   expected_salary_text: string;
@@ -863,43 +908,43 @@ export interface ParsedCandidateResult {
   summary: string;
 }
 
-function sanitizeEducationHistory(raw: unknown): EducationEntry[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((item: any) => {
-      if (!item || typeof item !== 'object') return null;
-      const school = String(item.school || item.university || '').trim();
-      const degree = String(item.degree || '').trim();
-      const major = String(item.major || '').trim();
-      const startYear =
-        typeof item.start_year === 'number' && Number.isFinite(item.start_year)
-          ? Math.trunc(item.start_year)
-          : null;
-      const endYear =
-        typeof item.end_year === 'number' && Number.isFinite(item.end_year)
-          ? Math.trunc(item.end_year)
-          : null;
-      if (!school && !degree) return null;
-      return { degree, school, major, start_year: startYear, end_year: endYear };
-    })
-    .filter(Boolean) as EducationEntry[];
-}
-
 export async function parseCandidateWithAI(input: {
   text?: string;
   imageDataUrl?: string;
+  imageDataUrls?: string[];
   fileName?: string;
 }): Promise<ParsedCandidateResult> {
   const currentYear = getCurrentYear();
-  const systemPrompt = `你是资深央国企高层次人才引进猎头助理。请从候选人简历中精准提取结构化字段，严格返回合法 JSON 对象（不要输出任何额外解释）。
+  const imageUrls = (() => {
+    const list = [
+      ...(Array.isArray(input.imageDataUrls) ? input.imageDataUrls : []),
+      input.imageDataUrl || '',
+    ].filter((u) => typeof u === 'string' && u.trim());
+    return Array.from(new Set(list));
+  })();
+  const systemPrompt = `你是资深央国企高层次人才引进猎头助理。请从候选人简历中完整、精准地提取结构化字段，严格返回合法 JSON 对象（不要输出任何额外解释）。
+重要要求：
+1. 必须完整提取简历中出现的所有教育经历、工作经历、项目经历，不得遗漏或合并多段经历；按时间顺序逐段列出。
+2. 博士后（含 Postdoc/博后）属于工作经历，严禁写入 education_history，必须写入 work_experience（title 填“博士后”，company 填设站单位/高校，description 填写研究方向与成果）。
+3. work_experience 必须覆盖所有任职单位与岗位（含全职、实习、博士后、科研助理等），不要把不同公司合并成一段。
+4. project_experience 必须覆盖简历中列出的所有项目/课题，保留项目名称、担任角色、起止时间和核心职责/成果/量化数据。
+5. 时间字段统一使用 "YYYY-MM" 或 "YYYY" 字符串，未知留空字符串。
+6. description 尽量保留原简历的关键成果、技术栈、量化指标，不要只写一句话概括；若简历原文较长可精炼但不得丢失关键信息。
+7. 若简历文本被分段或跨页，请综合全文提取，不要只看开头。
 JSON Schema：
 {
   "name": "姓名（未知填文件名前缀或待补充）",
-  "highest_degree": "博士后 | 博士 | 硕士 | 本科 | 其他",
+  "highest_degree": "博士后 | 博士 | 硕士 | 本科 | 其他（若最高学历为博士后，此处填博士后，但该段经历写入 work_experience）",
   "university": "最高学历或核心毕业院校（如有多段可写如：清华大学 / 斯坦福大学）",
   "school_tags": ["从以下标签中选取符合项：QS50, QS100, QS200, C9, 985, 211, 海外高校, 双一流"],
   "education_history": [
-    {"degree": "本科 | 硕士 | 博士 | 博士后", "school": "毕业院校", "major": "专业", "start_year": 2016, "end_year": 2020}
+    {"degree": "本科 | 硕士 | 博士", "school": "毕业院校", "major": "专业", "start_year": 2016, "end_year": 2020}
+  ],
+  "work_experience": [
+    {"company": "任职单位/公司/高校", "title": "职位/岗位/头衔", "start_date": "2020-07", "end_date": "2023-06（至今填“至今”）", "description": "主要职责、技术方向与核心成果（含量化数据）"}
+  ],
+  "project_experience": [
+    {"name": "项目/课题名称", "role": "担任角色", "start_date": "2021-01", "end_date": "2022-12", "description": "项目背景、职责、核心成果（含量化数据）"}
   ],
   "work_years": 数字或null（总全职工作年限，应届博士填0）,
   "overseas_years": 数字或null（海外留学/博士后/工作年限总计，无则填0）,
@@ -922,31 +967,40 @@ JSON Schema：
 
   const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
 
-  if (input.imageDataUrl) {
+  if (imageUrls.length > 0) {
     messages.push({
       role: 'user',
       content: [
-        { type: 'text', text: `请解析这份候选人简历图片（文件名：${input.fileName || '简历图片'}），严格输出 JSON：` },
-        { type: 'image_url', image_url: { url: input.imageDataUrl } },
+        {
+          type: 'text',
+          text: `请解析这份候选人简历图片（文件名：${input.fileName || '简历图片'}，共 ${imageUrls.length} 页），综合全部页面完整提取教育、工作、项目经历，严格输出 JSON：`,
+        },
+        ...imageUrls.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
       ],
     });
   } else {
-    const truncated = (input.text || '').slice(0, 18000);
+    const truncated = (input.text || '').slice(0, 30000);
     messages.push({
       role: 'user',
-      content: `请解析以下候选人简历文本（文件名：${input.fileName || '文本简历'}），严格输出 JSON：\n\n${truncated}`,
+      content: `请解析以下候选人简历文本（文件名：${input.fileName || '文本简历'}），完整提取全部经历，严格输出 JSON：\n\n${truncated}`,
     });
   }
 
   const { data } = await callLLMJson<Partial<ParsedCandidateResult>>({
     messages,
-    mode: input.imageDataUrl ? 'vision' : 'text',
+    mode: imageUrls.length > 0 ? 'vision' : 'text',
     temperature: 0.1,
+    maxTokens: 8192,
     scene: 'resume_parse',
   });
 
   const university = String(data.university || '').trim();
-  const educationHistory = sanitizeEducationHistory(data.education_history);
+  const normalized = normalizeExperienceData({
+    educationHistory: data.education_history,
+    workExperience: data.work_experience,
+    projectExperience: data.project_experience,
+  });
+  const educationHistory = normalized.education_history;
   const aiTags = Array.isArray(data.school_tags) ? data.school_tags.map(String) : [];
   const mergedSchoolTags = inferSchoolTagsFromProfile(university, educationHistory, aiTags);
   const rawBirthYear = numberOrNull(data.birth_year);
@@ -969,6 +1023,8 @@ JSON Schema：
     age: effectiveAge,
     birth_year: birthYear,
     education_history: educationHistory,
+    work_experience: normalized.work_experience,
+    project_experience: normalized.project_experience,
     expected_salary_min: numberOrNull(data.expected_salary_min),
     expected_salary_max: numberOrNull(data.expected_salary_max),
     expected_salary_text: String(data.expected_salary_text || '').trim(),
@@ -1307,6 +1363,8 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
     age: effectiveAge,
     birth_year: birth_year && birth_year <= currentYear ? birth_year : null,
     education_history: [],
+    work_experience: [],
+    project_experience: [],
     expected_salary_min,
     expected_salary_max,
     expected_salary_text,

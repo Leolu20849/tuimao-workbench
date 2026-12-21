@@ -1,0 +1,516 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import PizZip from 'pizzip';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuimao-exp-'));
+process.env.WORKBENCH_DATA_DIR = tmpDir;
+
+const { db, initDatabase, migratePostdocEducationEntries } = await import('../dist/db/database.js');
+const { createApp } = await import('../dist/app.js');
+const { sanitizeEducationHistory, sanitizeWorkExperience, sanitizeProjectExperience, mergeWorkExperience, mergeProjectExperience } =
+  await import('../dist/utils/experience.js');
+const { mergeCandidateRecord } = await import('../dist/services/dedup.js');
+const { parseCandidateWithAI } = await import('../dist/services/parser.js');
+const { buildCandidateEmbeddingText } = await import('../dist/services/search.js');
+const { REPORT_TEMPLATE_PLACEHOLDERS, anonymizeCandidateForBlindReport, generateReportDocxBuffer } =
+  await import('../dist/services/reportExport.js');
+
+initDatabase();
+db.prepare("UPDATE model_providers SET api_key = ''").run();
+
+const app = createApp(0);
+const server = await new Promise((resolve) => {
+  const s = app.listen(0, '127.0.0.1', () => resolve(s));
+});
+const { port } = server.address();
+const BASE = `http://127.0.0.1:${port}`;
+
+async function apiFetch(urlPath, opts = {}) {
+  const res = await fetch(`${BASE}${urlPath}`, {
+    ...opts,
+    headers: {
+      'X-Workbench-Client': 'local-ui',
+      ...(opts.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  return { status: res.status, headers: res.headers, json, text };
+}
+
+function extractDocxXmlText(buffer) {
+  const zip = new PizZip(buffer);
+  const xml = zip.file('word/document.xml')?.asText() || '';
+  return xml.replace(/<[^>]+>/g, '');
+}
+
+test.after(() => {
+  server.close();
+  try {
+    db.close();
+  } catch {}
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Experience-1: 经历清洗纯函数（博士后迁出教育经历、字段别名、去重合并）', () => {
+  const split = sanitizeEducationHistory([
+    { degree: '博士后', school: '斯坦福大学', major: '人工智能', start_year: '2021', end_year: '2023' },
+    { degree: '博士研究生', school: '清华大学', major: '计算机', start_year: 2016, end_year: 2021 },
+    { degree: 'Postdoc', school: 'MIT', major: '物理', startDate: '2019-01', endDate: '2020-12' },
+    { degree: '本科', school: '北京大学', major: '物理', start_year: 2012, end_year: 2016 },
+  ]);
+  assert.equal(split.education.length, 2);
+  assert.deepEqual(
+    split.education.map((e) => e.degree),
+    ['博士', '本科']
+  );
+  assert.equal(split.postdocWork.length, 2);
+  assert.equal(split.postdocWork[0].company, '斯坦福大学');
+  assert.equal(split.postdocWork[0].title, '博士后');
+  assert.equal(split.postdocWork[0].start_date, '2021');
+  assert.ok(split.postdocWork[0].description.includes('研究方向：人工智能'));
+  assert.equal(split.postdocWork[1].title, 'Postdoc');
+
+  const work = sanitizeWorkExperience([
+    { 单位: '某能源集团', 岗位: '高级工程师', start_time: '2020-07', end_time: '至今', 职责: '负责调度算法' },
+    { unit: '某高校', position: '博士后', from: 2019, to: 2020, details: '研究储能' },
+    { company: '', title: '', description: '' },
+  ]);
+  assert.equal(work.length, 2);
+  assert.equal(work[0].company, '某能源集团');
+  assert.equal(work[0].title, '高级工程师');
+  assert.equal(work[0].start_date, '2020-07');
+  assert.equal(work[0].description, '负责调度算法');
+  assert.equal(work[1].start_date, '2019');
+
+  const projects = sanitizeProjectExperience([
+    { project_name: '液冷项目', 角色: '负责人', start_date: '2021-01', end_date: '2022-01', highlights: 'PUE降低15%' },
+    { name: 'AI课题', title: '核心成员', year: '2020' },
+  ]);
+  assert.equal(projects.length, 2);
+  assert.equal(projects[0].name, '液冷项目');
+  assert.equal(projects[0].role, '负责人');
+  assert.equal(projects[1].name, 'AI课题');
+
+  // Work dedupe: same key skipped, postdoc leniently deduped
+  const mergedWork = mergeWorkExperience(
+    [{ company: 'A公司', title: '工程师', start_date: '2020-01' }],
+    [
+      { company: 'A公司', title: '工程师', start_date: '2020-01', description: '重复' },
+      { company: 'B公司', title: '总监', start_date: '2023-01' },
+    ]
+  );
+  assert.equal(mergedWork.length, 2);
+  assert.equal(mergedWork[1].company, 'B公司');
+
+  const postdocDedup = mergeWorkExperience(
+    [{ company: '斯坦福大学', title: '博士后', start_date: '2021' }],
+    [{ company: '斯坦福大学', title: '博士后', start_date: '2021-09', description: '同一段' }]
+  );
+  assert.equal(postdocDedup.length, 1);
+
+  const mergedProjects = mergeProjectExperience(
+    [{ name: '项目一', role: '负责人', start_date: '2021' }],
+    [
+      { name: '项目一', role: '负责人', start_date: '2021', description: '重复' },
+      { name: '项目二', role: '成员', start_date: '2022' },
+    ]
+  );
+  assert.equal(mergedProjects.length, 2);
+});
+
+test('Experience-2: 历史数据博士后迁移幂等且同步 FTS 索引', () => {
+  const info = db
+    .prepare('INSERT INTO candidates (name, education_history, work_experience, project_experience) VALUES (?, ?, ?, ?)')
+    .run(
+      '历史博后候选人',
+      JSON.stringify([
+        { degree: '博士后', school: '中科院物理所', major: '凝聚态物理', start_year: 2019, end_year: 2021 },
+        { degree: '博士', school: '清华大学', major: '物理', start_year: 2014, end_year: 2019 },
+      ]),
+      JSON.stringify([{ company: '现单位', title: '工程师', start_date: '2021' }]),
+      '[]'
+    );
+  const id = Number(info.lastInsertRowid);
+
+  const first = migratePostdocEducationEntries();
+  assert.ok(first >= 1);
+
+  const row = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id);
+  const edu = JSON.parse(row.education_history);
+  const work = JSON.parse(row.work_experience);
+  assert.equal(edu.length, 1);
+  assert.equal(edu[0].degree, '博士');
+  assert.equal(work.length, 2);
+  const postdoc = work.find((w) => w.title === '博士后');
+  assert.ok(postdoc);
+  assert.equal(postdoc.company, '中科院物理所');
+  assert.ok(postdoc.description.includes('研究方向：凝聚态物理'));
+
+  const second = migratePostdocEducationEntries();
+  assert.equal(second, 0, '重复执行迁移不应再修改数据');
+
+  const ftsRow = db.prepare('SELECT notes FROM candidates_fts WHERE candidate_id = ?').get(id);
+  assert.ok(String(ftsRow.notes || '').includes('科院'));
+});
+
+test('Experience-3: AI 解析工作/项目经历、博士后归类、长文本截断放宽与多图输入', async () => {
+  const capturedRequests = [];
+  const aiPayload = {
+    name: '陈博后',
+    highest_degree: '博士后',
+    university: '清华大学 / 斯坦福大学',
+    school_tags: ['C9', 'QS50'],
+    education_history: [
+      { degree: '博士后', school: '斯坦福大学', major: '人工智能', start_year: 2021, end_year: 2023 },
+      { degree: '博士', school: '清华大学', major: '计算机', start_year: 2016, end_year: 2021 },
+      { degree: '本科', school: '北京大学', major: '物理', start_year: 2012, end_year: 2016 },
+    ],
+    work_experience: [
+      {
+        company: '某能源集团',
+        title: '高级算法工程师',
+        start_date: '2023-07',
+        end_date: '至今',
+        description: '负责大模型调度与算电协同优化',
+      },
+      {
+        company: '某云厂商',
+        title: '实习研究员',
+        start_date: '2020-06',
+        end_date: '2020-09',
+        description: '研究推理加速',
+      },
+    ],
+    project_experience: [
+      {
+        name: '液冷智算中心项目',
+        role: '技术负责人',
+        start_date: '2022-01',
+        end_date: '2023-05',
+        description: '实现 PUE 降低 15%',
+      },
+      {
+        name: '电力负荷预测课题',
+        role: '核心成员',
+        start_date: '2020-03',
+        end_date: '2021-06',
+        description: '预测准确率提升 8%',
+      },
+    ],
+    work_years: 3,
+    overseas_years: 2,
+    gender: '男',
+    birth_year: 1992,
+    expected_salary_text: '60-80万/年',
+    talent_types: ['BSH', '社招'],
+    current_company: '某能源集团',
+    current_title: '高级算法工程师',
+    location: '深圳',
+    phone: '13900002222',
+    email: 'chen.postdoc@example.com',
+    skills: ['大模型', '算电协同'],
+    summary: '清华博士、斯坦福博士后，专注算电协同。',
+  };
+
+  const mockServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      try {
+        capturedRequests.push(JSON.parse(body));
+      } catch {
+        capturedRequests.push({ raw: body });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify(aiPayload) } }],
+          usage: { prompt_tokens: 500, completion_tokens: 400, total_tokens: 900 },
+        })
+      );
+    });
+  });
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockServer.address().port;
+  const mockBase = `http://127.0.0.1:${mockPort}/mock`;
+
+  db.prepare('UPDATE model_providers SET api_key = ?, enabled = 0, is_default_text = 0, is_default_vision = 0').run('');
+  db.prepare(
+    "UPDATE model_providers SET base_url = ?, api_key = 'sk-mock-resume', vendor = 'openai', model_name = 'mock-resume', supports_vision = 1, enabled = 1, is_default_text = 1, is_default_vision = 1 WHERE id = (SELECT id FROM model_providers ORDER BY id ASC LIMIT 1)"
+  ).run(mockBase);
+
+  try {
+    const marker = '【关键经历标记_TAIL_MARKER_9981】';
+    const tailMarker = '【尾部超长截断标记_TAIL_7777】';
+    const filler = '补充履历说明文字。'.repeat(2000);
+    const longResume = `姓名：陈博后\n${filler}\n${marker}\n${filler}\n${tailMarker}\n项目经历：液冷智算中心项目，技术负责人，实现PUE降低15%。`;
+
+    const res = await apiFetch('/api/candidates/parse-resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: longResume, onDuplicate: 'create' }),
+    });
+    assert.equal(res.status, 201, res.text);
+    assert.equal(res.json.created.length, 1);
+    const created = res.json.created[0];
+
+    // 博士后从教育经历迁出，归入工作经历
+    assert.equal(created.highest_degree, '博士后');
+    assert.equal(created.education_history.length, 2);
+    assert.ok(created.education_history.every((e) => e.degree !== '博士后'));
+    assert.equal(created.work_experience.length, 3);
+    const postdoc = created.work_experience.find((w) => w.title === '博士后');
+    assert.ok(postdoc);
+    assert.equal(postdoc.company, '斯坦福大学');
+    assert.ok(postdoc.description.includes('研究方向：人工智能'));
+    assert.equal(
+      created.work_experience.filter((w) => w.title === '高级算法工程师').length,
+      1
+    );
+    assert.equal(created.project_experience.length, 2);
+    assert.equal(created.project_experience[0].name, '液冷智算中心项目');
+    assert.ok(created.project_experience[0].description.includes('PUE'));
+
+    // 校验发送给模型的请求：max_tokens>=8192、新 schema、长文本 >18000 仍完整传入
+    const resumeReq = capturedRequests.find((r) =>
+      JSON.stringify(r.messages || []).includes('work_experience')
+    );
+    assert.ok(resumeReq, '应捕获到简历解析请求');
+    assert.ok(Number(resumeReq.max_tokens) >= 8192, `max_tokens 应提升至 8192，实际 ${resumeReq.max_tokens}`);
+    const systemText = resumeReq.messages.find((m) => m.role === 'system')?.content || '';
+    assert.ok(String(systemText).includes('project_experience'));
+    assert.ok(String(systemText).includes('博士后（含 Postdoc/博后）属于工作经历'));
+    assert.ok(String(systemText).includes('"degree": "本科 | 硕士 | 博士"'));
+    const userText = String(resumeReq.messages.find((m) => m.role === 'user')?.content || '');
+    assert.ok(userText.includes(marker), '18000 字符之后的内容也应传入模型');
+    assert.ok(!userText.includes(tailMarker), '仍应限制最大输入长度（30000 字符）');
+
+    // 多页扫描图片输入：2 张图片均以 image_url 传入
+    const multiImageResult = await parseCandidateWithAI({
+      imageDataUrls: ['data:image/png;base64,AAAA', 'data:image/png;base64,BBBB'],
+      fileName: '扫描简历.pdf',
+    });
+    assert.equal(multiImageResult.work_experience.length, 3);
+    assert.equal(multiImageResult.education_history.length, 2);
+    assert.equal(multiImageResult.project_experience.length, 2);
+    const visionReq = [...capturedRequests]
+      .reverse()
+      .find((r) => {
+        const userMsg = (r.messages || []).find((m) => m.role === 'user');
+        return Array.isArray(userMsg?.content);
+      });
+    assert.ok(visionReq, '应捕获到多图视觉解析请求');
+    const visionParts = visionReq.messages.find((m) => m.role === 'user')?.content;
+    assert.equal(visionParts.filter((p) => p.type === 'image_url').length, 2);
+    assert.equal(new Set(visionParts.filter((p) => p.type === 'image_url').map((p) => p.image_url.url)).size, 2);
+  } finally {
+    db.prepare("UPDATE model_providers SET api_key = ''").run();
+    mockServer.close();
+  }
+});
+
+test('Experience-4: 建档/编辑保存多段经历、保留既有经历、搜索命中与合并去重', async () => {
+  const createRes = await apiFetch('/api/candidates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: '经历测试甲',
+      phone: '13900001111',
+      onDuplicate: 'create',
+      highest_degree: '博士后',
+      university: '清华大学',
+      education_history: [
+        { degree: '博士后', school: '某高校研究院', major: '储能', start_year: 2021, end_year: 2023 },
+        { degree: '博士', school: '清华大学', major: '计算机', start_year: 2016, end_year: 2021 },
+      ],
+      work_experience: [
+        { company: 'A公司', title: '工程师', start_date: '2020-01', end_date: '2022-01', description: '负责调度算法' },
+      ],
+      project_experience: [
+        { name: '项目一', role: '负责人', start_date: '2021-01', end_date: '2021-12', description: '成果一' },
+        { name: '项目二', role: '成员', start_date: '2020-01', end_date: '2020-12', description: '成果二' },
+      ],
+    }),
+  });
+  assert.equal(createRes.status, 201, createRes.text);
+  const id = createRes.json.id;
+  assert.equal(createRes.json.education_history.length, 1);
+  assert.equal(createRes.json.education_history[0].degree, '博士');
+  assert.equal(createRes.json.work_experience.length, 2);
+  const movedPostdoc = createRes.json.work_experience.find((w) => w.title === '博士后');
+  assert.ok(movedPostdoc);
+  assert.equal(movedPostdoc.company, '某高校研究院');
+  assert.equal(createRes.json.project_experience.length, 2);
+
+  // PUT 更新工作/项目经历（含唯一搜索关键词）
+  const putRes = await apiFetch(`/api/candidates/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      work_experience: [
+        {
+          company: 'A公司',
+          title: '高级工程师',
+          start_date: '2020-01',
+          end_date: '2022-01',
+          description: '负责拓扑量子调度算法',
+        },
+        { company: 'B集团', title: '技术总监', start_date: '2022-02', end_date: '至今', description: '负责研发团队' },
+      ],
+      project_experience: [
+        { name: '项目一', role: '负责人', start_date: '2021-01', end_date: '2021-12', description: '成果一' },
+        { name: '项目三', role: '架构师', start_date: '2022-01', end_date: '2022-12', description: '新项目成果' },
+      ],
+    }),
+  });
+  assert.equal(putRes.status, 200, putRes.text);
+  assert.equal(putRes.json.work_experience.length, 2);
+  assert.equal(putRes.json.work_experience[1].company, 'B集团');
+  assert.equal(putRes.json.project_experience.length, 2);
+
+  // 仅更新摘要时，既有工作/项目经历不得丢失
+  const patchRes = await apiFetch(`/api/candidates/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ summary: '仅更新摘要' }),
+  });
+  assert.equal(patchRes.status, 200, patchRes.text);
+  assert.equal(patchRes.json.work_experience.length, 2);
+  assert.equal(patchRes.json.project_experience.length, 2);
+
+  // 列表搜索可命中工作经历中的描述文本
+  const listRes = await apiFetch(`/api/candidates?q=${encodeURIComponent('拓扑量子调度')}`);
+  assert.equal(listRes.status, 200);
+  assert.ok(Array.isArray(listRes.json));
+  assert.ok(listRes.json.some((c) => c.id === id));
+
+  // Embedding 文本包含工作/项目经历
+  const embText = buildCandidateEmbeddingText({
+    name: '经历测试甲',
+    work_experience: JSON.stringify(putRes.json.work_experience),
+    project_experience: JSON.stringify(putRes.json.project_experience),
+  });
+  assert.ok(embText.includes('B集团'));
+  assert.ok(embText.includes('项目三'));
+
+  // 合并去重：重复经历不重复追加，新经历追加，缺失字段不清空原经历
+  const merged = mergeCandidateRecord(id, {
+    name: '经历测试甲',
+    work_experience: [
+      { company: 'A公司', title: '高级工程师', start_date: '2020-01', description: '重复的工作经历' },
+      { company: 'C研究院', title: '首席科学家', start_date: '2024-01', description: '新增经历' },
+    ],
+    project_experience: [
+      { name: '项目一', role: '负责人', start_date: '2021-01', description: '重复项目' },
+      { name: '项目四', role: '顾问', start_date: '2024-01', description: '新增项目' },
+    ],
+  });
+  assert.equal(merged.work_experience.length, 3);
+  assert.ok(merged.work_experience.some((w) => w.company === 'C研究院'));
+  assert.equal(merged.project_experience.length, 3);
+  assert.ok(merged.project_experience.some((p) => p.name === '项目四'));
+
+  const mergedKeep = mergeCandidateRecord(id, { name: '经历测试甲', summary: '合并但不带经历' });
+  assert.equal(mergedKeep.work_experience.length, 3);
+  assert.equal(mergedKeep.project_experience.length, 3);
+});
+
+test('Experience-5: 推荐报告占位符、内置模板导出与盲推脱敏覆盖工作/项目经历', async () => {
+  assert.ok(REPORT_TEMPLATE_PLACEHOLDERS.some((p) => p.key === '{work_experience}'));
+  assert.ok(REPORT_TEMPLATE_PLACEHOLDERS.some((p) => p.key === '{project_experience}'));
+
+  const candidate = {
+    id: 999,
+    name: '林志远',
+    gender: '男',
+    highest_degree: '博士',
+    university: '清华大学',
+    school_tags: '["C9","985"]',
+    education_history: JSON.stringify([
+      { degree: '博士', school: '清华大学', major: '电力电子', start_year: 2016, end_year: 2021 },
+    ]),
+    work_experience: JSON.stringify([
+      {
+        company: '华为数字能源有限公司',
+        title: '高级工程师',
+        start_date: '2021-07',
+        end_date: '2023-06',
+        description: '林志远主导液冷架构设计，联系 138-1234-5678',
+      },
+    ]),
+    project_experience: JSON.stringify([
+      {
+        name: '千卡液冷项目',
+        role: '技术负责人',
+        start_date: '2021-08',
+        end_date: '2023-05',
+        description: '实现 PUE 降低 15%',
+      },
+    ]),
+    phone: '138-1234-5678',
+    email: 'lin.zhiyuan@huawei.com',
+    wechat: 'wx_linzhiyuan',
+    current_company: '华为数字能源有限公司',
+    current_title: '高级工程师',
+    skills: JSON.stringify(['液冷']),
+    talent_types: '[]',
+    summary: '林志远在华为数字能源负责液冷。',
+    notes: '',
+    location: '深圳',
+    work_years: 4,
+    overseas_years: 0,
+    expected_salary_text: '60-80万/年',
+  };
+
+  const anon = anonymizeCandidateForBlindReport(candidate, '正文提到林志远和华为数字能源有限公司', '');
+  const workStr = JSON.stringify(anon.candidate.work_experience);
+  const projectStr = JSON.stringify(anon.candidate.project_experience);
+  assert.ok(!workStr.includes('林志远'));
+  assert.ok(!workStr.includes('138-1234-5678'));
+  assert.ok(!workStr.includes('华为数字能源有限公司'));
+  assert.ok(workStr.includes('林博士') || workStr.includes('脱敏'));
+  assert.ok(!projectStr.includes('林志远'));
+
+  const template = {
+    id: 1,
+    name: '央企标准版',
+    template_type: 'builtin_soe',
+    description: '',
+    file_path: '',
+    is_default: 1,
+    created_at: '',
+    updated_at: '',
+  };
+  const demand = {
+    id: 1,
+    group_name: '某集团',
+    company_name: '某研究院',
+    directions: '液冷架构',
+    job_title: '专家',
+    location: '深圳',
+    is_confidential: 0,
+    no_ai_comment: 0,
+  };
+  const { buffer } = await generateReportDocxBuffer({
+    candidate,
+    demand,
+    template,
+    blindMode: false,
+    reportContent: '匹配分析正文',
+    candidateSelfComment: '',
+  });
+  const text = extractDocxXmlText(buffer);
+  assert.ok(text.includes('华为数字能源有限公司'));
+  assert.ok(text.includes('高级工程师'));
+  assert.ok(text.includes('主导液冷架构设计'));
+  assert.ok(text.includes('千卡液冷项目'));
+  assert.ok(text.includes('PUE 降低 15%'));
+});

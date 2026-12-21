@@ -4,6 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inferSchoolTagsFromProfile } from '../services/universities.js';
+import {
+  formatProjectExperienceText,
+  formatWorkExperienceText,
+  isPostdocDegree,
+  mergeWorkExperience,
+  parseExperienceArray,
+  sanitizeEducationHistory,
+  sanitizeWorkExperience,
+} from '../utils/experience.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -156,6 +165,9 @@ export function syncCandidateIndex(candidateId: number): void {
     }
   })();
 
+  const workText = formatWorkExperienceText(row.work_experience);
+  const projectText = formatProjectExperienceText(row.project_experience);
+
   db.prepare(`
     INSERT INTO candidates_fts (
       candidate_id, name, current_company, current_title, university,
@@ -170,7 +182,7 @@ export function syncCandidateIndex(candidateId: number): void {
     tokenizeForFts(`${row.highest_degree || ''} ${talentTypesText}`),
     tokenizeForFts(skillsText),
     tokenizeForFts(row.location),
-    tokenizeForFts(`${row.summary || ''} ${row.notes || ''}`),
+    tokenizeForFts(`${row.summary || ''} ${row.notes || ''}\n${workText}\n${projectText}`),
     tokenizeForFts(String(row.raw_resume_text || '').slice(0, 30000))
   );
 }
@@ -306,6 +318,9 @@ export function initDatabase(): void {
       email TEXT DEFAULT '',
       wechat TEXT DEFAULT '',
       skills TEXT DEFAULT '[]', -- JSON array
+      education_history TEXT DEFAULT '[]', -- JSON array of education entries
+      work_experience TEXT DEFAULT '[]', -- JSON array of work experience entries
+      project_experience TEXT DEFAULT '[]', -- JSON array of project experience entries
       summary TEXT DEFAULT '',
       raw_resume_text TEXT DEFAULT '',
       resume_file_name TEXT DEFAULT '',
@@ -397,6 +412,8 @@ export function initDatabase(): void {
   ensureColumn('demands', 'talent_type', "TEXT DEFAULT ''");
   ensureColumn('candidates', 'birth_year', 'INTEGER');
   ensureColumn('candidates', 'education_history', "TEXT DEFAULT '[]'");
+  ensureColumn('candidates', 'work_experience', "TEXT DEFAULT '[]'");
+  ensureColumn('candidates', 'project_experience', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'deleted_at', 'TEXT DEFAULT NULL');
   ensureColumn('daily_checkins', 'maimai_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('daily_checkins', 'wechat_count', 'INTEGER NOT NULL DEFAULT 0');
@@ -548,6 +565,7 @@ export function initDatabase(): void {
     );
   `);
 
+  migratePostdocEducationEntries();
   refreshHistoricalSchoolTags();
   seedDefaultProvidersAndSettings();
   seedDefaultReportTemplates();
@@ -567,6 +585,34 @@ function ensureSearchIndexesSynced(): void {
   if (activeCands !== ftsCands || activeDems !== ftsDems) {
     rebuildAllSearchIndexes();
   }
+}
+
+export function migratePostdocEducationEntries(): number {
+  const rows = db
+    .prepare("SELECT id, education_history, work_experience FROM candidates WHERE education_history LIKE '%博士后%' OR education_history LIKE '%博后%' OR LOWER(education_history) LIKE '%postdoc%' OR LOWER(education_history) LIKE '%post-doc%' OR LOWER(education_history) LIKE '%post doc%'")
+    .all() as Array<{ id: number; education_history: string; work_experience: string }>;
+
+  let migrated = 0;
+  const updateStmt = db.prepare(
+    'UPDATE candidates SET education_history = ?, work_experience = ? WHERE id = ?'
+  );
+
+  runInTransaction(() => {
+    for (const row of rows) {
+      const eduRaw = parseExperienceArray(row.education_history);
+      if (!eduRaw.some((item: any) => isPostdocDegree(item?.degree))) continue;
+
+      const { education, postdocWork } = sanitizeEducationHistory(eduRaw);
+      const existingWork = sanitizeWorkExperience(parseExperienceArray(row.work_experience));
+      const mergedWork = mergeWorkExperience(existingWork, postdocWork);
+
+      updateStmt.run(JSON.stringify(education), JSON.stringify(mergedWork), row.id);
+      syncCandidateIndex(row.id);
+      migrated++;
+    }
+  });
+
+  return migrated;
 }
 
 export function refreshHistoricalSchoolTags(): number {

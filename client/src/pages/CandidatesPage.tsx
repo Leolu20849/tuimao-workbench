@@ -36,6 +36,7 @@ import {
   ChevronDown,
   ChevronUp,
   Briefcase,
+  FolderKanban,
   Volume2,
   SlidersHorizontal,
   FileSpreadsheet,
@@ -59,6 +60,8 @@ import {
   type Demand,
   type DuplicateMatch,
   type EducationEntry,
+  type WorkExperienceEntry,
+  type ProjectExperienceEntry,
   type InterviewSummary6D,
   type NLHardFilters,
   type NLSearchResponse,
@@ -262,6 +265,8 @@ export function CandidatesPage({
     age: null,
     birth_year: null,
     education_history: [],
+    work_experience: [],
+    project_experience: [],
     expected_salary_min: null,
     expected_salary_max: null,
     expected_salary_text: '',
@@ -577,6 +582,8 @@ export function CandidatesPage({
       age: selected.age,
       birth_year: selected.birth_year ?? null,
       education_history: (selected.education_history || []).map((e) => ({ ...e })),
+      work_experience: (selected.work_experience || []).map((w) => ({ ...w })),
+      project_experience: (selected.project_experience || []).map((p) => ({ ...p })),
       expected_salary_min: selected.expected_salary_min,
       expected_salary_max: selected.expected_salary_max,
       expected_salary_text: selected.expected_salary_text,
@@ -607,10 +614,24 @@ export function CandidatesPage({
       const eduList = (editForm.education_history || []).filter(
         (ed) => (ed.school && ed.school.trim()) || (ed.degree && ed.degree.trim())
       );
+      const workList = (editForm.work_experience || []).filter(
+        (w) =>
+          (w.company && w.company.trim()) ||
+          (w.title && w.title.trim()) ||
+          (w.description && w.description.trim())
+      );
+      const projectList = (editForm.project_experience || []).filter(
+        (p) =>
+          (p.name && p.name.trim()) ||
+          (p.role && p.role.trim()) ||
+          (p.description && p.description.trim())
+      );
       await api.updateCandidate(selected.id, {
         ...editForm,
         skills,
         education_history: eduList,
+        work_experience: workList,
+        project_experience: projectList,
       });
       toast('success', '候选人档案已保存并重算院校属性');
       await openDetail(selected.id);
@@ -2788,7 +2809,6 @@ export function CandidatesPage({
                         <option value="本科">本科</option>
                         <option value="硕士">硕士</option>
                         <option value="博士">博士</option>
-                        <option value="博士后">博士后</option>
                       </select>
                       <input
                         value={ed.school || ''}
@@ -2831,6 +2851,196 @@ export function CandidatesPage({
                       >
                         ×
                       </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Work Experience Editor */}
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-700">工作经历（含博士后）</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditForm({
+                      ...editForm,
+                      work_experience: [
+                        ...(editForm.work_experience || []),
+                        { company: '', title: '', start_date: '', end_date: '', description: '' },
+                      ],
+                    })
+                  }
+                  className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  + 添加工作经历
+                </button>
+              </div>
+              {(editForm.work_experience || []).length === 0 ? (
+                <div className="text-[11px] text-slate-400">暂无工作经历，点击右上角可添加多段任职/博士后经历</div>
+              ) : (
+                <div className="space-y-2">
+                  {(editForm.work_experience || []).map((w: WorkExperienceEntry, idx: number) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2 space-y-1.5">
+                      <div className="grid grid-cols-12 gap-1.5 items-center">
+                        <input
+                          value={w.company || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.work_experience || [])];
+                            next[idx] = { ...w, company: e.target.value };
+                            setEditForm({ ...editForm, work_experience: next });
+                          }}
+                          placeholder="任职单位/公司/高校"
+                          className="col-span-4 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          value={w.title || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.work_experience || [])];
+                            next[idx] = { ...w, title: e.target.value };
+                            setEditForm({ ...editForm, work_experience: next });
+                          }}
+                          placeholder="职位/头衔（博士后）"
+                          className="col-span-3 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          value={w.start_date || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.work_experience || [])];
+                            next[idx] = { ...w, start_date: e.target.value };
+                            setEditForm({ ...editForm, work_experience: next });
+                          }}
+                          placeholder="开始 YYYY-MM"
+                          className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          value={w.end_date || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.work_experience || [])];
+                            next[idx] = { ...w, end_date: e.target.value };
+                            setEditForm({ ...editForm, work_experience: next });
+                          }}
+                          placeholder="结束/至今"
+                          className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = (editForm.work_experience || []).filter((_, i) => i !== idx);
+                            setEditForm({ ...editForm, work_experience: next });
+                          }}
+                          className="col-span-1 text-slate-400 hover:text-rose-600 flex justify-center"
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={w.description || ''}
+                        onChange={(e) => {
+                          const next = [...(editForm.work_experience || [])];
+                          next[idx] = { ...w, description: e.target.value };
+                          setEditForm({ ...editForm, work_experience: next });
+                        }}
+                        placeholder="主要职责、技术方向与核心成果"
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] resize-y"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Project Experience Editor */}
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-700">项目经历</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditForm({
+                      ...editForm,
+                      project_experience: [
+                        ...(editForm.project_experience || []),
+                        { name: '', role: '', start_date: '', end_date: '', description: '' },
+                      ],
+                    })
+                  }
+                  className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  + 添加项目经历
+                </button>
+              </div>
+              {(editForm.project_experience || []).length === 0 ? (
+                <div className="text-[11px] text-slate-400">暂无项目经历，点击右上角可添加多段项目/课题经历</div>
+              ) : (
+                <div className="space-y-2">
+                  {(editForm.project_experience || []).map((p: ProjectExperienceEntry, idx: number) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2 space-y-1.5">
+                      <div className="grid grid-cols-12 gap-1.5 items-center">
+                        <input
+                          value={p.name || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.project_experience || [])];
+                            next[idx] = { ...p, name: e.target.value };
+                            setEditForm({ ...editForm, project_experience: next });
+                          }}
+                          placeholder="项目/课题名称"
+                          className="col-span-4 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          value={p.role || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.project_experience || [])];
+                            next[idx] = { ...p, role: e.target.value };
+                            setEditForm({ ...editForm, project_experience: next });
+                          }}
+                          placeholder="担任角色"
+                          className="col-span-3 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          value={p.start_date || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.project_experience || [])];
+                            next[idx] = { ...p, start_date: e.target.value };
+                            setEditForm({ ...editForm, project_experience: next });
+                          }}
+                          placeholder="开始 YYYY-MM"
+                          className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          value={p.end_date || ''}
+                          onChange={(e) => {
+                            const next = [...(editForm.project_experience || [])];
+                            next[idx] = { ...p, end_date: e.target.value };
+                            setEditForm({ ...editForm, project_experience: next });
+                          }}
+                          placeholder="结束 YYYY-MM"
+                          className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = (editForm.project_experience || []).filter((_, i) => i !== idx);
+                            setEditForm({ ...editForm, project_experience: next });
+                          }}
+                          className="col-span-1 text-slate-400 hover:text-rose-600 flex justify-center"
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={p.description || ''}
+                        onChange={(e) => {
+                          const next = [...(editForm.project_experience || [])];
+                          next[idx] = { ...p, description: e.target.value };
+                          setEditForm({ ...editForm, project_experience: next });
+                        }}
+                        placeholder="项目背景、职责与核心成果"
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] resize-y"
+                      />
                     </div>
                   ))}
                 </div>
@@ -3131,6 +3341,72 @@ export function CandidatesPage({
                             <span className="text-slate-400 tabular-nums">
                               ({ed.start_year || '?'}–{ed.end_year || '?'})
                             </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(selected.work_experience || []).length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-600 flex items-center gap-1">
+                      <Briefcase className="w-3.5 h-3.5 text-slate-400" />
+                      工作经历
+                    </div>
+                    <div className="space-y-2">
+                      {(selected.work_experience || []).map((w, i) => (
+                        <div key={i} className="text-[11px] text-slate-700">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-slate-900">{w.company || '—'}</span>
+                            {w.title && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                                {w.title}
+                              </span>
+                            )}
+                            {(w.start_date || w.end_date) && (
+                              <span className="text-slate-400 tabular-nums">
+                                ({w.start_date || '?'} – {w.end_date || '至今'})
+                              </span>
+                            )}
+                          </div>
+                          {w.description && (
+                            <div className="mt-0.5 text-slate-600 whitespace-pre-wrap leading-relaxed">
+                              {w.description}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(selected.project_experience || []).length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-600 flex items-center gap-1">
+                      <FolderKanban className="w-3.5 h-3.5 text-slate-400" />
+                      项目经历
+                    </div>
+                    <div className="space-y-2">
+                      {(selected.project_experience || []).map((p, i) => (
+                        <div key={i} className="text-[11px] text-slate-700">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-slate-900">{p.name || '—'}</span>
+                            {p.role && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                                {p.role}
+                              </span>
+                            )}
+                            {(p.start_date || p.end_date) && (
+                              <span className="text-slate-400 tabular-nums">
+                                ({p.start_date || '?'} – {p.end_date || '?'})
+                              </span>
+                            )}
+                          </div>
+                          {p.description && (
+                            <div className="mt-0.5 text-slate-600 whitespace-pre-wrap leading-relaxed">
+                              {p.description}
+                            </div>
                           )}
                         </div>
                       ))}

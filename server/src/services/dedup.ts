@@ -1,6 +1,13 @@
 import { db, syncCandidateIndex } from '../db/database.js';
 import { computeEffectiveAge } from './parser.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
+import {
+  mergeProjectExperience,
+  mergeWorkExperience,
+  normalizeExperienceData,
+  type ProjectExperienceEntry,
+  type WorkExperienceEntry,
+} from '../utils/experience.js';
 
 export interface DedupCandidateInput {
   name?: string;
@@ -48,6 +55,8 @@ export function hydrateCandidateRow(row: any): any {
     talent_types: parseJsonArray<string>(row.talent_types),
     skills: parseJsonArray<string>(row.skills),
     education_history: parseJsonArray<EducationEntry>(row.education_history),
+    work_experience: parseJsonArray<WorkExperienceEntry>(row.work_experience),
+    project_experience: parseJsonArray<ProjectExperienceEntry>(row.project_experience),
   };
 }
 
@@ -223,13 +232,21 @@ export function mergeCandidateRecord(
   const existingSkills = parseJsonArray<string>(existing.skills);
   const existingTypes = parseJsonArray<string>(existing.talent_types);
   const existingTags = parseJsonArray<string>(existing.school_tags);
-  const existingEdu = parseJsonArray<EducationEntry>(existing.education_history);
+  const existingExp = normalizeExperienceData({
+    educationHistory: parseJsonArray(existing.education_history),
+    workExperience: parseJsonArray(existing.work_experience),
+    projectExperience: parseJsonArray(existing.project_experience),
+  });
+  const incomingExp = normalizeExperienceData({
+    educationHistory: incoming.education_history,
+    workExperience: incoming.work_experience,
+    projectExperience: incoming.project_experience,
+  });
 
   const mergedUniversity = pickMergedText(existing.university, incoming.university, overwrite || !existing.university);
-  const mergedEdu = mergeEducationHistory(
-    existingEdu,
-    Array.isArray(incoming.education_history) ? incoming.education_history : []
-  );
+  const mergedEdu = mergeEducationHistory(existingExp.education_history, incomingExp.education_history);
+  const mergedWork = mergeWorkExperience(existingExp.work_experience, incomingExp.work_experience);
+  const mergedProject = mergeProjectExperience(existingExp.project_experience, incomingExp.project_experience);
   const mergedTags = inferSchoolTagsFromProfile(
     mergedUniversity,
     mergedEdu,
@@ -277,7 +294,7 @@ export function mergeCandidateRecord(
     UPDATE candidates SET
       highest_degree = ?, university = ?, school_tags = ?,
       work_years = ?, overseas_years = ?, gender = ?, age = ?, birth_year = ?,
-      education_history = ?,
+      education_history = ?, work_experience = ?, project_experience = ?,
       expected_salary_min = ?, expected_salary_max = ?, expected_salary_text = ?,
       talent_types = ?, current_company = ?, current_title = ?, location = ?,
       phone = ?, email = ?, wechat = ?, skills = ?, summary = ?,
@@ -294,6 +311,8 @@ export function mergeCandidateRecord(
     mergedAge,
     mergedBirthYear,
     JSON.stringify(mergedEdu),
+    JSON.stringify(mergedWork),
+    JSON.stringify(mergedProject),
     mergedSalaryMin,
     mergedSalaryMax,
     mergedSalaryText,

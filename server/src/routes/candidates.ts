@@ -36,6 +36,10 @@ import {
 } from '../services/audio.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from '../services/universities.js';
 import {
+  normalizeExperienceData,
+  parseExperienceArray,
+} from '../utils/experience.js';
+import {
   generateOutreachMessage,
   generateRecommendationReport,
   streamOutreachMessage,
@@ -198,31 +202,16 @@ function parseBirthYear(raw: unknown): number | null {
   return Math.trunc(n);
 }
 
-function sanitizeEduList(raw: unknown): EducationEntry[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((e: any) => {
-      if (!e || typeof e !== 'object') return null;
-      const degree = String(e.degree || '').trim();
-      const school = String(e.school || '').trim();
-      const major = String(e.major || '').trim();
-      const start_year =
-        e.start_year !== undefined && e.start_year !== null && e.start_year !== '' && Number.isFinite(Number(e.start_year))
-          ? Math.trunc(Number(e.start_year))
-          : null;
-      const end_year =
-        e.end_year !== undefined && e.end_year !== null && e.end_year !== '' && Number.isFinite(Number(e.end_year))
-          ? Math.trunc(Number(e.end_year))
-          : null;
-      if (!degree && !school) return null;
-      return { degree, school, major, start_year, end_year };
-    })
-    .filter(Boolean) as EducationEntry[];
-}
-
 export function insertNewCandidate(payload: Record<string, any>, activityNote: string) {
   const university = toText(payload.university).trim();
-  const eduHistory = sanitizeEduList(payload.education_history);
+  const normalizedExp = normalizeExperienceData({
+    educationHistory: payload.education_history,
+    workExperience: payload.work_experience,
+    projectExperience: payload.project_experience,
+  });
+  const eduHistory = normalizedExp.education_history;
+  const workExperience = normalizedExp.work_experience;
+  const projectExperience = normalizedExp.project_experience;
   const inputTags = Array.isArray(payload.school_tags) ? payload.school_tags.map(String) : [];
   const schoolTags = inferSchoolTagsFromProfile(university, eduHistory, inputTags);
   const birthYear = parseBirthYear(payload.birth_year);
@@ -237,11 +226,11 @@ export function insertNewCandidate(payload: Record<string, any>, activityNote: s
       .prepare(`
         INSERT INTO candidates (
           name, status, highest_degree, university, school_tags, work_years, overseas_years,
-          gender, age, birth_year, education_history,
+          gender, age, birth_year, education_history, work_experience, project_experience,
           expected_salary_min, expected_salary_max, expected_salary_text,
           talent_types, current_company, current_title, location, phone, email, wechat,
           skills, summary, raw_resume_text, resume_file_name, resume_stored_path, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         toText(payload.name || '未命名候选人').trim(),
@@ -255,6 +244,8 @@ export function insertNewCandidate(payload: Record<string, any>, activityNote: s
         effectiveAge,
         birthYear,
         JSON.stringify(eduHistory),
+        JSON.stringify(workExperience),
+        JSON.stringify(projectExperience),
         toNullableNumber(payload.expected_salary_min),
         toNullableNumber(payload.expected_salary_max),
         toText(payload.expected_salary_text).trim(),
@@ -423,9 +414,9 @@ function queryFilteredCandidates(query: Record<string, any>, options?: { paginat
   if (searchTerm) {
     const like = `%${searchTerm}%`;
     conditions.push(
-      '(c.name LIKE ? OR c.university LIKE ? OR c.current_company LIKE ? OR c.current_title LIKE ? OR c.skills LIKE ? OR c.summary LIKE ? OR c.school_tags LIKE ? OR c.location LIKE ? OR c.phone LIKE ? OR c.wechat LIKE ? OR c.notes LIKE ?)'
+      '(c.name LIKE ? OR c.university LIKE ? OR c.current_company LIKE ? OR c.current_title LIKE ? OR c.skills LIKE ? OR c.summary LIKE ? OR c.school_tags LIKE ? OR c.location LIKE ? OR c.phone LIKE ? OR c.wechat LIKE ? OR c.notes LIKE ? OR c.work_experience LIKE ? OR c.project_experience LIKE ?)'
     );
-    params.push(like, like, like, like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like);
   }
 
   const where = `WHERE ${conditions.join(' AND ')}`;
@@ -842,15 +833,28 @@ candidatesRouter.put('/:id', (req, res) => {
   const numErr = validateCandidateNumericFields(b);
   if (numErr) return res.status(400).json({ error: numErr });
   const university = b.university !== undefined ? toText(b.university).trim() : existing.university;
-  const existingEdu = (() => {
-    try {
-      const a = JSON.parse(existing.education_history || '[]');
-      return Array.isArray(a) ? a : [];
-    } catch {
-      return [];
-    }
-  })();
-  const eduHistory = b.education_history !== undefined ? sanitizeEduList(b.education_history) : existingEdu;
+  const existingExp = normalizeExperienceData({
+    educationHistory: parseExperienceArray(existing.education_history),
+    workExperience: parseExperienceArray(existing.work_experience),
+    projectExperience: parseExperienceArray(existing.project_experience),
+  });
+  const normalizedExp = normalizeExperienceData({
+    educationHistory:
+      b.education_history !== undefined
+        ? b.education_history
+        : existingExp.education_history,
+    workExperience:
+      b.work_experience !== undefined
+        ? b.work_experience
+        : existingExp.work_experience,
+    projectExperience:
+      b.project_experience !== undefined
+        ? b.project_experience
+        : existingExp.project_experience,
+  });
+  const eduHistory = normalizedExp.education_history;
+  const workExperience = normalizedExp.work_experience;
+  const projectExperience = normalizedExp.project_experience;
 
   const uniOrEduChanged =
     (b.university !== undefined && university !== existing.university) || b.education_history !== undefined;
@@ -881,6 +885,7 @@ candidatesRouter.put('/:id', (req, res) => {
       UPDATE candidates SET
         name = ?, status = ?, highest_degree = ?, university = ?, school_tags = ?,
         work_years = ?, overseas_years = ?, gender = ?, age = ?, birth_year = ?, education_history = ?,
+        work_experience = ?, project_experience = ?,
         expected_salary_min = ?, expected_salary_max = ?, expected_salary_text = ?,
         talent_types = ?, current_company = ?, current_title = ?, location = ?,
         phone = ?, email = ?, wechat = ?, skills = ?, summary = ?, notes = ?,
@@ -898,6 +903,8 @@ candidatesRouter.put('/:id', (req, res) => {
       nextAge,
       nextBirthYear,
       JSON.stringify(eduHistory),
+      JSON.stringify(workExperience),
+      JSON.stringify(projectExperience),
       b.expected_salary_min !== undefined ? toNullableNumber(b.expected_salary_min) : existing.expected_salary_min,
       b.expected_salary_max !== undefined ? toNullableNumber(b.expected_salary_max) : existing.expected_salary_max,
       b.expected_salary_text !== undefined ? toText(b.expected_salary_text) : existing.expected_salary_text,
@@ -1064,6 +1071,8 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
             age: null,
             birth_year: null,
             education_history: [],
+            work_experience: [],
+            project_experience: [],
             expected_salary_min: null,
             expected_salary_max: null,
             expected_salary_text: '',
@@ -1134,6 +1143,7 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
           ? await parseCandidateWithAI({
               text: extracted.isImage ? undefined : extracted.text,
               imageDataUrl: extracted.imageDataUrl,
+              imageDataUrls: extracted.imageDataUrls,
               fileName: originalName,
             })
           : {
@@ -1147,6 +1157,8 @@ candidatesRouter.post('/parse-resume', upload.array('files', 20), async (req, re
               age: null,
               birth_year: null,
               education_history: [],
+              work_experience: [],
+              project_experience: [],
               expected_salary_min: null,
               expected_salary_max: null,
               expected_salary_text: '',

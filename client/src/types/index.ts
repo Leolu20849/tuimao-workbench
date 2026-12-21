@@ -6,6 +6,22 @@ export interface EducationEntry {
   end_year?: number | null;
 }
 
+export interface WorkExperienceEntry {
+  company: string;
+  title: string;
+  start_date?: string;
+  end_date?: string;
+  description?: string;
+}
+
+export interface ProjectExperienceEntry {
+  name: string;
+  role?: string;
+  start_date?: string;
+  end_date?: string;
+  description?: string;
+}
+
 export interface Demand {
   id: number;
   category: 'non_special' | 'special';
@@ -80,6 +96,8 @@ export interface Candidate {
   age: number | null;
   birth_year?: number | null;
   education_history?: EducationEntry[];
+  work_experience?: WorkExperienceEntry[];
+  project_experience?: ProjectExperienceEntry[];
   expected_salary_min: number | null;
   expected_salary_max: number | null;
   expected_salary_text: string;

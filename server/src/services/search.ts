@@ -10,6 +10,10 @@ import {
 import { callLLMJson, getActiveProvider } from './llm.js';
 import { hydrateCandidateRow } from './dedup.js';
 import { computeEffectiveAge } from './parser.js';
+import {
+  formatProjectExperienceText,
+  formatWorkExperienceText,
+} from '../utils/experience.js';
 
 export interface EmbeddingConfig {
   base_url: string;
@@ -214,6 +218,8 @@ export function buildCandidateEmbeddingText(row: any): string {
     parseArr(row.talent_types).join(' '),
     row.summary,
     row.notes,
+    formatWorkExperienceText(row.work_experience),
+    formatProjectExperienceText(row.project_experience),
     String(row.raw_resume_text || '').slice(0, 3000),
   ]
     .filter(Boolean)
@@ -823,6 +829,8 @@ function computeSimpleTextOverlap(candidate: any, semanticQuery: string): number
       Array.isArray(candidate.skills) ? candidate.skills.join(' ') : candidate.skills,
       candidate.summary,
       candidate.notes,
+      formatWorkExperienceText(candidate.work_experience),
+      formatProjectExperienceText(candidate.project_experience),
       String(candidate.raw_resume_text || '').slice(0, 8000),
     ].join(' ')
   );
