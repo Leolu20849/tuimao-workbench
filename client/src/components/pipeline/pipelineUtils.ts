@@ -71,26 +71,17 @@ export const STAGE_META_MAP: Record<string, ActiveStageMeta> = Object.fromEntrie
   ACTIVE_COLUMNS.map((c) => [c.stage, c])
 );
 
-export type PipelineViewMode = 'board' | 'list';
-export type PipelineDensity = 'compact' | 'standard';
+export type PipelineViewMode = 'list' | 'board';
 export type PipelineSortKey = 'stagnant_first' | 'priority_first' | 'latest_updated' | 'interview_soon';
 
 export interface PipelinePrefs {
   viewMode: PipelineViewMode;
-  density: PipelineDensity;
-  groupByDemand: boolean;
-  collapseEmpty: boolean;
-  sortBy: PipelineSortKey;
 }
 
-const PREFS_STORAGE_KEY = 'tuimao:pipeline:prefs:v1';
+const PREFS_STORAGE_KEY = 'tuimao:pipeline:prefs:v2';
 
 export const DEFAULT_PIPELINE_PREFS: PipelinePrefs = {
-  viewMode: 'board',
-  density: 'compact',
-  groupByDemand: false,
-  collapseEmpty: true,
-  sortBy: 'stagnant_first',
+  viewMode: 'list',
 };
 
 export function loadPipelinePrefs(): PipelinePrefs {
@@ -99,16 +90,7 @@ export function loadPipelinePrefs(): PipelinePrefs {
     if (!raw) return { ...DEFAULT_PIPELINE_PREFS };
     const parsed = JSON.parse(raw);
     return {
-      viewMode: parsed.viewMode === 'list' ? 'list' : 'board',
-      density: parsed.density === 'standard' ? 'standard' : 'compact',
-      groupByDemand: Boolean(parsed.groupByDemand),
-      collapseEmpty: typeof parsed.collapseEmpty === 'boolean' ? parsed.collapseEmpty : true,
-      sortBy:
-        parsed.sortBy === 'priority_first' ||
-        parsed.sortBy === 'latest_updated' ||
-        parsed.sortBy === 'interview_soon'
-          ? parsed.sortBy
-          : 'stagnant_first',
+      viewMode: parsed.viewMode === 'board' ? 'board' : 'list',
     };
   } catch {
     return { ...DEFAULT_PIPELINE_PREFS };
@@ -284,6 +266,21 @@ export function fromDatetimeLocalValue(val: string, legacyNote = ''): string {
   if (!clean) return legacyNote.trim();
   const formatted = clean.replace('T', ' ');
   return legacyNote.trim() ? `${formatted} ${legacyNote.trim()}` : formatted;
+}
+
+export function needsClientFeedback(item: Pick<PipelineItem, 'stage' | 'client_feedback'>): boolean {
+  if (!['已推荐', '面试中', '谈薪中', 'Offer'].includes(item.stage)) return false;
+  return !(item.client_feedback || '').trim();
+}
+
+export function isThisWeekInterview(raw?: string | null): boolean {
+  const ts = parseInterviewTimestamp(raw);
+  if (ts === null) return false;
+  const now = new Date();
+  const mondayOffset = (now.getDay() + 6) % 7;
+  const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - mondayOffset).getTime();
+  const weekEnd = weekStart + 7 * 24 * 60 * 60 * 1000;
+  return ts >= weekStart && ts < weekEnd;
 }
 
 export function computeInFlightCount(counts: Record<string, number>): number {

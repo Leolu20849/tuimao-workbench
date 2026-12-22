@@ -44,6 +44,8 @@ import {
   XCircle,
   ScanEye,
   RotateCw,
+  ExternalLink,
+  UserRound,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { ENABLE_WHISPER_FEATURES } from '../lib/features';
@@ -80,6 +82,11 @@ import {
   TableSkeleton,
   useToast,
 } from '../components/ui';
+import {
+  fromDatetimeLocalValue,
+  getNextStage,
+  toDatetimeLocalValue,
+} from '../components/pipeline/pipelineUtils';
 
 interface ResumeFileProgressItem {
   index: number;
@@ -91,15 +98,109 @@ interface ResumeFileProgressItem {
   error?: string;
 }
 
+type DetailTabKey = 'profile' | 'communication' | 'delivery';
+
+function DetailSection({
+  id,
+  icon,
+  title,
+  description,
+  action,
+  children,
+  className = '',
+  onPaste,
+  onDragOver,
+  onDrop,
+}: {
+  id?: string;
+  icon: React.ReactNode;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+  onPaste?: React.ClipboardEventHandler<HTMLElement>;
+  onDragOver?: React.DragEventHandler<HTMLElement>;
+  onDrop?: React.DragEventHandler<HTMLElement>;
+}) {
+  return (
+    <section
+      id={id}
+      onPaste={onPaste}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      className={`scroll-mt-16 overflow-hidden rounded-2xl border border-slate-200/80 bg-white ${className}`}
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+        <div className="min-w-0">
+          <h4 className="flex items-center gap-2 text-[13px] font-semibold text-slate-900">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+              {icon}
+            </span>
+            {title}
+          </h4>
+          {description && <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{description}</p>}
+        </div>
+        {action && <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
+      </header>
+      <div className="p-4">{children}</div>
+    </section>
+  );
+}
+
+function parseNoteProvenance(notes: string) {
+  const sources: Array<{ channel: string; url?: string }> = [];
+  const noteLines: string[] = [];
+  for (const raw of (notes || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    const match = line.match(/^\[插件采集(?:·([^\]]+))?\]\s*(\S+)?\s*$/);
+    if (match) {
+      const maybeUrl = match[2];
+      const url = maybeUrl && /^https?:\/\//i.test(maybeUrl) ? maybeUrl : undefined;
+      sources.push({ channel: match[1] || '插件', url });
+      if (maybeUrl && !url) noteLines.push(maybeUrl);
+      continue;
+    }
+    noteLines.push(raw);
+  }
+  return { sources, humanNotes: noteLines.join('\n').trim() };
+}
+
+function renderLinkifiedText(text: string) {
+  const parts = (text || '').split(/(https?:\/\/[^\s)]+)/g);
+  if (parts.length === 1) return text;
+  return parts.map((part, i) => {
+    if (!/^https?:\/\//i.test(part)) return <React.Fragment key={i}>{part}</React.Fragment>;
+    let label = '查看原链接';
+    try {
+      const host = new URL(part).hostname.replace(/^www\./, '');
+      if (host) label = `${host} 链接`;
+    } catch {}
+    return (
+      <a
+        key={i}
+        href={part}
+        target="_blank"
+        rel="noreferrer"
+        className="font-medium text-blue-600 hover:underline break-all"
+      >
+        {label}
+      </a>
+    );
+  });
+}
+
 export function CandidatesPage({
   onOpenMatchCandidate,
   initialCandidateId,
+  initialTab,
   initialOpenUpload,
   onConsumedQuickAction,
   onSelectCandidateId,
 }: {
   onOpenMatchCandidate: (candidateId: number) => void;
   initialCandidateId?: number | null;
+  initialTab?: DetailTabKey | null;
   initialOpenUpload?: boolean;
   onConsumedQuickAction?: () => void;
   onSelectCandidateId?: (id: number | null) => void;
@@ -111,6 +212,7 @@ export function CandidatesPage({
   const [loadError, setLoadError] = useState('');
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const scrollToRecRef = useRef(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const [degreeFilter, setDegreeFilter] = useState('all');
   const [schoolTagFilter, setSchoolTagFilter] = useState('all');
@@ -153,6 +255,7 @@ export function CandidatesPage({
 
   // Modals & SlideOver
   const [selected, setSelected] = useState<Candidate | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailTabKey>('profile');
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState<Partial<Candidate>>({});
   const [editSkillsText, setEditSkillsText] = useState('');
@@ -183,6 +286,21 @@ export function CandidatesPage({
     conflicts: ConflictItem[];
   } | null>(null);
   const [forcingRec, setForcingRec] = useState(false);
+
+  // Inline recommendation actions inside detail drawer
+  const [quickRecDemandId, setQuickRecDemandId] = useState<number | ''>('');
+  const [quickRecStage, setQuickRecStage] = useState('已推荐');
+  const [quickRecSubmitting, setQuickRecSubmitting] = useState(false);
+  const [recActionId, setRecActionId] = useState<number | null>(null);
+  const [editingRecId, setEditingRecId] = useState<number | null>(null);
+  const [recEditForm, setRecEditForm] = useState({
+    interview_at: '',
+    client_feedback: '',
+    notes: '',
+    risk_notes: '',
+    reject_reason: '',
+  });
+  const [savingRecEdit, setSavingRecEdit] = useState(false);
 
   // Recycle Bin state
   const [trashOpen, setTrashOpen] = useState(false);
@@ -405,12 +523,30 @@ export function CandidatesPage({
     advFilters.sortOrder,
   ]);
 
-  // Deep link: auto-open candidate drawer when initialCandidateId is provided
+  // Deep link: auto-open candidate drawer when initialCandidateId / tab is provided
   useEffect(() => {
-    if (initialCandidateId && selected?.id !== initialCandidateId) {
-      void openDetail(initialCandidateId, false);
+    if (!initialCandidateId) return;
+    if (selected?.id !== initialCandidateId) {
+      void openDetail(initialCandidateId, false, {
+        tab: initialTab === 'communication' ? 'communication' : undefined,
+      });
+    } else if (initialTab === 'communication' && detailTab !== 'communication') {
+      scrollToRecRef.current = true;
+      setDetailTab('communication');
     }
-  }, [initialCandidateId]);
+  }, [initialCandidateId, initialTab]);
+
+  // Scroll to recommendation block after jumping from Pipeline
+  useEffect(() => {
+    if (!scrollToRecRef.current || !selected || detailTab !== 'communication') return;
+    const timer = window.setTimeout(() => {
+      scrollToRecRef.current = false;
+      document
+        .getElementById('candidate-recommendations')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [selected?.id, detailTab]);
 
   useEffect(() => {
     if (initialOpenUpload) {
@@ -473,7 +609,11 @@ export function CandidatesPage({
     };
   }, []);
 
-  const openDetail = async (id: number, syncHash = true, options?: { preserveTools?: boolean }) => {
+  const openDetail = async (
+    id: number,
+    syncHash = true,
+    options?: { preserveTools?: boolean; tab?: DetailTabKey }
+  ) => {
     const seq = ++detailSeqRef.current;
     const preserveTools = options?.preserveTools === true;
     try {
@@ -490,6 +630,12 @@ export function CandidatesPage({
         setCandidateSelfComment('');
         setToolHintError('');
         setCopiedKey('');
+        setDetailTab(options?.tab ?? 'profile');
+        setQuickRecDemandId('');
+        setQuickRecStage('已推荐');
+        setEditingRecId(null);
+        setRecActionId(null);
+        if (options?.tab === 'communication') scrollToRecRef.current = true;
       }
       setSelected(detail);
       setIsEditing(false);
@@ -505,6 +651,7 @@ export function CandidatesPage({
     stopActiveStream(true);
     setSelected(null);
     setIsEditing(false);
+    setDetailTab('profile');
     onSelectCandidateId?.(null);
   };
 
@@ -916,6 +1063,155 @@ export function CandidatesPage({
       } else {
         toast('error', e.message);
       }
+    }
+  };
+
+  const submitQuickRecommendation = async (force: boolean): Promise<boolean> => {
+    if (!selected) return false;
+    const demandId = Number(quickRecDemandId);
+    if (!demandId) return false;
+    try {
+      await api.createRecommendation({
+        candidate_id: selected.id,
+        demand_id: demandId,
+        stage: quickRecStage,
+        force,
+      });
+      return true;
+    } catch (e: any) {
+      if (e instanceof ApiError && e.status === 409 && e.data?.conflictWarning) {
+        const lines = Array.isArray(e.data.conflicts)
+          ? e.data.conflicts
+              .map((c: ConflictItem) => `• ${c.message || `${c.company_name}（${c.stage}）`}`)
+              .join('\n')
+          : '检测到同职位/同公司/同集团 180 天内推荐或淘汰记录。';
+        const ok = await confirm({
+          title: '检测到重复推荐风险预警，仍要继续创建？',
+          description: lines,
+          confirmLabel: '已核实，继续创建',
+          cancelLabel: '取消',
+          danger: true,
+        });
+        if (!ok) return false;
+        return submitQuickRecommendation(true);
+      }
+      throw e;
+    }
+  };
+
+  const handleQuickCreateRecommendation = async () => {
+    if (!selected || quickRecSubmitting) return;
+    if (!quickRecDemandId) {
+      toast('warning', '请先选择要推荐的目标职位');
+      return;
+    }
+    const dem = demands.find((d) => d.id === Number(quickRecDemandId));
+    setQuickRecSubmitting(true);
+    try {
+      const ok = await submitQuickRecommendation(false);
+      if (!ok) return;
+      toast(
+        'success',
+        `已推荐至「${dem ? `${dem.group_name ? `${dem.group_name} · ` : ''}${dem.company_name}` : `职位 #${quickRecDemandId}`}」`
+      );
+      setQuickRecDemandId('');
+      await openDetail(selected.id, true, { preserveTools: true });
+      await load();
+    } catch (e: any) {
+      toast('error', e.message || '创建推荐失败');
+    } finally {
+      setQuickRecSubmitting(false);
+    }
+  };
+
+  const handleRecStageUpdate = async (rec: { id: number; demand_id: number }, nextStage: string) => {
+    if (!selected) return;
+    setRecActionId(rec.id);
+    try {
+      const updated = await api.updateRecommendationStage(rec.id, nextStage);
+      toast(
+        'success',
+        `推荐进展已更新为「${nextStage}」${updated?.candidate_status ? `（候选人状态：${updated.candidate_status}）` : ''}`
+      );
+      await openDetail(selected.id, true, { preserveTools: true });
+      await load();
+    } catch (err: any) {
+      toast('error', err.message || '推荐进展更新失败');
+      await openDetail(selected.id, true, { preserveTools: true });
+    } finally {
+      setRecActionId(null);
+    }
+  };
+
+  const handleRecWithdraw = async (rec: { id: number; company_name?: string }) => {
+    if (!selected) return;
+    const ok = await confirm({
+      title: `撤回「${selected.name} → ${rec.company_name || '该职位'}」的推荐记录？`,
+      description:
+        '撤回后将删除该推进卡片，并自动根据候选人剩余在途推荐重新计算其人才库状态（无其他在途推荐时将回退至「沟通中」）。',
+      confirmLabel: '确认撤回',
+      cancelLabel: '保留记录',
+      danger: true,
+    });
+    if (!ok) return;
+    setRecActionId(rec.id);
+    try {
+      const res = await api.deleteRecommendation(rec.id);
+      if (editingRecId === rec.id) setEditingRecId(null);
+      toast(
+        'info',
+        `已撤回该推荐${res.candidate_status ? `，候选人状态已重算为「${res.candidate_status}」` : ''}`
+      );
+      await openDetail(selected.id, true, { preserveTools: true });
+      await load();
+    } catch (err: any) {
+      toast('error', err.message || '撤回推荐失败');
+    } finally {
+      setRecActionId(null);
+    }
+  };
+
+  const startEditRec = (rec: {
+    id: number;
+    interview_at?: string;
+    client_feedback?: string;
+    notes?: string;
+    risk_notes?: string;
+    reject_reason?: string;
+  }) => {
+    if (editingRecId === rec.id) {
+      setEditingRecId(null);
+      return;
+    }
+    setEditingRecId(rec.id);
+    setRecEditForm({
+      interview_at: toDatetimeLocalValue(rec.interview_at).value,
+      client_feedback: rec.client_feedback || '',
+      notes: rec.notes || '',
+      risk_notes: rec.risk_notes || '',
+      reject_reason: rec.reject_reason || '',
+    });
+  };
+
+  const handleSaveRecEdit = async (rec: { id: number }) => {
+    if (!selected || savingRecEdit) return;
+    setSavingRecEdit(true);
+    try {
+      await api.updateRecommendation(rec.id, {
+        interview_at: fromDatetimeLocalValue(recEditForm.interview_at),
+        client_feedback: recEditForm.client_feedback.trim(),
+        notes: recEditForm.notes.trim(),
+        risk_notes: recEditForm.risk_notes.trim(),
+        reject_reason: recEditForm.reject_reason.trim(),
+      });
+      toast('success', '推进记录已保存');
+      setEditingRecId(null);
+      await openDetail(selected.id, true, { preserveTools: true });
+      await load();
+    } catch (err: any) {
+      toast('error', err.message || '保存推进记录失败');
+    } finally {
+      setSavingRecEdit(false);
     }
   };
 
@@ -1418,6 +1714,8 @@ export function CandidatesPage({
   };
 
   const activeToolDemand = toolDemandId ? demands.find((d) => d.id === Number(toolDemandId)) || null : null;
+
+  const noteMeta = parseNoteProvenance(selected?.notes || '');
 
   const selectedDemandSavedRec =
     selected && toolDemandId
@@ -2767,7 +3065,9 @@ export function CandidatesPage({
         title={selected ? `${selected.name} · ${selected.highest_degree || '学历待补'}` : ''}
         subtitle={
           selected
-            ? `${selected.university || '院校待补'} · ${selected.current_company || ''} ${selected.current_title || ''}`
+            ? [selected.university || '院校待补', [selected.current_company, selected.current_title].filter(Boolean).join(' ')]
+                .filter(Boolean)
+                .join(' · ')
             : ''
         }
         headerRight={
@@ -2775,7 +3075,7 @@ export function CandidatesPage({
             <div className="flex items-center gap-2">
               <button
                 onClick={startEditing}
-                className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-medium hover:bg-slate-50 flex items-center gap-1"
+                className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-medium hover:bg-slate-50 flex items-center gap-1 transition-colors"
               >
                 <Pencil className="w-3.5 h-3.5" />
                 编辑
@@ -2786,7 +3086,7 @@ export function CandidatesPage({
                   closeDetail();
                   onOpenMatchCandidate(id);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 flex items-center gap-1"
+                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 flex items-center gap-1 transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 候选人匹配职位
@@ -2794,7 +3094,7 @@ export function CandidatesPage({
               <button
                 onClick={() => void handleDeleteCandidate(selected)}
                 title="移入回收站"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -3397,1215 +3697,1606 @@ export function CandidatesPage({
           </form>
         ) : (
           selected && (
-            <div className="space-y-5">
-              {/* 8 Core Fields Snapshot Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50/80 p-4 rounded-2xl border border-slate-100 text-xs">
-                <div>
-                  <span className="text-[10px] text-slate-400 block">跟进状态</span>
-                  <div className="mt-1">
-                    <StatusBadge status={selected.status} />
-                  </div>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">最高学历</span>
-                  <span className="font-semibold text-slate-900 mt-1 block">{selected.highest_degree || '—'}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">性别 / 年龄</span>
-                  <span className="font-semibold text-slate-900 mt-1 block tabular-nums">
-                    {[selected.gender, selected.age ? `${selected.age}岁` : ''].filter(Boolean).join(' / ') || '—'}
-                    {selected.birth_year ? (
-                      <span className="text-[10px] text-slate-400 font-normal ml-1">({selected.birth_year}年生)</span>
-                    ) : null}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">工作 / 海外年限</span>
-                  <span className="font-semibold text-slate-900 mt-1 block tabular-nums">
-                    {selected.work_years != null ? `${selected.work_years}年` : '—'}
-                    {selected.overseas_years ? ` (海外${selected.overseas_years}年)` : ''}
-                  </span>
-                </div>
-                <div className="col-span-2">
-                  <span className="text-[10px] text-slate-400 block">毕业院校 & 属性</span>
-                  <div className="font-semibold text-slate-900 mt-1">{selected.university || '—'}</div>
-                  <div className="flex flex-wrap gap-1 mt-1">
-                    {selected.school_tags.map((t) => (
-                      <SchoolTag key={t} tag={t} />
-                    ))}
-                  </div>
-                </div>
-                <div className="col-span-2">
-                  <span className="text-[10px] text-slate-400 block">期望薪酬区间 & 所在城市</span>
-                  <span className="font-semibold text-slate-900 mt-1 block tabular-nums">
-                    {selected.expected_salary_text || '待确认'}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-3 mt-1 text-[11px] text-slate-500">
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin className="w-3 h-3 text-slate-400" />
-                      {selected.location || '城市待补'}
-                    </span>
-                    {selected.resume_stored_path && (
-                      <a
-                        href={`/uploads/${selected.resume_stored_path}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-blue-600 hover:underline"
-                      >
-                        原始简历：{selected.resume_file_name}
-                      </a>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Contacts Bar (Phone / Email / WeChat with One-Click Copy) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white border border-slate-200/80">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <div className="min-w-0">
-                      <span className="text-[10px] text-slate-400 block">手机号</span>
-                      <span className="font-medium text-slate-800 truncate block tabular-nums">
-                        {selected.phone || '未填写'}
-                      </span>
-                    </div>
-                  </div>
-                  {selected.phone && (
-                    <button
-                      onClick={() => copyText(selected.phone, 'phone', '手机号')}
-                      className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 shrink-0"
-                      title="复制手机号"
-                    >
-                      {copiedKey === 'phone' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white border border-slate-200/80">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <MessageSquare className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <div className="min-w-0">
-                      <span className="text-[10px] text-slate-400 block">微信号</span>
-                      <span className="font-medium text-slate-800 truncate block">{selected.wechat || '未填写'}</span>
-                    </div>
-                  </div>
-                  {selected.wechat && (
-                    <button
-                      onClick={() => copyText(selected.wechat, 'wechat', '微信号')}
-                      className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 shrink-0"
-                      title="复制微信号"
-                    >
-                      {copiedKey === 'wechat' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white border border-slate-200/80">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <Mail className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                    <div className="min-w-0">
-                      <span className="text-[10px] text-slate-400 block">邮箱</span>
-                      <span className="font-medium text-slate-800 truncate block">{selected.email || '未填写'}</span>
-                    </div>
-                  </div>
-                  {selected.email && (
-                    <button
-                      onClick={() => copyText(selected.email, 'email', '邮箱')}
-                      className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 shrink-0"
-                      title="复制邮箱"
-                    >
-                      {copiedKey === 'email' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Talent Types & Skills & Education History */}
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200/80 space-y-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-semibold text-slate-500">专项适配：</span>
-                  {(selected.talent_types || []).length > 0 ? (
-                    selected.talent_types.map((t) => (
-                      <span
-                        key={t}
-                        className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[11px] font-semibold"
-                      >
-                        {t}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-[11px] text-slate-400">未标注</span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semibold text-slate-500 mr-0.5">技能方向：</span>
-                  {(selected.skills || []).length > 0 ? (
-                    selected.skills.map((sk) => (
-                      <span
-                        key={sk}
-                        className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200/80 text-[11px]"
-                      >
-                        {sk}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-[11px] text-slate-400">暂无技能标签</span>
-                  )}
-                </div>
-
-                {(selected.education_history || []).length > 0 && (
-                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                    <div className="text-[11px] font-semibold text-slate-600 flex items-center gap-1">
-                      <GraduationCap className="w-3.5 h-3.5 text-slate-400" />
-                      教育经历（本 / 硕 / 博）
-                    </div>
-                    <div className="space-y-1">
-                      {(selected.education_history || []).map((ed, i) => (
-                        <div key={i} className="text-[11px] text-slate-700 flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-                            {ed.degree || '学历'}
-                          </span>
-                          <span className="font-medium text-slate-900">{ed.school}</span>
-                          {ed.major && <span className="text-slate-500">· {ed.major}</span>}
-                          {(ed.start_year || ed.end_year) && (
-                            <span className="text-slate-400 tabular-nums">
-                              ({ed.start_year || '?'}–{ed.end_year || '?'})
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {(selected.work_experience || []).length > 0 && (
-                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                    <div className="text-[11px] font-semibold text-slate-600 flex items-center gap-1">
-                      <Briefcase className="w-3.5 h-3.5 text-slate-400" />
-                      工作经历
-                    </div>
-                    <div className="space-y-2">
-                      {(selected.work_experience || []).map((w, i) => (
-                        <div key={i} className="text-[11px] text-slate-700">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-slate-900">{w.company || '—'}</span>
-                            {w.title && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-                                {w.title}
-                              </span>
-                            )}
-                            {(w.start_date || w.end_date) && (
-                              <span className="text-slate-400 tabular-nums">
-                                ({w.start_date || '?'} – {w.end_date || '至今'})
-                              </span>
-                            )}
-                          </div>
-                          {w.description && (
-                            <div className="mt-0.5 text-slate-600 whitespace-pre-wrap leading-relaxed">
-                              {w.description}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {(selected.project_experience || []).length > 0 && (
-                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                    <div className="text-[11px] font-semibold text-slate-600 flex items-center gap-1">
-                      <FolderKanban className="w-3.5 h-3.5 text-slate-400" />
-                      项目经历
-                    </div>
-                    <div className="space-y-2">
-                      {(selected.project_experience || []).map((p, i) => (
-                        <div key={i} className="text-[11px] text-slate-700">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-slate-900">{p.name || '—'}</span>
-                            {p.role && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-                                {p.role}
-                              </span>
-                            )}
-                            {(p.start_date || p.end_date) && (
-                              <span className="text-slate-400 tabular-nums">
-                                ({p.start_date || '?'} – {p.end_date || '?'})
-                              </span>
-                            )}
-                          </div>
-                          {p.description && (
-                            <div className="mt-0.5 text-slate-600 whitespace-pre-wrap leading-relaxed">
-                              {p.description}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {selected.summary && (
-                <div className="text-xs text-slate-700 leading-relaxed bg-white p-3.5 rounded-xl border border-slate-200/80">
-                  <span className="text-[11px] font-semibold text-slate-900 block mb-1">画像亮点</span>
-                  {selected.summary}
-                </div>
-              )}
-
-              {selected.notes && (
-                <div className="text-xs text-slate-700 leading-relaxed bg-amber-50/40 p-3.5 rounded-xl border border-amber-200/70">
-                  <span className="text-[11px] font-semibold text-amber-900 flex items-center gap-1 mb-1">
-                    <StickyNote className="w-3.5 h-3.5 text-amber-600" />
-                    顾问备注
-                  </span>
-                  <div className="whitespace-pre-wrap">{selected.notes}</div>
-                </div>
-              )}
-
-              {/* WeChat Multi-Image Screenshot / Text Quick Progress Updater (Phase 2C) */}
-              <div
-                onPaste={handleWxPaste}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const files = Array.from(e.dataTransfer?.files || []);
-                  if (files.length > 0) appendWxImageFiles(files);
-                }}
-                className="p-4 rounded-2xl border border-blue-200/80 bg-blue-50/30 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                    <MessageSquare className="w-4 h-4 text-blue-600" />
-                    微信沟通快录（支持连续 Cmd+V / 拖入最多 6 张截图，AI 自动识别推进岗位与待办）
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      ref={wxFileInputRef}
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={(e) => {
-                        appendWxImageFiles(Array.from(e.target.files || []));
-                        if (wxFileInputRef.current) wxFileInputRef.current.value = '';
-                      }}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => wxFileInputRef.current?.click()}
-                      className="px-2 py-1 text-[11px] rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 flex items-center gap-1"
-                    >
-                      <ImageIcon className="w-3 h-3" />
-                      选多图 ({wxImages.length}/6)
-                    </button>
-                    <select
-                      value={wxChannel}
-                      onChange={(e) => setWxChannel(e.target.value)}
-                      className="px-2 py-1 text-[11px] rounded-lg border border-slate-200 bg-white"
-                    >
-                      <option value="微信">微信</option>
-                      <option value="电话">电话</option>
-                      <option value="邮件">邮件</option>
-                    </select>
-                  </div>
-                </div>
-
-                <textarea
-                  rows={3}
-                  value={wxText}
-                  onChange={(e) => setWxText(e.target.value)}
-                  placeholder="输入沟通纪要，或直接在此连续按 Cmd+V 粘贴多张微信聊天截图（也可直接拖入图片）..."
-                  className="w-full p-3 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-blue-500"
-                />
-
-                {wxImages.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>已加入 {wxImages.length} 张微信截图（按顺序识别时间轴）</span>
+            <div>
+              {/* Detail Tabs */}
+              <div className="sticky top-0 z-10 -mx-6 -mt-5 mb-5 border-b border-slate-100 bg-white/95 px-6 backdrop-blur">
+                <div className="flex items-center gap-1" role="tablist" aria-label="人才详情分区">
+                  {(
+                    [
+                      { key: 'profile', label: '档案信息', icon: UserRound },
+                      { key: 'communication', label: '沟通与进展', icon: MessageSquare },
+                      { key: 'delivery', label: 'AI 交付', icon: Sparkles },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon;
+                    const active = detailTab === tab.key;
+                    return (
                       <button
+                        key={tab.key}
                         type="button"
-                        onClick={() => setWxImages([])}
-                        className="text-rose-600 hover:underline"
-                      >
-                        清空全部
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                      {wxImages.map((imgSrc, idx) => (
-                        <div
-                          key={idx}
-                          className="relative group rounded-xl border border-slate-200 bg-white p-1 overflow-hidden"
-                        >
-                          <img
-                            src={imgSrc}
-                            alt={`微信截图 ${idx + 1}`}
-                            onClick={() => setLightboxGallery({ images: wxImages, index: idx })}
-                            className="h-20 w-full object-cover rounded-lg cursor-zoom-in"
-                          />
-                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[9px] tabular-nums">
-                            #{idx + 1}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setWxImages((prev) => prev.filter((_, i) => i !== idx))}
-                            className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-slate-900/80 text-white text-[10px] flex items-center justify-center hover:bg-rose-600"
-                            title="移除此图"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                    <ImageIcon className="w-3.5 h-3.5" /> 连续 Cmd+V 累加多图，落库后自动永久存盘
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      disabled={!wxText.trim() && wxImages.length === 0}
-                      onClick={handleManualActivity}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      仅记录{wxImages.length > 0 ? `图文(${wxImages.length})` : '文字'}
-                    </button>
-                    <button
-                      disabled={wxLoading || (!wxText.trim() && wxImages.length === 0)}
-                      onClick={handleWechatAIUpdate}
-                      className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-40 flex items-center gap-1.5"
-                    >
-                      {wxLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                      AI 识别并预览更新
-                    </button>
-                  </div>
-                </div>
-
-                {/* Parsed WeChat Confirmation Box + Recommendation Stage Sync + Follow-up Task Creation */}
-                {wxPending && (
-                  <div className="mt-2 p-3.5 rounded-xl bg-white border border-blue-300/90 space-y-2.5 text-xs shadow-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-blue-900 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                        AI 解析结果确认
-                      </span>
-                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[11px] font-medium">
-                        建议状态：{wxPending.parsed.suggested_status}
-                      </span>
-                    </div>
-                    <div className="text-slate-700 leading-relaxed bg-slate-50 rounded-lg p-2.5">
-                      <div>{wxPending.parsed.summary}</div>
-                      {wxPending.parsed.expected_salary_text && (
-                        <div className="text-[11px] text-slate-500 mt-1">
-                          期望薪酬：{wxPending.parsed.expected_salary_text}
-                        </div>
-                      )}
-                      {wxPending.parsed.next_action && (
-                        <div className="text-[11px] text-blue-700 mt-1">
-                          下一步建议：{wxPending.parsed.next_action}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Linked Client Recommendation Stage Sync */}
-                    {(selected.recommendations || []).length > 0 && (
-                      <div className="p-2.5 rounded-lg bg-indigo-50/50 border border-indigo-200/70 space-y-2">
-                        <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={wxPending.syncRec}
-                            onChange={(e) => setWxPending({ ...wxPending, syncRec: e.target.checked })}
-                            className="rounded border-slate-300"
-                          />
-                          <Briefcase className="w-3.5 h-3.5 text-indigo-600" />
-                          <span>同步更新对应客户推荐岗位阶段</span>
-                          {wxPending.parsed.recommendation_match_reason && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700">
-                              AI 命中：{wxPending.parsed.recommendation_match_reason}
-                            </span>
-                          )}
-                        </label>
-                        {wxPending.syncRec && (
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                            <select
-                              value={wxPending.recommendationId}
-                              onChange={(e) =>
-                                setWxPending({
-                                  ...wxPending,
-                                  recommendationId: e.target.value ? Number(e.target.value) : '',
-                                })
-                              }
-                              className="sm:col-span-8 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                            >
-                              <option value="">选择要同步的推荐客户...</option>
-                              {(selected.recommendations || []).map((rec) => (
-                                <option key={rec.id} value={rec.id}>
-                                  {rec.group_name ? `${rec.group_name} · ` : ''}
-                                  {rec.company_name}（当前：{rec.stage}）
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={wxPending.recommendationStage}
-                              onChange={(e) =>
-                                setWxPending({ ...wxPending, recommendationStage: e.target.value })
-                              }
-                              className="sm:col-span-4 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                            >
-                              {REC_STAGES.map((st) => (
-                                <option key={st} value={st}>
-                                  更新为：{st}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Linked Follow-up Task Checkbox */}
-                    <div className="p-2.5 rounded-lg bg-amber-50/50 border border-amber-200/70 space-y-2">
-                      <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={wxPending.createTask}
-                          onChange={(e) => setWxPending({ ...wxPending, createTask: e.target.checked })}
-                          className="rounded border-slate-300"
-                        />
-                        <CalendarClock className="w-3.5 h-3.5 text-amber-600" />
-                        同时创建待办提醒（可改日期）
-                      </label>
-                      {wxPending.createTask && (
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                          <input
-                            value={wxPending.taskTitle}
-                            onChange={(e) => setWxPending({ ...wxPending, taskTitle: e.target.value })}
-                            placeholder="待办标题..."
-                            className="sm:col-span-7 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                          />
-                          <input
-                            type="datetime-local"
-                            value={wxPending.taskDueAt}
-                            onChange={(e) => setWxPending({ ...wxPending, taskDueAt: e.target.value })}
-                            className="sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setWxPending(null)}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 font-medium hover:bg-slate-50"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        disabled={wxCommitting}
-                        onClick={handleCommitWechatUpdate}
-                        className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
-                      >
-                        {wxCommitting && <Loader2 className="w-3 h-3 animate-spin" />}
-                        确认落库{wxPending.syncRec ? '并同步阶段' : ''}{wxPending.createTask ? ' + 建待办' : ''}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Phase 2C: Phone Call Audio Transcription & 6-Dim Interview Summary Panel (Hidden via feature flag) */}
-              {ENABLE_WHISPER_FEATURES && (
-              <div className="p-4 rounded-2xl border border-violet-200/80 bg-violet-50/25 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setAudioPanelOpen((v) => !v)}
-                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-900"
-                  >
-                    <Mic className="w-4 h-4 text-violet-600" />
-                    电话录音转写 / 6 维猎头访谈纪要
-                    {audioPanelOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                    )}
-                  </button>
-                  <div className="flex items-center gap-2">
-                    {asrStatus && (
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-medium border ${
-                          asrStatus.activeBackend === 'unavailable'
-                            ? 'bg-amber-50 border-amber-200 text-amber-800'
-                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setDetailTab(tab.key)}
+                        className={`relative flex items-center gap-1.5 px-3 py-3 text-xs font-medium transition-colors ${
+                          active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
                         }`}
                       >
-                        {asrStatus.activeBackend === 'unavailable'
-                          ? 'Whisper 未安装（支持贴文本提炼）'
-                          : `ASR 就绪：${asrStatus.activeBackend}`}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setAudioPanelOpen((v) => !v)}
-                      className="text-[11px] text-violet-700 hover:underline font-medium"
-                    >
-                      {audioPanelOpen ? '收起' : '展开录音/纪要面板'}
-                    </button>
-                  </div>
-                </div>
-
-                {audioPanelOpen && (
-                  <div className="space-y-3 text-xs">
-                    {/* Audio Dropzone */}
-                    <div
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const f = e.dataTransfer?.files?.[0];
-                        if (f) void handleAudioFileUpload(f);
-                      }}
-                      className="p-3.5 rounded-xl border border-dashed border-violet-300 bg-white/90 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-slate-800">
-                          拖入或上传通话录音（支持 .m4a / .mp3 / .wav / .ogg / .webm，上限 100MB）
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {asrStatus?.activeBackendLabel || '自动调用本机 Mac Whisper 或云端 ASR 转写并提炼 6 维访谈纪要'}
-                        </div>
-                      </div>
-                      <div>
-                        <input
-                          ref={audioFileInputRef}
-                          type="file"
-                          accept=".m4a,.mp3,.wav,.ogg,.webm,audio/*"
-                          onChange={(e) => void handleAudioFileUpload(e.target.files?.[0] || null)}
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          disabled={audioTranscribing}
-                          onClick={() => audioFileInputRef.current?.click()}
-                          className="px-3 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-medium hover:bg-violet-700 disabled:opacity-50 flex items-center gap-1.5"
-                        >
-                          {audioTranscribing ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Upload className="w-3.5 h-3.5" />
-                          )}
-                          上传录音转写
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Direct Transcript Input (always works even without local Whisper) */}
-                    <div className="space-y-2">
-                      <textarea
-                        rows={3}
-                        value={audioTranscriptInput}
-                        onChange={(e) => setAudioTranscriptInput(e.target.value)}
-                        placeholder="或者直接粘贴电话通话文字 / 外部语音转写稿，一键提炼 6 维结构化猎头访谈纪要..."
-                        className="w-full p-3 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-violet-500"
-                      />
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          disabled={audioTranscribing || !audioTranscriptInput.trim()}
-                          onClick={handleSummarizeTranscriptText}
-                          className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5"
-                        >
-                          {audioTranscribing ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Sparkles className="w-3.5 h-3.5" />
-                          )}
-                          提炼 6 维访谈纪要
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* 6-Dimension Editable Cards */}
-                    {interviewDraft && (
-                      <div className="p-3.5 rounded-xl bg-white border border-violet-300 space-y-3 shadow-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-violet-900 flex items-center gap-1.5">
-                            <Sparkles className="w-3.5 h-3.5 text-violet-600" />
-                            6 维猎头访谈纪要预览（可直接微调后落库）
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-violet-50 text-violet-700 text-[10px] font-medium">
-                            {interviewDraft.mode === 'ai' ? 'AI 深度提炼' : '本地规则摘录'}
-                          </span>
-                        </div>
-
-                        {interviewDraft.audio_path && (
-                          <audio
-                            controls
-                            src={`/uploads/${interviewDraft.audio_path}`}
-                            className="w-full h-9"
-                          />
+                        <Icon className="h-3.5 w-3.5" />
+                        {tab.label}
+                        {active && (
+                          <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-blue-600" />
                         )}
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          {(
-                            [
-                              ['motivation', '1. 核心动因（为什么看机会）'],
-                              ['compensation', '2. 当前薪资包与底线期望'],
-                              ['location_constraints', '3. 家庭 / 配偶 / 落户 / 城市约束'],
-                              ['competing_processes', '4. 手头其他流程 / 竞品 Offer'],
-                              ['key_achievements', '5. 学术 / 项目核心业绩数字'],
-                              ['risks_and_next_action', '6. 核心风险点与下一步动作'],
-                            ] as const
-                          ).map(([key, label]) => (
-                            <div key={key} className="space-y-1">
-                              <label className="block text-[11px] font-semibold text-slate-700">{label}</label>
-                              <textarea
-                                rows={2}
-                                value={interviewDraft.summary[key]}
-                                onChange={(e) =>
-                                  setInterviewDraft({
-                                    ...interviewDraft,
-                                    summary: { ...interviewDraft.summary, [key]: e.target.value },
-                                  })
-                                }
-                                className="w-full p-2 text-xs rounded-lg border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:border-violet-500"
-                              />
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* Backfill + Follow-up Task Options */}
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2">
-                          <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={interviewDraft.backfillProfile}
-                              onChange={(e) =>
-                                setInterviewDraft({ ...interviewDraft, backfillProfile: e.target.checked })
-                              }
-                              className="rounded border-slate-300"
-                            />
-                            自动将期望薪酬 / 意向城市 / 核心亮点 / 顾问备注回填至候选人档案
-                          </label>
-                          <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-500 pl-5">
-                            {interviewDraft.summary.extracted_salary_text && (
-                              <span className="px-2 py-0.5 rounded bg-white border border-slate-200">
-                                薪酬：{interviewDraft.summary.extracted_salary_text}
-                              </span>
-                            )}
-                            {interviewDraft.summary.extracted_location && (
-                              <span className="px-2 py-0.5 rounded bg-white border border-slate-200">
-                                城市：{interviewDraft.summary.extracted_location}
-                              </span>
-                            )}
-                          </div>
-
-                          <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer pt-1">
-                            <input
-                              type="checkbox"
-                              checked={interviewDraft.createTask}
-                              onChange={(e) =>
-                                setInterviewDraft({ ...interviewDraft, createTask: e.target.checked })
-                              }
-                              className="rounded border-slate-300"
-                            />
-                            <CalendarClock className="w-3.5 h-3.5 text-amber-600" />
-                            将下一步动作一键转为待办提醒
-                          </label>
-                          {interviewDraft.createTask && (
-                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                              <input
-                                value={interviewDraft.taskTitle}
-                                onChange={(e) =>
-                                  setInterviewDraft({ ...interviewDraft, taskTitle: e.target.value })
-                                }
-                                className="sm:col-span-7 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                              />
-                              <input
-                                type="datetime-local"
-                                value={interviewDraft.taskDueAt}
-                                onChange={(e) =>
-                                  setInterviewDraft({ ...interviewDraft, taskDueAt: e.target.value })
-                                }
-                                className="sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                              />
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setInterviewDraft(null)}
-                            className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600"
-                          >
-                            取消
-                          </button>
-                          <button
-                            type="button"
-                            disabled={applyingInterview}
-                            onClick={handleApplyInterviewSummary}
-                            className="px-4 py-1.5 rounded-lg bg-violet-600 text-white font-medium hover:bg-violet-700 disabled:opacity-50 flex items-center gap-1.5"
-                          >
-                            {applyingInterview && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                            保存纪要{interviewDraft.backfillProfile ? '并回填档案' : ''}
-                            {interviewDraft.createTask ? ' + 建待办' : ''}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-              )}
-
-              {/* AI Assistant Tools & Word .docx Delivery Pipeline (Phase 2C) */}
-              <div className="p-4 rounded-2xl border border-slate-200/80 bg-white space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-slate-900">
-                    AI 交付提效工具 · Word 推荐报告引擎 & 重复推荐预警
-                  </div>
-                  {selectedDemandSavedRec && (
-                    <button
-                      onClick={() =>
-                        setGeneratedOutput({
-                          kind: 'report',
-                          demandId: selectedDemandSavedRec.demand_id,
-                          recommendationId: selectedDemandSavedRec.id,
-                          title: `已存档推荐报告 · ${selectedDemandSavedRec.company_name}`,
-                          content: selectedDemandSavedRec.report_content || '',
-                          warning: selectedDemandSavedRec.no_ai_comment
-                            ? '该客户要求评述部分禁止 AI 生成，请确保评述栏为候选人原始自评'
-                            : undefined,
-                        })
-                      }
-                      className="text-[11px] text-emerald-700 hover:underline font-medium"
-                    >
-                      加载该职位已存报告
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={toolDemandId}
-                    onChange={(e) => {
-                      const nextId = e.target.value ? Number(e.target.value) : '';
-                      setToolDemandId(nextId);
-                      setToolHintError('');
-                      const dem = demands.find((d) => d.id === nextId);
-                      if (dem?.is_confidential) {
-                        setReportBlindMode(true);
-                      }
-                    }}
-                    className={`flex-1 min-w-[200px] px-3 py-2 text-xs rounded-xl border bg-slate-50/50 ${
-                      toolHintError ? 'border-rose-400 ring-1 ring-rose-200' : 'border-slate-200'
-                    }`}
-                  >
-                    <option value="">选择目标职位（生成话术 / 导出 Word 报告 / 发起推荐）...</option>
-                    {demands.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.group_name ? `${d.group_name}-` : ''}
-                        {d.company_name} {d.is_confidential ? '[保密脱敏]' : ''} {d.no_ai_comment ? '[评述禁AI]' : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    disabled={toolLoading}
-                    onClick={handleGenerateOutreach}
-                    className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    触达话术
-                  </button>
-                  <button
-                    disabled={toolLoading}
-                    onClick={handleGenerateReport}
-                    className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-1.5"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    AI 撰写报告
-                  </button>
-                  <button
-                    disabled={toolLoading || !toolDemandId}
-                    onClick={() => handleRecommendFromDrawer(false)}
-                    className="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-40 flex items-center gap-1.5"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    推荐至该职位
-                  </button>
-                </div>
-
-                {/* Word Export & Blind Push Controls */}
-                <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={selectedTemplateId}
-                      onChange={(e) => {
-                        const nextTplId = e.target.value ? Number(e.target.value) : '';
-                        setSelectedTemplateId(nextTplId);
-                        const tpl = reportTemplates.find((t) => t.id === nextTplId);
-                        if (tpl?.template_type === 'builtin_blind') {
-                          setReportBlindMode(true);
-                        }
-                      }}
-                      className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-                    >
-                      {reportTemplates.map((tpl) => (
-                        <option key={tpl.id} value={tpl.id}>
-                          模板：{tpl.name}
-                          {tpl.template_type === 'custom_docx' ? ' [自定义]' : ''}
-                        </option>
-                      ))}
-                    </select>
-
-                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 font-medium cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={reportBlindMode}
-                        onChange={(e) => setReportBlindMode(e.target.checked)}
-                        className="rounded border-amber-400"
-                      />
-                      <EyeOff className="w-3.5 h-3.5 text-amber-700" />
-                      盲推脱敏
-                    </label>
-
-                    <button
-                      type="button"
-                      disabled={exportingDocx || !toolDemandId}
-                      onClick={handleExportReportDocx}
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-40 flex items-center gap-1.5"
-                    >
-                      {exportingDocx ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5" />
-                      )}
-                      导出 Word (.docx)
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!toolDemandId}
-                      onClick={handlePrintReportPdf}
-                      className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium hover:bg-slate-100 disabled:opacity-40 flex items-center gap-1"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      打印 / PDF
-                    </button>
-                  </div>
-
-                  {activeToolDemand?.is_confidential === 1 && (
-                    <div className="flex items-center gap-1.5 text-[11px] text-rose-700">
-                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                      当前目标职位标记为保密职位，已自动默认开启「盲推脱敏」（自动隐藏真名、联系方式与现公司名）。
-                    </div>
-                  )}
-
-                  {activeToolDemand?.no_ai_comment === 1 && (
-                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900">
-                        <FileWarning className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        候选人原始自评（该职位红线：禁止 AI 改写，导出 Word 将原样置入评述专区）
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={candidateSelfComment}
-                        onChange={(e) => setCandidateSelfComment(e.target.value)}
-                        placeholder="请原样粘贴候选人本人撰写的自评内容..."
-                        className="w-full p-2 text-xs rounded-lg border border-amber-300 bg-white focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {toolHintError && <div className="text-[11px] text-rose-600 font-medium">{toolHintError}</div>}
-
-                {generatedOutput && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-slate-900">{generatedOutput.title}</span>
-                        {toolLoading && (
-                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[11px] font-medium tabular-nums">
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                            {toolPhase === 'connecting'
-                              ? '连接模型中...'
-                              : toolPhase === 'thinking'
-                                ? '模型深度思考中...'
-                                : '正在流式输出...'}
-                            <span>{toolElapsed.toFixed(1)}s</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {toolLoading ? (
-                          <button
-                            onClick={() => streamAbortRef.current?.abort()}
-                            className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
-                          >
-                            停止生成
-                          </button>
-                        ) : (
-                          <>
-                            {generatedOutput.kind === 'report' && (
-                              <button
-                                disabled={savingReport || !generatedOutput.content.trim()}
-                                onClick={handleSaveReport}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-medium hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-1"
-                              >
-                                {savingReport ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Save className="w-3 h-3" />
-                                )}
-                                保存归档
-                              </button>
-                            )}
-                            <button
-                              onClick={() => copyText(generatedOutput.content, 'output', '生成内容')}
-                              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-1"
-                            >
-                              {copiedKey === 'output' ? (
-                                <Check className="w-3 h-3 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                              {copiedKey === 'output' ? '已复制' : '一键复制'}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {generatedOutput.warning && (
-                      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
-                        <FileWarning className="w-3.5 h-3.5 shrink-0" />
-                        {generatedOutput.warning}
-                      </div>
-                    )}
-
-                    <textarea
-                      rows={generatedOutput.kind === 'report' ? 12 : 7}
-                      value={generatedOutput.content}
-                      readOnly={toolLoading}
-                      onChange={(e) =>
-                        setGeneratedOutput((prev) => (prev ? { ...prev, content: e.target.value } : prev))
-                      }
-                      placeholder={toolLoading ? '等待模型吐出首字...' : '可直接编辑内容，或粘贴候选人原始自评后保存归档'}
-                      className="w-full p-3 text-xs text-slate-800 bg-white rounded-xl border border-slate-200 leading-relaxed focus:outline-none focus:border-blue-500 font-sans"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Recommendations Pipeline */}
-              {(selected.recommendations || []).length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-slate-900">已推荐客户与进展</h4>
-                  <div className="space-y-2">
-                    {(selected.recommendations || []).map((rec) => (
-                      <div
-                        key={rec.id}
-                        className="p-3 rounded-xl border border-slate-200/80 flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
-                            <span>
-                              {rec.group_name ? `${rec.group_name} · ` : ''}
-                              {rec.company_name}
-                            </span>
-                            {Boolean(rec.is_confidential) && <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />}
-                            {rec.has_report && (
-                              <span className="px-1.5 py-0.5 text-[10px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
-                                已存报告
-                              </span>
-                            )}
-                          </div>
-                          {rec.match_reason && <p className="text-[11px] text-slate-500 mt-0.5">{rec.match_reason}</p>}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            onClick={() => {
-                              setToolDemandId(rec.demand_id);
-                              if (rec.is_confidential) setReportBlindMode(true);
-                              setGeneratedOutput({
-                                kind: 'report',
-                                demandId: rec.demand_id,
-                                recommendationId: rec.id,
-                                title: `推荐报告存档 · ${rec.company_name}`,
-                                content: rec.report_content || '',
-                                warning: rec.no_ai_comment
-                                  ? '该客户要求评述部分禁止 AI 生成，请粘贴候选人原始自评后保存'
-                                  : undefined,
-                              });
-                            }}
-                            className="px-2.5 py-1 text-[11px] rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-                          >
-                            {rec.has_report ? '查看/导出报告' : '写报告'}
-                          </button>
-                          <select
-                            value={rec.stage}
-                            onChange={async (e) => {
-                              const nextStage = e.target.value;
-                              try {
-                                await api.updateRecommendationStage(rec.id, nextStage);
-                                toast('success', `推荐进展已更新为「${nextStage}」`);
-                                await openDetail(selected.id, true, { preserveTools: true });
-                                await load();
-                              } catch (err: any) {
-                                toast('error', err.message || '推荐进展更新失败');
-                                await openDetail(selected.id, true, { preserveTools: true });
-                              }
-                            }}
-                            className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white"
-                          >
-                            {REC_STAGES.map((s) => (
-                              <option key={s} value={s}>
-                                {s}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Activity Timeline: Multi-Image Grid + Audio Player + Collapsible 6D Interview Summary */}
-              <div className="space-y-2.5">
-                <h4 className="text-xs font-semibold text-slate-900">跟进时间轴</h4>
-                <div className="space-y-2.5">
-                  {(selected.activities || []).map((act) => {
-                    const shotList =
-                      act.screenshots && act.screenshots.length > 0
-                        ? act.screenshots
-                        : act.screenshot_path
-                          ? [act.screenshot_path]
-                          : [];
-                    const shotUrls = shotList.map((p) => `/uploads/${p}`);
-                    const summary6d = act.structured_summary_obj;
-                    const isExpanded = Boolean(expandedActivityIds[act.id]);
-
-                    return (
-                      <div key={act.id} className="p-3 rounded-xl bg-slate-50/70 border border-slate-100 text-xs space-y-2">
-                        <div className="flex items-center justify-between text-[11px] text-slate-400">
-                          <span className="font-medium text-slate-600 flex items-center gap-1.5">
-                            {act.audio_path && <Volume2 className="w-3.5 h-3.5 text-violet-600" />}
-                            {act.channel} · {act.activity_type}
-                            {act.new_status ? ` → ${act.new_status}` : ''}
-                            {shotUrls.length > 1 && (
-                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px]">
-                                {shotUrls.length} 图
-                              </span>
-                            )}
-                          </span>
-                          <span className="tabular-nums">{act.created_at}</span>
-                        </div>
-
-                        {act.audio_path && (
-                          <div className="pt-0.5">
-                            <audio controls src={`/uploads/${act.audio_path}`} className="w-full h-9" />
-                          </div>
-                        )}
-
-                        {summary6d ? (
-                          <div className="space-y-2">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
-                                <span className="font-semibold text-violet-700">核心动因：</span>
-                                <span className="text-slate-700">{summary6d.motivation || '—'}</span>
-                              </div>
-                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
-                                <span className="font-semibold text-violet-700">薪酬期望：</span>
-                                <span className="text-slate-700">{summary6d.compensation || '—'}</span>
-                              </div>
-                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
-                                <span className="font-semibold text-violet-700">城市/家庭：</span>
-                                <span className="text-slate-700">{summary6d.location_constraints || '—'}</span>
-                              </div>
-                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
-                                <span className="font-semibold text-violet-700">竞品流程：</span>
-                                <span className="text-slate-700">{summary6d.competing_processes || '—'}</span>
-                              </div>
-                              <div className="p-2 rounded-lg bg-white border border-slate-200/70">
-                                <span className="font-semibold text-violet-700">核心业绩：</span>
-                                <span className="text-slate-700">{summary6d.key_achievements || '—'}</span>
-                              </div>
-                              <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-200/70">
-                                <span className="font-semibold text-amber-800">风险/下一步：</span>
-                                <span className="text-slate-700">{summary6d.risks_and_next_action || '—'}</span>
-                              </div>
-                            </div>
-                            {act.transcript && (
-                              <div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedActivityIds((prev) => ({ ...prev, [act.id]: !prev[act.id] }))
-                                  }
-                                  className="text-[11px] text-violet-700 hover:underline flex items-center gap-1"
-                                >
-                                  {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                                  {isExpanded ? '收起完整转写原文' : `展开完整转写原文（${act.transcript.length} 字）`}
-                                </button>
-                                {isExpanded && (
-                                  <div className="mt-1.5 p-2.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-600 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
-                                    {act.transcript}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">{act.content}</p>
-                        )}
-
-                        {shotUrls.length > 0 && (
-                          <div
-                            className={
-                              shotUrls.length === 1
-                                ? 'pt-0.5'
-                                : 'grid grid-cols-3 sm:grid-cols-4 gap-2 pt-0.5'
-                            }
-                          >
-                            {shotUrls.map((url, idx) => (
-                              <img
-                                key={idx}
-                                src={url}
-                                alt={`沟通截图 ${idx + 1}`}
-                                onClick={() => setLightboxGallery({ images: shotUrls, index: idx })}
-                                className={
-                                  shotUrls.length === 1
-                                    ? 'max-h-36 rounded-lg border border-slate-200 cursor-zoom-in hover:opacity-90 transition-opacity object-contain bg-white'
-                                    : 'h-24 w-full rounded-lg border border-slate-200 cursor-zoom-in hover:opacity-90 transition-opacity object-cover bg-white'
-                                }
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
               </div>
+
+              {detailTab === 'profile' && (
+                <div className="space-y-4">
+                  <DetailSection
+                    icon={<UserRound className="h-3.5 w-3.5" />}
+                    title="核心画像"
+                    description="8 项核心字段与联系方式；点击右上角「编辑」修改后将自动重算院校属性。"
+                  >
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-4 rounded-xl border border-slate-100 bg-slate-50/70 p-4 text-xs sm:grid-cols-4">
+                        <div>
+                          <span className="block text-[11px] text-slate-500">跟进状态</span>
+                          <div className="mt-1">
+                            <StatusBadge status={selected.status} />
+                          </div>
+                        </div>
+                        <div>
+                          <span className="block text-[11px] text-slate-500">最高学历</span>
+                          <span className="mt-1 block font-semibold text-slate-900">
+                            {selected.highest_degree || '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[11px] text-slate-500">性别 / 年龄</span>
+                          <span className="mt-1 block font-semibold tabular-nums text-slate-900">
+                            {[selected.gender, selected.age ? `${selected.age}岁` : ''].filter(Boolean).join(' / ') || '—'}
+                            {selected.birth_year ? (
+                              <span className="ml-1 text-[11px] font-normal text-slate-400">({selected.birth_year}年生)</span>
+                            ) : null}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[11px] text-slate-500">工作 / 海外年限</span>
+                          <span className="mt-1 block font-semibold tabular-nums text-slate-900">
+                            {selected.work_years != null ? `${selected.work_years}年` : '—'}
+                            {selected.overseas_years ? ` (海外${selected.overseas_years}年)` : ''}
+                          </span>
+                        </div>
+                        <div className="col-span-2">
+                          <span className="block text-[11px] text-slate-500">毕业院校 & 属性</span>
+                          <div className="mt-1 font-semibold text-slate-900">{selected.university || '—'}</div>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {selected.school_tags.map((t) => (
+                              <SchoolTag key={t} tag={t} />
+                            ))}
+                          </div>
+                        </div>
+                        <div className="col-span-2">
+                          <span className="block text-[11px] text-slate-500">期望薪酬区间 & 所在城市</span>
+                          <span className="mt-1 block font-semibold tabular-nums text-slate-900">
+                            {selected.expected_salary_text || '待确认'}
+                          </span>
+                          <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="h-3 w-3 text-slate-400" />
+                              {selected.location || '城市待补'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <div className="min-w-0">
+                              <span className="block text-[11px] text-slate-500">手机号</span>
+                              <span className="block truncate font-medium tabular-nums text-slate-800">
+                                {selected.phone || '未填写'}
+                              </span>
+                            </div>
+                          </div>
+                          {selected.phone && (
+                            <button
+                              onClick={() => copyText(selected.phone, 'phone', '手机号')}
+                              className="shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                              title="复制手机号"
+                            >
+                              {copiedKey === 'phone' ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <MessageSquare className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                            <div className="min-w-0">
+                              <span className="block text-[11px] text-slate-500">微信号</span>
+                              <span className="block truncate font-medium text-slate-800">
+                                {selected.wechat || '未填写'}
+                              </span>
+                            </div>
+                          </div>
+                          {selected.wechat && (
+                            <button
+                              onClick={() => copyText(selected.wechat, 'wechat', '微信号')}
+                              className="shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                              title="复制微信号"
+                            >
+                              {copiedKey === 'wechat' ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Mail className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                            <div className="min-w-0">
+                              <span className="block text-[11px] text-slate-500">邮箱</span>
+                              <span className="block truncate font-medium text-slate-800">
+                                {selected.email || '未填写'}
+                              </span>
+                            </div>
+                          </div>
+                          {selected.email && (
+                            <button
+                              onClick={() => copyText(selected.email, 'email', '邮箱')}
+                              className="shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                              title="复制邮箱"
+                            >
+                              {copiedKey === 'email' ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {(selected.resume_stored_path || noteMeta.sources.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-3 text-[11px] text-slate-500">
+                          {selected.resume_stored_path && (
+                            <a
+                              href={`/uploads/${selected.resume_stored_path}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              原始简历：{selected.resume_file_name}
+                            </a>
+                          )}
+                          {noteMeta.sources.map((src, i) => (
+                            <span key={i} className="inline-flex items-center gap-1.5">
+                              <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-600">
+                                来源 · {src.channel}
+                              </span>
+                              {src.url && (
+                                <a
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-blue-600 hover:underline"
+                                >
+                                  查看原页面 <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </DetailSection>
+
+                  <DetailSection
+                    icon={<Briefcase className="h-3.5 w-3.5" />}
+                    title="背景与履历"
+                    description="专项适配、技能方向，以及教育 / 工作 / 项目经历。"
+                  >
+                    <div className="space-y-4 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="w-16 shrink-0 text-[11px] font-semibold text-slate-500">专项适配</span>
+                        <div className="flex flex-1 flex-wrap gap-1.5">
+                          {(selected.talent_types || []).length > 0 ? (
+                            selected.talent_types.map((t) => (
+                              <span
+                                key={t}
+                                className="rounded-md border border-indigo-200/70 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700"
+                              >
+                                {t}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-slate-400">未标注</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-start gap-2">
+                        <span className="w-16 shrink-0 pt-0.5 text-[11px] font-semibold text-slate-500">技能方向</span>
+                        <div className="flex flex-1 flex-wrap gap-1.5">
+                          {(selected.skills || []).length > 0 ? (
+                            selected.skills.map((sk) => (
+                              <span
+                                key={sk}
+                                className="rounded-md border border-slate-200/80 bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700"
+                              >
+                                {sk}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-slate-400">暂无技能标签</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {(selected.education_history || []).length > 0 && (
+                        <div className="space-y-2 border-t border-slate-100 pt-3">
+                          <h5 className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                            <GraduationCap className="h-3.5 w-3.5 text-slate-400" />
+                            教育经历（本 / 硕 / 博）
+                          </h5>
+                          <div className="space-y-1.5">
+                            {(selected.education_history || []).map((ed, i) => (
+                              <div key={i} className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                  {ed.degree || '学历'}
+                                </span>
+                                <span className="font-medium text-slate-900">{ed.school}</span>
+                                {ed.major && <span className="text-slate-500">· {ed.major}</span>}
+                                {(ed.start_year || ed.end_year) && (
+                                  <span className="tabular-nums text-slate-400">
+                                    ({ed.start_year || '?'}–{ed.end_year || '?'})
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(selected.work_experience || []).length > 0 && (
+                        <div className="space-y-2 border-t border-slate-100 pt-3">
+                          <h5 className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                            <Briefcase className="h-3.5 w-3.5 text-slate-400" />
+                            工作经历
+                          </h5>
+                          <div className="space-y-2.5">
+                            {(selected.work_experience || []).map((w, i) => (
+                              <div key={i} className="text-xs text-slate-700">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-medium text-slate-900">{w.company || '—'}</span>
+                                  {w.title && (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                      {w.title}
+                                    </span>
+                                  )}
+                                  {(w.start_date || w.end_date) && (
+                                    <span className="tabular-nums text-slate-400">
+                                      ({w.start_date || '?'} – {w.end_date || '至今'})
+                                    </span>
+                                  )}
+                                </div>
+                                {w.description && (
+                                  <div className="mt-1 whitespace-pre-wrap leading-relaxed text-slate-600">
+                                    {w.description}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(selected.project_experience || []).length > 0 && (
+                        <div className="space-y-2 border-t border-slate-100 pt-3">
+                          <h5 className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                            <FolderKanban className="h-3.5 w-3.5 text-slate-400" />
+                            项目经历
+                          </h5>
+                          <div className="space-y-2.5">
+                            {(selected.project_experience || []).map((p, i) => (
+                              <div key={i} className="text-xs text-slate-700">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-medium text-slate-900">{p.name || '—'}</span>
+                                  {p.role && (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                      {p.role}
+                                    </span>
+                                  )}
+                                  {(p.start_date || p.end_date) && (
+                                    <span className="tabular-nums text-slate-400">
+                                      ({p.start_date || '?'} – {p.end_date || '?'})
+                                    </span>
+                                  )}
+                                </div>
+                                {p.description && (
+                                  <div className="mt-1 whitespace-pre-wrap leading-relaxed text-slate-600">
+                                    {p.description}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </DetailSection>
+
+                  {(selected.summary || noteMeta.humanNotes) && (
+                    <DetailSection
+                      icon={<StickyNote className="h-3.5 w-3.5" />}
+                      title="亮点与备注"
+                      description="画像亮点为结构化摘要；顾问备注仅记录人工补充信息（插件采集来源已归入「核心画像」底部）。"
+                    >
+                      <div className="space-y-3 text-xs">
+                        {selected.summary && (
+                          <div>
+                            <div className="mb-1 text-[11px] font-semibold text-slate-500">画像亮点</div>
+                            <p className="whitespace-pre-wrap leading-relaxed text-slate-700">{selected.summary}</p>
+                          </div>
+                        )}
+                        {noteMeta.humanNotes && (
+                          <div className="rounded-xl border border-amber-200/70 bg-amber-50/60 p-3">
+                            <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-amber-900">
+                              <StickyNote className="h-3.5 w-3.5 text-amber-600" />
+                              顾问备注
+                            </div>
+                            <div className="whitespace-pre-wrap leading-relaxed text-slate-700">
+                              {noteMeta.humanNotes}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </DetailSection>
+                  )}
+                </div>
+              )}
+
+              {detailTab === 'communication' && (
+                <div className="space-y-4">
+                  {/* WeChat Multi-Image Screenshot / Text Quick Progress Updater (Phase 2C) */}
+                  <DetailSection
+                    onPaste={handleWxPaste}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const files = Array.from(e.dataTransfer?.files || []);
+                      if (files.length > 0) appendWxImageFiles(files);
+                    }}
+                    icon={<MessageSquare className="h-3.5 w-3.5" />}
+                    title="微信沟通快录"
+                    description="输入沟通纪要，或直接粘贴 / 拖入最多 6 张截图，AI 自动识别推进岗位与待办。"
+                    action={
+                      <>
+                        <input
+                          ref={wxFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) => {
+                            appendWxImageFiles(Array.from(e.target.files || []));
+                            if (wxFileInputRef.current) wxFileInputRef.current.value = '';
+                          }}
+                          className="hidden"
+                        />
+                        <select
+                          value={wxChannel}
+                          onChange={(e) => setWxChannel(e.target.value)}
+                          className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+                          aria-label="沟通渠道"
+                        >
+                          <option value="微信">微信</option>
+                          <option value="电话">电话</option>
+                          <option value="邮件">邮件</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => wxFileInputRef.current?.click()}
+                          className="flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                        >
+                          <ImageIcon className="h-3.5 w-3.5" />
+                          选多图 ({wxImages.length}/6)
+                        </button>
+                      </>
+                    }
+                  >
+                    <div className="space-y-3">
+                      <textarea
+                        rows={3}
+                        value={wxText}
+                        onChange={(e) => setWxText(e.target.value)}
+                        placeholder="输入沟通纪要，或直接在此连续按 Cmd+V 粘贴多张微信聊天截图（也可直接拖入图片）..."
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50/40 p-3 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+                      />
+
+                      {wxImages.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span>已加入 {wxImages.length} 张微信截图（按顺序识别时间轴）</span>
+                            <button
+                              type="button"
+                              onClick={() => setWxImages([])}
+                              className="text-rose-600 hover:underline"
+                            >
+                              清空全部
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                            {wxImages.map((imgSrc, idx) => (
+                              <div
+                                key={idx}
+                                className="group relative overflow-hidden rounded-xl border border-slate-200 bg-white p-1"
+                              >
+                                <img
+                                  src={imgSrc}
+                                  alt={`微信截图 ${idx + 1}`}
+                                  onClick={() => setLightboxGallery({ images: wxImages, index: idx })}
+                                  className="h-20 w-full cursor-zoom-in rounded-lg object-cover"
+                                />
+                                <span className="absolute bottom-1.5 left-1.5 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9px] tabular-nums text-white">
+                                  #{idx + 1}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setWxImages((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-[10px] text-white hover:bg-rose-600"
+                                  title="移除此图"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                        <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                          <ImageIcon className="h-3.5 w-3.5" /> 连续 Cmd+V 累加多图，落库后自动永久存盘
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            disabled={!wxText.trim() && wxImages.length === 0}
+                            onClick={handleManualActivity}
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            仅记录{wxImages.length > 0 ? `图文(${wxImages.length})` : '文字'}
+                          </button>
+                          <button
+                            disabled={wxLoading || (!wxText.trim() && wxImages.length === 0)}
+                            onClick={handleWechatAIUpdate}
+                            className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                          >
+                            {wxLoading ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            AI 识别并预览更新
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Parsed WeChat Confirmation Box + Recommendation Stage Sync + Follow-up Task Creation */}
+                      {wxPending && (
+                        <div className="mt-1 space-y-2.5 rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 font-semibold text-blue-900">
+                              <Sparkles className="h-3.5 w-3.5 text-blue-600" />
+                              AI 解析结果确认
+                            </span>
+                            <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                              建议状态：{wxPending.parsed.suggested_status}
+                            </span>
+                          </div>
+                          <div className="space-y-1 rounded-lg bg-white p-2.5 leading-relaxed text-slate-700">
+                            <div>{wxPending.parsed.summary}</div>
+                            {wxPending.parsed.expected_salary_text && (
+                              <div className="text-[11px] text-slate-500">
+                                期望薪酬：{wxPending.parsed.expected_salary_text}
+                              </div>
+                            )}
+                            {wxPending.parsed.next_action && (
+                              <div className="text-[11px] text-blue-700">
+                                下一步建议：{wxPending.parsed.next_action}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Linked Client Recommendation Stage Sync */}
+                          {(selected.recommendations || []).length > 0 && (
+                            <div className="space-y-2 rounded-lg border border-indigo-200/70 bg-indigo-50/50 p-2.5">
+                              <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+                                <input
+                                  type="checkbox"
+                                  checked={wxPending.syncRec}
+                                  onChange={(e) => setWxPending({ ...wxPending, syncRec: e.target.checked })}
+                                  className="rounded border-slate-300"
+                                />
+                                <Briefcase className="h-3.5 w-3.5 text-indigo-600" />
+                                <span>同步更新对应客户推荐岗位阶段</span>
+                                {wxPending.parsed.recommendation_match_reason && (
+                                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] text-indigo-700">
+                                    AI 命中：{wxPending.parsed.recommendation_match_reason}
+                                  </span>
+                                )}
+                              </label>
+                              {wxPending.syncRec && (
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                                  <select
+                                    value={wxPending.recommendationId}
+                                    onChange={(e) =>
+                                      setWxPending({
+                                        ...wxPending,
+                                        recommendationId: e.target.value ? Number(e.target.value) : '',
+                                      })
+                                    }
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:col-span-8"
+                                  >
+                                    <option value="">选择要同步的推荐客户...</option>
+                                    {(selected.recommendations || []).map((rec) => (
+                                      <option key={rec.id} value={rec.id}>
+                                        {rec.group_name ? `${rec.group_name} · ` : ''}
+                                        {rec.company_name}（当前：{rec.stage}）
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={wxPending.recommendationStage}
+                                    onChange={(e) =>
+                                      setWxPending({ ...wxPending, recommendationStage: e.target.value })
+                                    }
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:col-span-4"
+                                  >
+                                    {REC_STAGES.map((st) => (
+                                      <option key={st} value={st}>
+                                        更新为：{st}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Linked Follow-up Task Checkbox */}
+                          <div className="space-y-2 rounded-lg border border-amber-200/70 bg-amber-50/50 p-2.5">
+                            <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+                              <input
+                                type="checkbox"
+                                checked={wxPending.createTask}
+                                onChange={(e) => setWxPending({ ...wxPending, createTask: e.target.checked })}
+                                className="rounded border-slate-300"
+                              />
+                              <CalendarClock className="h-3.5 w-3.5 text-amber-600" />
+                              同时创建待办提醒（可改日期）
+                            </label>
+                            {wxPending.createTask && (
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                                <input
+                                  value={wxPending.taskTitle}
+                                  onChange={(e) => setWxPending({ ...wxPending, taskTitle: e.target.value })}
+                                  placeholder="待办标题..."
+                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:col-span-7"
+                                />
+                                <input
+                                  type="datetime-local"
+                                  value={wxPending.taskDueAt}
+                                  onChange={(e) => setWxPending({ ...wxPending, taskDueAt: e.target.value })}
+                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:col-span-5"
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setWxPending(null)}
+                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:bg-slate-50"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={wxCommitting}
+                              onClick={handleCommitWechatUpdate}
+                              className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              {wxCommitting && <Loader2 className="h-3 w-3 animate-spin" />}
+                              确认落库{wxPending.syncRec ? '并同步阶段' : ''}
+                              {wxPending.createTask ? ' + 建待办' : ''}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </DetailSection>
+
+                  {/* Phase 2C: Phone Call Audio Transcription & 6-Dim Interview Summary Panel (Hidden via feature flag) */}
+                  {ENABLE_WHISPER_FEATURES && (
+                    <DetailSection
+                      icon={<Mic className="h-3.5 w-3.5" />}
+                      title="电话录音转写 / 6 维猎头访谈纪要"
+                      description={asrStatus?.activeBackendLabel || '上传通话录音或粘贴转写稿，提炼 6 维结构化访谈纪要。'}
+                      action={
+                        <>
+                          {asrStatus && (
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                                asrStatus.activeBackend === 'unavailable'
+                                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {asrStatus.activeBackend === 'unavailable'
+                                ? 'Whisper 未安装（支持贴文本提炼）'
+                                : `ASR 就绪：${asrStatus.activeBackend}`}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setAudioPanelOpen((v) => !v)}
+                            className="flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline"
+                          >
+                            {audioPanelOpen ? '收起' : '展开'}
+                            {audioPanelOpen ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </>
+                      }
+                    >
+                      {audioPanelOpen ? (
+                        <div className="space-y-3 text-xs">
+                          {/* Audio Dropzone */}
+                          <div
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const f = e.dataTransfer?.files?.[0];
+                              if (f) void handleAudioFileUpload(f);
+                            }}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-3.5"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-800">
+                                拖入或上传通话录音（支持 .m4a / .mp3 / .wav / .ogg / .webm，上限 100MB）
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-slate-500">
+                                自动调用本机 Whisper 或云端 ASR 转写并提炼 6 维访谈纪要
+                              </div>
+                            </div>
+                            <div>
+                              <input
+                                ref={audioFileInputRef}
+                                type="file"
+                                accept=".m4a,.mp3,.wav,.ogg,.webm,audio/*"
+                                onChange={(e) => void handleAudioFileUpload(e.target.files?.[0] || null)}
+                                className="hidden"
+                              />
+                              <button
+                                type="button"
+                                disabled={audioTranscribing}
+                                onClick={() => audioFileInputRef.current?.click()}
+                                className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                              >
+                                {audioTranscribing ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Upload className="h-3.5 w-3.5" />
+                                )}
+                                上传录音转写
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Direct Transcript Input */}
+                          <div className="space-y-2">
+                            <textarea
+                              rows={3}
+                              value={audioTranscriptInput}
+                              onChange={(e) => setAudioTranscriptInput(e.target.value)}
+                              placeholder="或者直接粘贴电话通话文字 / 外部语音转写稿，一键提炼 6 维结构化猎头访谈纪要..."
+                              className="w-full rounded-xl border border-slate-200 bg-slate-50/40 p-3 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+                            />
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                disabled={audioTranscribing || !audioTranscriptInput.trim()}
+                                onClick={handleSummarizeTranscriptText}
+                                className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                              >
+                                {audioTranscribing ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                )}
+                                提炼 6 维访谈纪要
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 6-Dimension Editable Cards */}
+                          {interviewDraft && (
+                            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 font-semibold text-slate-900">
+                                  <Sparkles className="h-3.5 w-3.5 text-blue-600" />
+                                  6 维猎头访谈纪要预览（可直接微调后落库）
+                                </span>
+                                <span className="rounded bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                                  {interviewDraft.mode === 'ai' ? 'AI 深度提炼' : '本地规则摘录'}
+                                </span>
+                              </div>
+
+                              {interviewDraft.audio_path && (
+                                <audio controls src={`/uploads/${interviewDraft.audio_path}`} className="h-9 w-full" />
+                              )}
+
+                              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                {(
+                                  [
+                                    ['motivation', '1. 核心动因（为什么看机会）'],
+                                    ['compensation', '2. 当前薪资包与底线期望'],
+                                    ['location_constraints', '3. 家庭 / 配偶 / 落户 / 城市约束'],
+                                    ['competing_processes', '4. 手头其他流程 / 竞品 Offer'],
+                                    ['key_achievements', '5. 学术 / 项目核心业绩数字'],
+                                    ['risks_and_next_action', '6. 核心风险点与下一步动作'],
+                                  ] as const
+                                ).map(([key, label]) => (
+                                  <div key={key} className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-700">{label}</label>
+                                    <textarea
+                                      rows={2}
+                                      value={interviewDraft.summary[key]}
+                                      onChange={(e) =>
+                                        setInterviewDraft({
+                                          ...interviewDraft,
+                                          summary: { ...interviewDraft.summary, [key]: e.target.value },
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs focus:border-blue-500 focus:outline-none"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+
+                              {/* Backfill + Follow-up Task Options */}
+                              <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5">
+                                <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+                                  <input
+                                    type="checkbox"
+                                    checked={interviewDraft.backfillProfile}
+                                    onChange={(e) =>
+                                      setInterviewDraft({ ...interviewDraft, backfillProfile: e.target.checked })
+                                    }
+                                    className="rounded border-slate-300"
+                                  />
+                                  自动将期望薪酬 / 意向城市 / 核心亮点 / 顾问备注回填至候选人档案
+                                </label>
+                                <div className="flex flex-wrap gap-1.5 pl-5 text-[10px] text-slate-500">
+                                  {interviewDraft.summary.extracted_salary_text && (
+                                    <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5">
+                                      薪酬：{interviewDraft.summary.extracted_salary_text}
+                                    </span>
+                                  )}
+                                  {interviewDraft.summary.extracted_location && (
+                                    <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5">
+                                      城市：{interviewDraft.summary.extracted_location}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <label className="flex cursor-pointer items-center gap-2 pt-1 font-medium text-slate-800">
+                                  <input
+                                    type="checkbox"
+                                    checked={interviewDraft.createTask}
+                                    onChange={(e) =>
+                                      setInterviewDraft({ ...interviewDraft, createTask: e.target.checked })
+                                    }
+                                    className="rounded border-slate-300"
+                                  />
+                                  <CalendarClock className="h-3.5 w-3.5 text-amber-600" />
+                                  将下一步动作一键转为待办提醒
+                                </label>
+                                {interviewDraft.createTask && (
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                                    <input
+                                      value={interviewDraft.taskTitle}
+                                      onChange={(e) =>
+                                        setInterviewDraft({ ...interviewDraft, taskTitle: e.target.value })
+                                      }
+                                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:col-span-7"
+                                    />
+                                    <input
+                                      type="datetime-local"
+                                      value={interviewDraft.taskDueAt}
+                                      onChange={(e) =>
+                                        setInterviewDraft({ ...interviewDraft, taskDueAt: e.target.value })
+                                      }
+                                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:col-span-5"
+                                    />
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setInterviewDraft(null)}
+                                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-slate-600 hover:bg-slate-50"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={applyingInterview}
+                                  onClick={handleApplyInterviewSummary}
+                                  className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                  {applyingInterview && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                                  保存纪要{interviewDraft.backfillProfile ? '并回填档案' : ''}
+                                  {interviewDraft.createTask ? ' + 建待办' : ''}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          支持拖入通话录音或粘贴转写稿，AI 提炼核心动因、薪酬期望、城市约束、竞品流程、核心业绩与风险动作 6 个维度。
+                        </p>
+                      )}
+                    </DetailSection>
+                  )}
+
+                  {/* Recommendations Pipeline */}
+                  <DetailSection
+                    id="candidate-recommendations"
+                    icon={<Briefcase className="h-3.5 w-3.5" />}
+                    title="已推荐客户与进展"
+                    description={
+                      (selected.recommendations || []).length > 0
+                        ? `共 ${(selected.recommendations || []).length} 条推荐记录，可直接推进阶段、更新反馈或发起新推荐。`
+                        : '尚未推荐至任何职位，可直接选择职位创建推荐，或前往「AI 交付」生成报告。'
+                    }
+                  >
+                    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/60 p-2.5">
+                      <select
+                        value={quickRecDemandId}
+                        onChange={(e) => setQuickRecDemandId(e.target.value ? Number(e.target.value) : '')}
+                        data-testid="quick-rec-demand-select"
+                        className="min-w-[200px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="">选择目标职位创建推荐...</option>
+                        {demands.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {[d.group_name, d.company_name, d.directions].filter(Boolean).join(' · ')}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={quickRecStage}
+                        onChange={(e) => setQuickRecStage(e.target.value)}
+                        aria-label="初始推进阶段"
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        {REC_STAGES.filter((s) => s !== '已淘汰').map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickCreateRecommendation()}
+                        disabled={quickRecSubmitting}
+                        data-testid="quick-rec-submit-btn"
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        {quickRecSubmitting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
+                        )}
+                        创建推荐
+                      </button>
+                    </div>
+
+                    {(selected.recommendations || []).length === 0 ? (
+                      <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-6 text-center text-xs text-slate-400">
+                        <span>暂无推荐记录</span>
+                        <button
+                          type="button"
+                          onClick={() => setDetailTab('delivery')}
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50"
+                        >
+                          前往 AI 交付生成报告并发起推荐
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {(selected.recommendations || []).map((rec) => {
+                          const nextStage = getNextStage(rec.stage);
+                          const busy = recActionId === rec.id;
+                          const isEditingRec = editingRecId === rec.id;
+                          return (
+                            <div
+                              key={rec.id}
+                              className="rounded-xl border border-slate-200/80 bg-slate-50/50 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-3 p-3">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
+                                    <span>
+                                      {rec.group_name ? `${rec.group_name} · ` : ''}
+                                      {rec.company_name}
+                                    </span>
+                                    {Boolean(rec.is_confidential) && (
+                                      <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />
+                                    )}
+                                    {rec.has_report && (
+                                      <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                                        已存报告
+                                      </span>
+                                    )}
+                                    <StatusBadge status={rec.stage} />
+                                  </div>
+                                  {(rec.directions || rec.match_reason) && (
+                                    <p className="mt-1 text-[11px] text-slate-500">
+                                      {[rec.directions, rec.match_reason].filter(Boolean).join(' · ')}
+                                    </p>
+                                  )}
+                                  {rec.interview_at && (
+                                    <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-blue-700">
+                                      <CalendarClock className="h-3 w-3" />
+                                      面试：{rec.interview_at}
+                                    </p>
+                                  )}
+                                  {rec.client_feedback && (
+                                    <p className="mt-1 whitespace-pre-wrap text-[11px] text-slate-600">
+                                      客户反馈：{rec.client_feedback}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                                  {nextStage && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleRecStageUpdate(rec, nextStage)}
+                                      title={`将推进阶段更新为「${nextStage}」`}
+                                      className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                      {busy ? '处理中...' : `推进 → ${nextStage}`}
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => {
+                                      setToolDemandId(rec.demand_id);
+                                      setDetailTab('delivery');
+                                      if (rec.is_confidential) setReportBlindMode(true);
+                                      setGeneratedOutput({
+                                        kind: 'report',
+                                        demandId: rec.demand_id,
+                                        recommendationId: rec.id,
+                                        title: `推荐报告存档 · ${rec.company_name}`,
+                                        content: rec.report_content || '',
+                                        warning: rec.no_ai_comment
+                                          ? '该客户要求评述部分禁止 AI 生成，请粘贴候选人原始自评后保存'
+                                          : undefined,
+                                      });
+                                    }}
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                                  >
+                                    {rec.has_report ? '查看/导出报告' : '写报告'}
+                                  </button>
+                                  <select
+                                    value={rec.stage}
+                                    disabled={busy}
+                                    aria-label="推荐阶段"
+                                    onChange={(e) => void handleRecStageUpdate(rec, e.target.value)}
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs disabled:opacity-50"
+                                  >
+                                    {REC_STAGES.map((s) => (
+                                      <option key={s} value={s}>
+                                        {s}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditRec(rec)}
+                                    title="编辑面试时间与反馈"
+                                    aria-label="编辑面试时间与反馈"
+                                    className={`rounded-lg border p-1.5 transition-colors ${
+                                      isEditingRec
+                                        ? 'border-blue-200 bg-blue-50 text-blue-700'
+                                        : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                                    }`}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleRecWithdraw(rec)}
+                                    title="撤回推荐"
+                                    aria-label="撤回推荐"
+                                    className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                              {isEditingRec && (
+                                <div className="space-y-2.5 border-t border-slate-200/70 bg-white p-3">
+                                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                                        预约面试时间
+                                      </label>
+                                      <input
+                                        type="datetime-local"
+                                        value={recEditForm.interview_at}
+                                        onChange={(e) =>
+                                          setRecEditForm({ ...recEditForm, interview_at: e.target.value })
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs tabular-nums"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                                        淘汰原因（阶段为「已淘汰」时填写）
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={recEditForm.reject_reason}
+                                        onChange={(e) =>
+                                          setRecEditForm({ ...recEditForm, reject_reason: e.target.value })
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                                      客户反馈
+                                    </label>
+                                    <textarea
+                                      rows={2}
+                                      value={recEditForm.client_feedback}
+                                      onChange={(e) =>
+                                        setRecEditForm({ ...recEditForm, client_feedback: e.target.value })
+                                      }
+                                      placeholder="如：客户已反馈，下周安排一面"
+                                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                                    />
+                                  </div>
+                                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                                        推进备注
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={recEditForm.notes}
+                                        onChange={(e) =>
+                                          setRecEditForm({ ...recEditForm, notes: e.target.value })
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                                        风险提示
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={recEditForm.risk_notes}
+                                        onChange={(e) =>
+                                          setRecEditForm({ ...recEditForm, risk_notes: e.target.value })
+                                        }
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingRecId(null)}
+                                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                                    >
+                                      取消
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={savingRecEdit}
+                                      onClick={() => void handleSaveRecEdit(rec)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                      {savingRecEdit ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Save className="h-3.5 w-3.5" />
+                                      )}
+                                      保存推进记录
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </DetailSection>
+
+                  {/* Activity Timeline: Multi-Image Grid + Audio Player + Collapsible 6D Interview Summary */}
+                  <DetailSection
+                    icon={<CalendarClock className="h-3.5 w-3.5" />}
+                    title="跟进时间轴"
+                    description={
+                      (selected.activities || []).length > 0
+                        ? `共 ${(selected.activities || []).length} 条跟进记录，按时间倒序展示。`
+                        : '暂无跟进记录，可在上方「微信沟通快录」中粘贴截图或输入纪要。'
+                    }
+                  >
+                    {(selected.activities || []).length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-6 text-center text-xs text-slate-400">
+                        暂无跟进记录
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {(selected.activities || []).map((act) => {
+                          const shotList =
+                            act.screenshots && act.screenshots.length > 0
+                              ? act.screenshots
+                              : act.screenshot_path
+                                ? [act.screenshot_path]
+                                : [];
+                          const shotUrls = shotList.map((p) => `/uploads/${p}`);
+                          const summary6d = act.structured_summary_obj;
+                          const isExpanded = Boolean(expandedActivityIds[act.id]);
+
+                          return (
+                            <div
+                              key={act.id}
+                              className="space-y-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs"
+                            >
+                              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                                <span className="flex items-center gap-1.5 font-medium text-slate-600">
+                                  {act.audio_path && <Volume2 className="h-3.5 w-3.5 text-blue-600" />}
+                                  {act.channel} · {act.activity_type}
+                                  {act.new_status ? ` → ${act.new_status}` : ''}
+                                  {shotUrls.length > 1 && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-blue-700">
+                                      {shotUrls.length} 图
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="tabular-nums">{act.created_at}</span>
+                              </div>
+
+                              {act.audio_path && (
+                                <div className="pt-0.5">
+                                  <audio controls src={`/uploads/${act.audio_path}`} className="h-9 w-full" />
+                                </div>
+                              )}
+
+                              {summary6d ? (
+                                <div className="space-y-2">
+                                  <div className="grid grid-cols-1 gap-1.5 text-[11px] sm:grid-cols-2">
+                                    <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                                      <span className="font-semibold text-blue-700">核心动因：</span>
+                                      <span className="text-slate-700">{summary6d.motivation || '—'}</span>
+                                    </div>
+                                    <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                                      <span className="font-semibold text-blue-700">薪酬期望：</span>
+                                      <span className="text-slate-700">{summary6d.compensation || '—'}</span>
+                                    </div>
+                                    <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                                      <span className="font-semibold text-blue-700">城市/家庭：</span>
+                                      <span className="text-slate-700">{summary6d.location_constraints || '—'}</span>
+                                    </div>
+                                    <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                                      <span className="font-semibold text-blue-700">竞品流程：</span>
+                                      <span className="text-slate-700">{summary6d.competing_processes || '—'}</span>
+                                    </div>
+                                    <div className="rounded-lg border border-slate-200/70 bg-white p-2">
+                                      <span className="font-semibold text-blue-700">核心业绩：</span>
+                                      <span className="text-slate-700">{summary6d.key_achievements || '—'}</span>
+                                    </div>
+                                    <div className="rounded-lg border border-amber-200/70 bg-amber-50/70 p-2">
+                                      <span className="font-semibold text-amber-800">风险/下一步：</span>
+                                      <span className="text-slate-700">{summary6d.risks_and_next_action || '—'}</span>
+                                    </div>
+                                  </div>
+                                  {act.transcript && (
+                                    <div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedActivityIds((prev) => ({ ...prev, [act.id]: !prev[act.id] }))
+                                        }
+                                        className="flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline"
+                                      >
+                                        {isExpanded ? (
+                                          <ChevronUp className="h-3 w-3" />
+                                        ) : (
+                                          <ChevronDown className="h-3 w-3" />
+                                        )}
+                                        {isExpanded
+                                          ? '收起完整转写原文'
+                                          : `展开完整转写原文（${act.transcript.length} 字）`}
+                                      </button>
+                                      {isExpanded && (
+                                        <div className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] leading-relaxed text-slate-600">
+                                          {act.transcript}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="whitespace-pre-wrap leading-relaxed text-slate-700">
+                                  {renderLinkifiedText(act.content)}
+                                </p>
+                              )}
+
+                              {shotUrls.length > 0 && (
+                                <div
+                                  className={
+                                    shotUrls.length === 1
+                                      ? 'pt-0.5'
+                                      : 'grid grid-cols-3 gap-2 pt-0.5 sm:grid-cols-4'
+                                  }
+                                >
+                                  {shotUrls.map((url, idx) => (
+                                    <img
+                                      key={idx}
+                                      src={url}
+                                      alt={`沟通截图 ${idx + 1}`}
+                                      onClick={() => setLightboxGallery({ images: shotUrls, index: idx })}
+                                      className={
+                                        shotUrls.length === 1
+                                          ? 'max-h-36 cursor-zoom-in rounded-lg border border-slate-200 bg-white object-contain transition-opacity hover:opacity-90'
+                                          : 'h-24 w-full cursor-zoom-in rounded-lg border border-slate-200 bg-white object-cover transition-opacity hover:opacity-90'
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </DetailSection>
+                </div>
+              )}
+
+              {detailTab === 'delivery' && (
+                <div className="space-y-4">
+                  {/* AI Assistant Tools & Word .docx Delivery Pipeline (Phase 2C) */}
+                  <DetailSection
+                    icon={<Sparkles className="h-3.5 w-3.5" />}
+                    title="目标职位与交付动作"
+                    description="先选择目标职位，再生成触达话术、AI 推荐报告，或一键发起推荐（自动执行重复推荐校验）。"
+                  >
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <label className="mb-1.5 block text-[11px] font-semibold text-slate-500">目标职位</label>
+                        <select
+                          value={toolDemandId}
+                          onChange={(e) => {
+                            const nextId = e.target.value ? Number(e.target.value) : '';
+                            setToolDemandId(nextId);
+                            setToolHintError('');
+                            const dem = demands.find((d) => d.id === nextId);
+                            if (dem?.is_confidential) {
+                              setReportBlindMode(true);
+                            }
+                          }}
+                          className={`w-full rounded-xl border bg-white px-3 py-2 text-xs ${
+                            toolHintError ? 'border-rose-400 ring-1 ring-rose-200' : 'border-slate-200'
+                          }`}
+                        >
+                          <option value="">请选择目标职位...</option>
+                          {demands.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.group_name ? `${d.group_name}-` : ''}
+                              {d.company_name} {d.is_confidential ? '[保密脱敏]' : ''}{' '}
+                              {d.no_ai_comment ? '[评述禁AI]' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {activeToolDemand && (activeToolDemand.is_confidential === 1 || activeToolDemand.no_ai_comment === 1) && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {activeToolDemand.is_confidential === 1 && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+                              <ShieldAlert className="h-3 w-3" />
+                              保密职位 · 已默认开启盲推脱敏
+                            </span>
+                          )}
+                          {activeToolDemand.no_ai_comment === 1 && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                              <FileWarning className="h-3 w-3" />
+                              评述禁 AI · 需粘贴候选人原始自评
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <button
+                          type="button"
+                          disabled={toolLoading}
+                          onClick={handleGenerateOutreach}
+                          className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          生成触达话术
+                        </button>
+                        <button
+                          type="button"
+                          disabled={toolLoading || !toolDemandId}
+                          title={!toolDemandId ? '请先选择目标职位' : undefined}
+                          onClick={handleGenerateReport}
+                          className="flex h-9 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          AI 撰写推荐报告
+                        </button>
+                        <button
+                          type="button"
+                          disabled={toolLoading || !toolDemandId}
+                          title={!toolDemandId ? '请先选择目标职位' : undefined}
+                          onClick={() => handleRecommendFromDrawer(false)}
+                          className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          推荐至该职位
+                        </button>
+                      </div>
+
+                      {toolHintError && (
+                        <div className="flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          {toolHintError}
+                        </div>
+                      )}
+
+                      {generatedOutput && (
+                        <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-slate-900">{generatedOutput.title}</span>
+                              {toolLoading && (
+                                <span className="inline-flex items-center gap-1.5 rounded-md bg-white px-2 py-0.5 text-[11px] font-medium tabular-nums text-blue-700">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  {toolPhase === 'connecting'
+                                    ? '连接模型中...'
+                                    : toolPhase === 'thinking'
+                                      ? '模型深度思考中...'
+                                      : '正在流式输出...'}
+                                  <span>{toolElapsed.toFixed(1)}s</span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {toolLoading ? (
+                                <button
+                                  onClick={() => streamAbortRef.current?.abort()}
+                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
+                                >
+                                  停止生成
+                                </button>
+                              ) : (
+                                <>
+                                  {generatedOutput.kind === 'report' && (
+                                    <button
+                                      disabled={savingReport || !generatedOutput.content.trim()}
+                                      onClick={handleSaveReport}
+                                      className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      {savingReport ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      ) : (
+                                        <Save className="h-3 w-3" />
+                                      )}
+                                      保存归档
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => copyText(generatedOutput.content, 'output', '生成内容')}
+                                    className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                                  >
+                                    {copiedKey === 'output' ? (
+                                      <Check className="h-3 w-3 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                    {copiedKey === 'output' ? '已复制' : '一键复制'}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {generatedOutput.warning && (
+                            <div className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                              <FileWarning className="h-3.5 w-3.5 shrink-0" />
+                              {generatedOutput.warning}
+                            </div>
+                          )}
+
+                          <textarea
+                            rows={generatedOutput.kind === 'report' ? 12 : 7}
+                            value={generatedOutput.content}
+                            readOnly={toolLoading}
+                            onChange={(e) =>
+                              setGeneratedOutput((prev) => (prev ? { ...prev, content: e.target.value } : prev))
+                            }
+                            placeholder={
+                              toolLoading ? '等待模型吐出首字...' : '可直接编辑内容，或粘贴候选人原始自评后保存归档'
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-800 focus:border-blue-500 focus:outline-none"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </DetailSection>
+
+                  <DetailSection
+                    icon={<Download className="h-3.5 w-3.5" />}
+                    title="Word 报告导出"
+                    description="选择报告模板与脱敏选项后导出 Word，或直接打印 / 保存为 PDF。"
+                    action={
+                      selectedDemandSavedRec ? (
+                        <button
+                          onClick={() =>
+                            setGeneratedOutput({
+                              kind: 'report',
+                              demandId: selectedDemandSavedRec.demand_id,
+                              recommendationId: selectedDemandSavedRec.id,
+                              title: `已存档推荐报告 · ${selectedDemandSavedRec.company_name}`,
+                              content: selectedDemandSavedRec.report_content || '',
+                              warning: selectedDemandSavedRec.no_ai_comment
+                                ? '该客户要求评述部分禁止 AI 生成，请确保评述栏为候选人原始自评'
+                                : undefined,
+                            })
+                          }
+                          className="text-[11px] font-medium text-blue-600 hover:underline"
+                        >
+                          载入已存档报告
+                        </button>
+                      ) : undefined
+                    }
+                  >
+                    <div className="space-y-3 text-xs">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1.5 block text-[11px] font-semibold text-slate-500">报告模板</label>
+                          <select
+                            value={selectedTemplateId}
+                            onChange={(e) => {
+                              const nextTplId = e.target.value ? Number(e.target.value) : '';
+                              setSelectedTemplateId(nextTplId);
+                              const tpl = reportTemplates.find((t) => t.id === nextTplId);
+                              if (tpl?.template_type === 'builtin_blind') {
+                                setReportBlindMode(true);
+                              }
+                            }}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                          >
+                            {reportTemplates.map((tpl) => (
+                              <option key={tpl.id} value={tpl.id}>
+                                {tpl.name}
+                                {tpl.template_type === 'custom_docx' ? ' [自定义]' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="mb-1.5 block text-[11px] font-semibold text-slate-500">脱敏选项</label>
+                          <label
+                            className={`flex h-[34px] cursor-pointer select-none items-center gap-2 rounded-xl border px-3 text-xs font-medium ${
+                              reportBlindMode
+                                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                : 'border-slate-200 bg-white text-slate-600'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={reportBlindMode}
+                              onChange={(e) => setReportBlindMode(e.target.checked)}
+                              className="rounded border-amber-400"
+                            />
+                            <EyeOff className="h-3.5 w-3.5 text-amber-700" />
+                            盲推脱敏（隐藏真名 / 联系方式 / 现公司）
+                          </label>
+                        </div>
+                      </div>
+
+                      {activeToolDemand?.is_confidential === 1 && (
+                        <div className="flex items-center gap-1.5 text-[11px] text-rose-700">
+                          <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                          当前目标职位标记为保密职位，已自动默认开启「盲推脱敏」（自动隐藏真名、联系方式与现公司名）。
+                        </div>
+                      )}
+
+                      {activeToolDemand?.no_ai_comment === 1 && (
+                        <div className="space-y-1.5 rounded-xl border border-amber-300 bg-amber-50 p-2.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900">
+                            <FileWarning className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            候选人原始自评（该职位红线：禁止 AI 改写，导出 Word 将原样置入评述专区）
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={candidateSelfComment}
+                            onChange={(e) => setCandidateSelfComment(e.target.value)}
+                            placeholder="请原样粘贴候选人本人撰写的自评内容..."
+                            className="w-full rounded-lg border border-amber-300 bg-white p-2 text-xs focus:border-amber-500 focus:outline-none"
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                        <button
+                          type="button"
+                          disabled={exportingDocx || !toolDemandId}
+                          title={!toolDemandId ? '请先在「目标职位与交付动作」中选择目标职位' : undefined}
+                          onClick={handleExportReportDocx}
+                          className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                        >
+                          {exportingDocx ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          导出 Word (.docx)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!toolDemandId}
+                          title={!toolDemandId ? '请先在「目标职位与交付动作」中选择目标职位' : undefined}
+                          onClick={handlePrintReportPdf}
+                          className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                          打印 / PDF
+                        </button>
+                        <span className="ml-auto text-[11px] text-slate-400">
+                          未选择目标职位时，导出与打印不可用
+                        </span>
+                      </div>
+                    </div>
+                  </DetailSection>
+                </div>
+              )}
             </div>
           )
         )}

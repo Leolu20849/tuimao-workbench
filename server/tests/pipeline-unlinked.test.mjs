@@ -86,6 +86,18 @@ test('Pipeline-1: GET /api/matching/pipeline 返回 unlinkedCandidates 并在绑
   assert.equal(cDeleted.status, 201);
   await apiFetch(`/api/candidates/${cDeleted.json.id}`, { method: 'DELETE' });
 
+  const cOnboarded = await apiFetch('/api/candidates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: '已入职无推荐',
+      status: '已入职',
+      highest_degree: '硕士',
+      university: '上海交通大学',
+    }),
+  });
+  assert.equal(cOnboarded.status, 201);
+
   // 2. Create a demand
   const demandRes = await apiFetch('/api/demands', {
     method: 'POST',
@@ -111,6 +123,7 @@ test('Pipeline-1: GET /api/matching/pipeline 返回 unlinkedCandidates 并在绑
   assert.ok(unlinkedIds1.includes(cInterview.json.id), '面试中未绑职位的候选人应出现在 unlinkedCandidates');
   assert.ok(!unlinkedIds1.includes(cTalking.json.id), '沟通中候选人不应出现在 unlinkedCandidates');
   assert.ok(!unlinkedIds1.includes(cDeleted.json.id), '软删除候选人不应出现在 unlinkedCandidates');
+  assert.ok(!unlinkedIds1.includes(cOnboarded.json.id), '已入职候选人不应出现在未关联在途提醒中');
 
   const unlinkedObj = pipe1.json.unlinkedCandidates.find((c) => c.id === cInterview.json.id);
   assert.equal(unlinkedObj.name, '林未绑');

@@ -281,7 +281,7 @@ matchingRouter.get('/pipeline', (req, res) => {
         c.updated_at
       FROM candidates c
       WHERE c.deleted_at IS NULL
-        AND c.status IN ('已推荐', '面试中', '谈薪中', 'Offer', '已入职')
+        AND c.status IN ('已推荐', '面试中', '谈薪中', 'Offer')
         AND NOT EXISTS (
           SELECT 1
           FROM recommendations r

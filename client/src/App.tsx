@@ -22,9 +22,12 @@ import { ToastProvider } from './components/ui';
 import { MatchingProvider, useMatching } from './components/MatchingContext';
 import { CommandPalette } from './components/CommandPalette';
 
+type CandidateTab = 'profile' | 'communication' | 'delivery';
+
 interface HashRoute {
   page: PageKey;
   entityId: number | null;
+  tab: CandidateTab | null;
 }
 
 const VALID_PAGES = new Set<PageKey>([
@@ -37,8 +40,15 @@ const VALID_PAGES = new Set<PageKey>([
 ]);
 
 function parseHashRoute(hashStr: string): HashRoute {
-  const cleaned = hashStr.replace(/^#\/?/, '').split('?')[0].trim();
-  if (!cleaned) return { page: 'dashboard', entityId: null };
+  const raw = hashStr.replace(/^#\/?/, '');
+  const [pathPart, queryPart = ''] = raw.split('?');
+  const cleaned = pathPart.trim();
+  let tab: CandidateTab | null = null;
+  if (queryPart) {
+    const t = new URLSearchParams(queryPart).get('tab');
+    if (t === 'profile' || t === 'communication' || t === 'delivery') tab = t;
+  }
+  if (!cleaned) return { page: 'dashboard', entityId: null, tab: null };
   const parts = cleaned.split('/').filter(Boolean);
   const rawPage = (parts[0] || 'dashboard') as PageKey;
   const page: PageKey = VALID_PAGES.has(rawPage) ? rawPage : 'dashboard';
@@ -47,12 +57,18 @@ function parseHashRoute(hashStr: string): HashRoute {
     const n = Number(parts[1]);
     if (Number.isInteger(n) && n > 0) entityId = n;
   }
-  return { page, entityId };
+  if (page !== 'candidates' || !entityId) tab = null;
+  return { page, entityId, tab };
 }
 
-function formatHashRoute(page: PageKey, entityId?: number | null): string {
+function formatHashRoute(
+  page: PageKey,
+  entityId?: number | null,
+  tab?: CandidateTab | null
+): string {
   if ((page === 'candidates' || page === 'demands') && entityId && entityId > 0) {
-    return `#/${page}/${entityId}`;
+    const suffix = page === 'candidates' && tab && tab !== 'profile' ? `?tab=${tab}` : '';
+    return `#/${page}/${entityId}${suffix}`;
   }
   return `#/${page}`;
 }
@@ -69,13 +85,17 @@ function AppShell() {
     'new-task' | 'upload-resume' | 'import-demands' | null
   >(null);
 
-  const navigate = useCallback((nextPage: PageKey, entityId: number | null = null) => {
-    const targetHash = formatHashRoute(nextPage, entityId);
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
-    }
-    setRoute({ page: nextPage, entityId });
-  }, []);
+  const navigate = useCallback(
+    (nextPage: PageKey, entityId: number | null = null, tab: CandidateTab | null = null) => {
+      const normalizedTab = nextPage === 'candidates' && entityId ? tab : null;
+      const targetHash = formatHashRoute(nextPage, entityId, normalizedTab);
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+      setRoute({ page: nextPage, entityId, tab: normalizedTab });
+    },
+    []
+  );
 
   // Ensure default hash exists & stay synced with browser Back/Forward and external deep links
   useEffect(() => {
@@ -153,8 +173,8 @@ function AppShell() {
   );
 
   const openCandidateDrawer = useCallback(
-    (candidateId: number) => {
-      navigate('candidates', candidateId);
+    (candidateId: number, section?: 'pipeline') => {
+      navigate('candidates', candidateId, section === 'pipeline' ? 'communication' : null);
     },
     [navigate]
   );
@@ -353,6 +373,7 @@ function AppShell() {
           <CandidatesPage
             onOpenMatchCandidate={openMatchCandidate}
             initialCandidateId={route.entityId}
+            initialTab={route.tab}
             initialOpenUpload={pendingQuickAction === 'upload-resume'}
             onConsumedQuickAction={() => setPendingQuickAction(null)}
             onSelectCandidateId={(id) => navigate('candidates', id)}

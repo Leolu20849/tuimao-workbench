@@ -213,6 +213,10 @@ export interface CandidateRecommendation {
   match_score: number | null;
   match_reason: string;
   risk_notes: string;
+  notes?: string;
+  interview_at?: string;
+  client_feedback?: string;
+  reject_reason?: string;
   report_content?: string;
   has_report?: boolean;
   company_name?: string;
