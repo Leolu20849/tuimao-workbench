@@ -324,6 +324,9 @@ export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
     email: candidate.email.trim(),
     wechat: candidate.wechat.trim(),
     summary: candidate.summary.trim(),
+    work_experience: (candidate.work_experience || []).filter(
+      (item) => item && (item.company || item.title || item.description)
+    ),
     source_url: candidate.url,
   };
 

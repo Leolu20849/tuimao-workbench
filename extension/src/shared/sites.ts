@@ -51,10 +51,10 @@ export function isNonProfileListingUrl(url: string | undefined | null, siteId: S
 
   if (siteId === 'linkedin') {
     if (pathname.includes('mock-linkedin')) return false;
-    if (/^\/in\/[^/]+/i.test(pathname) || /^\/talent\/profile\//i.test(pathname)) return false;
+    if (/^\/in\/[^/]+/i.test(pathname) || /^\/talent\/(?:.*\/)?profile\/[^/]+/i.test(pathname)) return false;
     return (
       trimmedPath === '/' ||
-      /^\/(feed|jobs|mynetwork|messaging|notifications|search|company|school|learning)\b/i.test(pathname)
+      /^\/(feed|jobs|mynetwork|messaging|notifications|search|company|school|learning|talent)\b/i.test(pathname)
     );
   }
 

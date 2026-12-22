@@ -1,3 +1,5 @@
+import type { WorkExperienceEntry } from './types.ts';
+
 /**
  * Pure text normalization & field parsing utilities shared by all site adapters.
  * Safe to run in both browser content scripts and Node unit tests.
@@ -641,7 +643,7 @@ function extractDateIntervalsFromText(text: string, referenceDate = new Date()):
 
   // 1. Numeric YYYY.MM - YYYY.MM / 至今 / Present
   const numMonthRe =
-    /(19[7-9]\d|20[0-2]\d)\s*[./年-]\s*(0?[1-9]|1[0-2])月?\s*[-~～至—–]+\s*(?:(至今|现在|目前|Present|Current|Now)|(19[7-9]\d|20[0-2]\d)\s*[./年-]\s*(0?[1-9]|1[0-2])月?)/gi;
+    /(19[7-9]\d|20[0-2]\d)\s*[./年-]\s*(1[0-2]|0?[1-9])月?\s*[-~～至—–]+\s*(?:(至今|现在|目前|Present|Current|Now)|(19[7-9]\d|20[0-2]\d)\s*[./年-]\s*(1[0-2]|0?[1-9])月?)/gi;
   for (const m of cleaned.matchAll(numMonthRe)) {
     const startIdx = toMonthIndex(Number(m[1]), Number(m[2]));
     const endIdx = m[3] ? nowIdx : toMonthIndex(Number(m[4]), Number(m[5]));
@@ -938,7 +940,7 @@ export function parseUniversity(text: string): string {
     .replace(/(?:学院路|大学路|大学城|高校园|科技园)/g, ' ');
 
   // Prefer explicit Chinese universities before colleges/departments
-  const cnUnivMatch = cleaned.match(/([\u4e00-\u9fa5]{2,10}?大学)/);
+  const cnUnivMatch = cleaned.match(/([\u4e00-\u9fa5]{2,16}?大学(?:[\u4e00-\u9fa5]{1,8}?分校)?)/);
   if (cnUnivMatch) {
     return cnUnivMatch[1];
   }
@@ -1143,4 +1145,336 @@ export function dedupeRepeatedText(input: string | null | undefined): string {
     out.push(normalized);
   }
   return out.join('\n');
+}
+
+
+const EN_MONTH_SRC =
+  'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?';
+const WORK_NUM_MONTH_DATE_RE =
+  /(19[7-9]\d|20[0-2]\d)\s*[./年-]\s*(1[0-2]|0?[1-9])\s*月?\s*[-~～至—–]+\s*(?:(至今|现在|目前|Present|Current|Now)|(19[7-9]\d|20[0-2]\d)\s*[./年-]\s*(1[0-2]|0?[1-9])\s*月?)/i;
+const WORK_EN_MONTH_DATE_RE = new RegExp(
+  `\\b(${EN_MONTH_SRC})\\.?\\s+(19[7-9]\\d|20[0-2]\\d)\\s*[-~～至—–]+\\s*(?:(Present|Current|Now|至今)|(${EN_MONTH_SRC})\\.?\\s+(19[7-9]\\d|20[0-2]\\d))`,
+  'i'
+);
+const WORK_YEAR_DATE_RE =
+  /(?<![./\d-])(19[7-9]\d|20[0-2]\d)\s*年?\s*[-~～至—–]+\s*(?:(至今|现在|目前|Present|Current|Now)|(19[7-9]\d|20[0-2]\d)\s*年?)(?![./\d-])/i;
+
+interface WorkDateRange {
+  start_date: string;
+  end_date: string;
+  matchText: string;
+}
+
+function formatWorkYearMonth(year: number, month?: number): string {
+  return month ? `${year}-${String(month).padStart(2, '0')}` : String(year);
+}
+
+function findWorkDateRange(text: string): WorkDateRange | null {
+  const cleaned = cleanText(text);
+  if (!cleaned) return null;
+  const num = cleaned.match(WORK_NUM_MONTH_DATE_RE);
+  if (num) {
+    return {
+      start_date: formatWorkYearMonth(Number(num[1]), Number(num[2])),
+      end_date: num[3] ? '至今' : formatWorkYearMonth(Number(num[4]), Number(num[5])),
+      matchText: num[0],
+    };
+  }
+  const en = cleaned.match(WORK_EN_MONTH_DATE_RE);
+  if (en) {
+    const startMonth = MONTH_MAP[(en[1] || '').toLowerCase().replace(/\.$/, '')] ?? 1;
+    const endMonth = en[4] ? MONTH_MAP[en[4].toLowerCase().replace(/\.$/, '')] ?? 12 : 12;
+    return {
+      start_date: formatWorkYearMonth(Number(en[2]), startMonth),
+      end_date: en[3] ? '至今' : formatWorkYearMonth(Number(en[5]), endMonth),
+      matchText: en[0],
+    };
+  }
+  const yr = cleaned.match(WORK_YEAR_DATE_RE);
+  if (yr) {
+    return {
+      start_date: formatWorkYearMonth(Number(yr[1])),
+      end_date: yr[2] ? '至今' : formatWorkYearMonth(Number(yr[3])),
+      matchText: yr[0],
+    };
+  }
+  return null;
+}
+
+const RECRUITER_LABEL_BOUNDARY =
+  '(?=\\s*(?:职位招聘状况|职位名称|职位简介|职位描述|招聘状况|公司名称|招聘日期|工作地点)\\s*|$)';
+
+function matchRecruiterSection(text: string, label: string): string[] {
+  const re = new RegExp(`${label}\\s*([\\s\\S]*?)${RECRUITER_LABEL_BOUNDARY}`, 'g');
+  return Array.from(text.matchAll(re)).map((m) => cleanInline(m[1]));
+}
+
+function parseRecruiterLabeledExperience(text: string): WorkExperienceEntry[] {
+  const titles = matchRecruiterSection(text, '职位名称')
+    .map((value) => cleanJobTitle(value))
+    .filter(Boolean);
+  if (titles.length === 0) return [];
+
+  const companies = matchRecruiterSection(text, '公司名称');
+  const dates = matchRecruiterSection(text, '招聘日期');
+  const locations = matchRecruiterSection(text, '工作地点');
+  const descriptions = matchRecruiterSection(text, '职位简介');
+
+  const prefix = text.split(/职位名称/)[0] || '';
+  const prefixCompany = cleanCompanyName(prefix);
+
+  const entries: WorkExperienceEntry[] = [];
+  for (let i = 0; i < titles.length; i++) {
+    const rawCompany = companies[i] ?? companies[0] ?? '';
+    let company = '';
+    let extra = '';
+    if (rawCompany) {
+      const segs = rawCompany
+        .split(/\s*[·•]\s*/)
+        .map((seg) => seg.trim())
+        .filter(Boolean);
+      company = cleanCompanyName(segs[0] || '');
+      extra = segs.slice(1).join(' · ');
+    }
+    if (!company) company = prefixCompany;
+    const range = findWorkDateRange(dates[i] ?? dates[0] ?? '');
+    const location = cleanInline(locations[i] ?? locations[0] ?? '');
+    const summary = cleanInline(descriptions[i] ?? '');
+    const descriptionParts = [
+      extra.slice(0, 80),
+      location ? `工作地点：${location.slice(0, 120)}` : '',
+      summary ? summary.slice(0, 240) : '',
+    ].filter(Boolean);
+    entries.push({
+      company: company.slice(0, 200),
+      title: titles[i].slice(0, 120),
+      start_date: range?.start_date || '',
+      end_date: range?.end_date || '',
+      description: descriptionParts.join('；'),
+    });
+  }
+  return entries;
+}
+
+function normalizeExperienceHeaderLine(line: string): string {
+  const segments = line
+    .split(/\s*[·•|｜]\s*/)
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+  if (
+    segments.length >= 2 &&
+    /(?:Full[- ]?time|Part[- ]?time|Contract|Intern(?:ship)?|Freelance|Self[- ]?employed|Temporary|Research Fellow|全职|兼职|实习|合同)/i.test(
+      segments.slice(1).join(' ')
+    )
+  ) {
+    return segments[0];
+  }
+  return line;
+}
+
+function parseSingleExperienceItem(
+  item: string,
+  order: 'company-first' | 'title-first'
+): WorkExperienceEntry[] {
+  const cleaned = dedupeRepeatedText(item);
+  if (!cleaned) return [];
+
+  if (/职位名称/.test(cleaned) && /(?:招聘日期|公司名称)/.test(cleaned)) {
+    const labeled = parseRecruiterLabeledExperience(cleaned);
+    if (labeled.length > 0) return labeled;
+  }
+
+  const lines = cleaned
+    .split('\n')
+    .map((line) => cleanInline(line))
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const dateLineIdx = lines.findIndex((line) => findWorkDateRange(line) !== null);
+  const dateRange =
+    dateLineIdx >= 0 ? findWorkDateRange(lines[dateLineIdx]) : findWorkDateRange(cleaned);
+
+  let headerLines: string[] = [];
+  let descLines: string[] = [];
+  let leftoverMeta = '';
+
+  if (dateLineIdx >= 0) {
+    const dateLine = lines[dateLineIdx];
+    const range = findWorkDateRange(dateLine);
+    leftoverMeta = cleanInline(
+      dateLine
+        .replace(range?.matchText || '', ' ')
+        .replace(/[·•|｜]/g, ' ')
+        .replace(/\b\d+(?:\.\d+)?\s*(?:yrs?|years?|mos?|months?)\b/gi, ' ')
+        .replace(/\d{1,2}\s*年(?:\s*\d{1,2}\s*个月)?/g, ' ')
+        .replace(/\d{1,2}\s*个月/g, ' ')
+    );
+    headerLines = lines.slice(0, dateLineIdx);
+    descLines = lines.slice(dateLineIdx + 1);
+    if (headerLines.length === 0) {
+      headerLines = [leftoverMeta];
+      leftoverMeta = '';
+    }
+  } else if (
+    lines.length >= 2 &&
+    lines[1].length <= 60 &&
+    !/[。！？]/.test(lines[1]) &&
+    (looksLikeCompanyName(lines[1]) || !looksLikeJobTitle(lines[1]))
+  ) {
+    headerLines = lines.slice(0, 2);
+    descLines = lines.slice(2);
+  } else {
+    headerLines = [lines[0]];
+    descLines = lines.slice(1);
+  }
+
+  const cleanedHeaders = headerLines.map((line) => cleanInline(line)).filter(Boolean);
+  let company = '';
+  let title = '';
+
+  if (cleanedHeaders.length >= 2) {
+    const first = normalizeExperienceHeaderLine(cleanedHeaders[0]);
+    const second = normalizeExperienceHeaderLine(cleanedHeaders[1]);
+    const firstLooksCompany = looksLikeCompanyName(first);
+    const secondLooksCompany = looksLikeCompanyName(second);
+    if (secondLooksCompany && !firstLooksCompany) {
+      company = cleanCompanyName(second);
+      title = cleanJobTitle(first);
+    } else if (firstLooksCompany && !secondLooksCompany) {
+      company = cleanCompanyName(first);
+      title = cleanJobTitle(second);
+    } else if (order === 'company-first') {
+      const parsed = parseCompanyTitleBlock(cleanedHeaders.join('\n'), 'company-first');
+      company = parsed.company || cleanCompanyName(first);
+      title = parsed.title || cleanJobTitle(second);
+    } else {
+      const parsed = parseCompanyTitleBlock(cleanedHeaders.join('\n'), 'title-first');
+      company = parsed.company || cleanCompanyName(second);
+      title = parsed.title || cleanJobTitle(first);
+    }
+  } else if (cleanedHeaders.length === 1) {
+    const parsed = parseCompanyTitleBlock(cleanedHeaders[0], order);
+    company = parsed.company;
+    title = parsed.title;
+  }
+
+  if (!company && !title) return [];
+
+  const finalDescLines = [...descLines];
+  if (leftoverMeta) finalDescLines.push(`工作地点：${leftoverMeta.slice(0, 120)}`);
+  const description = cleanText(finalDescLines.join('\n')).slice(0, 1000);
+
+  return [
+    {
+      company: company.slice(0, 200),
+      title: title.slice(0, 120),
+      start_date: dateRange?.start_date || '',
+      end_date: dateRange?.end_date || '',
+      description,
+    },
+  ];
+}
+
+function extractWorkSectionLines(text: string, limit = 80): string[] {
+  const lines = cleanText(text)
+    .split('\n')
+    .map((line) => cleanInline(line))
+    .filter(Boolean);
+  const out: string[] = [];
+  let collecting = false;
+  for (const line of lines) {
+    if (!collecting) {
+      if (WORK_SECTION_HEADING_RE.test(line)) {
+        collecting = true;
+        continue;
+      }
+      const inlineRest = line.match(WORK_SECTION_INLINE_HEADING_RE)?.[1];
+      if (inlineRest) {
+        const rest = cleanInline(inlineRest);
+        if (rest && !OTHER_SECTION_HEADING_RE.test(rest)) {
+          out.push(rest);
+          collecting = true;
+        }
+      }
+      continue;
+    }
+    if (
+      OTHER_SECTION_HEADING_RE.test(line) ||
+      WORK_SECTION_HEADING_RE.test(line) ||
+      WORK_SECTION_INLINE_HEADING_RE.test(line)
+    ) {
+      break;
+    }
+    out.push(line);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export function parseWorkExperienceFromText(
+  text: string | null | undefined,
+  opts: { order?: 'company-first' | 'title-first'; limit?: number } = {}
+): WorkExperienceEntry[] {
+  const order = opts.order || 'company-first';
+  const lines = extractWorkSectionLines(text || '', 80);
+  if (lines.length === 0) return [];
+
+  const dateIdxs: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (findWorkDateRange(lines[i])) dateIdxs.push(i);
+  }
+
+  const items: string[] = [];
+  if (dateIdxs.length === 0) {
+    items.push(lines.join('\n'));
+  } else {
+    const starts: number[] = [];
+    for (let k = 0; k < dateIdxs.length; k++) {
+      const dateIdx = dateIdxs[k];
+      const prevDateIdx = k > 0 ? dateIdxs[k - 1] : -1;
+      let start = dateIdx;
+      let taken = 0;
+      for (let j = dateIdx - 1; j > prevDateIdx && taken < 2; j--) {
+        const line = lines[j];
+        const cleanedLine = cleanInline(line);
+        const descLike =
+          isWorkBlockMetaOrDescLine(line) ||
+          WORK_DESC_PREFIX_RE.test(cleanedLine) ||
+          WORK_DESC_SENTENCE_RE.test(cleanedLine) ||
+          cleanedLine.length > 56;
+        if (descLike) break;
+        start = j;
+        taken++;
+      }
+      starts.push(start);
+    }
+    for (let k = 0; k < dateIdxs.length; k++) {
+      const itemStart = starts[k];
+      const itemEnd = k + 1 < dateIdxs.length ? starts[k + 1] : lines.length;
+      const block = lines.slice(itemStart, itemEnd);
+      if (block.length > 0) items.push(block.join('\n'));
+    }
+  }
+
+  return parseWorkExperienceItems(items, { order, limit: opts.limit });
+}
+
+export function parseWorkExperienceItems(
+  items: string[],
+  opts: { order?: 'company-first' | 'title-first'; limit?: number } = {}
+): WorkExperienceEntry[] {
+  const order = opts.order || 'title-first';
+  const limit = opts.limit ?? 12;
+  const out: WorkExperienceEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    for (const entry of parseSingleExperienceItem(item, order)) {
+      const key = `${entry.company.toLowerCase()}|${entry.title.toLowerCase()}|${entry.start_date}|${entry.end_date}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(entry);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
 }

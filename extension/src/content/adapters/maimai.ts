@@ -14,6 +14,8 @@ import {
   parseSalary,
   parseUniversity,
   parseWechat,
+  parseWorkExperienceFromText,
+  parseWorkExperienceItems,
   parseWorkYears,
   stripCandidateNameNoise,
   truncateRawText,
@@ -29,12 +31,24 @@ import {
 
 export interface MaimaiSnapshot {
   url?: string;
+  pageTitle?: string;
   nameText: string;
   headlineText: string;
+  workItems?: string[];
   eduItems: string[];
   introText: string;
   selectionText: string;
   bodyText: string;
+}
+
+function deriveNameFromPageTitle(pageTitle: string | undefined): string {
+  const cleaned = cleanInline(pageTitle || '');
+  if (!cleaned) return '';
+  const candidate = cleaned
+    .replace(/^【([^】]{1,40})】.*$/, '$1')
+    .replace(/\s*[_\-—–|｜]\s*(?:脉脉|人脉|职业档案|个人主页|个人简介|MAIMAI).*$/i, '')
+    .trim();
+  return stripCandidateNameNoise(candidate);
 }
 
 function splitMaimaiHeadline(headline: string): { company: string; title: string } {
@@ -62,9 +76,12 @@ export function parseMaimaiSnapshot(snap: MaimaiSnapshot): PartialCandidateField
   const cleanedSelection = cleanText(snap.selectionText);
   const cleanedBody = cleanText(snap.bodyText);
   const eduText = snap.eduItems.map((t) => cleanInline(t)).filter(Boolean).join('\n');
+  const workItems = (snap.workItems || []).map((t) => cleanText(t)).filter(Boolean);
+  const workText = workItems.join('\n');
   const allText = [
     cleanedSelection,
     cleanInline(snap.headlineText),
+    workText,
     eduText,
     cleanText(snap.introText),
     cleanedBody,
@@ -72,15 +89,31 @@ export function parseMaimaiSnapshot(snap: MaimaiSnapshot): PartialCandidateField
     .filter(Boolean)
     .join('\n');
 
-  const name = stripCandidateNameNoise(snap.nameText);
+  let name = stripCandidateNameNoise(snap.nameText);
+  if (!name) name = deriveNameFromPageTitle(snap.pageTitle);
   let { company, title } = splitMaimaiHeadline(snap.headlineText);
   if (!company && !title) {
-    const fallbackLine = cleanedBody.match(/(?:现就职于|就职于|当前公司)[:：\s]*([^\n]{3,60})/);
+    const fallbackLine = cleanedBody.match(
+      /(?:现就职于|就职于|当前公司|目前公司|所在公司)[:：\s]*([^\n]{3,60})/
+    );
     if (fallbackLine) {
       const parsed = splitMaimaiHeadline(fallbackLine[1]);
       company = parsed.company;
       title = parsed.title;
     }
+  }
+
+  let work_experience = parseWorkExperienceItems(workItems, { order: 'company-first' });
+  if (work_experience.length === 0) {
+    work_experience = parseWorkExperienceFromText(cleanedBody, { order: 'company-first' });
+  }
+  if (work_experience.length > 0) {
+    if (!company && work_experience[0].company) company = work_experience[0].company;
+    if (!title && work_experience[0].title) title = work_experience[0].title;
+  } else if (company || title) {
+    work_experience = [
+      { company, title, start_date: '', end_date: '', description: '' },
+    ];
   }
 
   const selectionUsed = Boolean(cleanedSelection);
@@ -94,7 +127,8 @@ export function parseMaimaiSnapshot(snap: MaimaiSnapshot): PartialCandidateField
     university: parseUniversity(eduText) || parseUniversity(allText),
     age: parseAge(allText),
     work_years:
-      parseWorkYears(allText) ?? estimateYearsFromDateRanges([snap.introText, cleanedBody]),
+      parseWorkYears(allText) ??
+      estimateYearsFromDateRanges([snap.introText, workText, cleanedBody]),
     overseas_years: parseOverseasYears(allText),
     expected_salary: parseSalary(allText),
     location: parseLocation(allText),
@@ -102,6 +136,7 @@ export function parseMaimaiSnapshot(snap: MaimaiSnapshot): PartialCandidateField
     email: parseEmail(allText),
     wechat: parseWechat(allText),
     summary: cleanInline(snap.introText).slice(0, 500),
+    work_experience,
     raw_text: truncateRawText(rawSource),
     selectionUsed,
     fontObfuscationDetected: hasFontObfuscation(snap.bodyText),
@@ -124,9 +159,10 @@ export function parseMaimaiSnapshot(snap: MaimaiSnapshot): PartialCandidateField
 
 export const maimaiAdapter: SiteAdapter = {
   extract(ctx: AdapterContext): PartialCandidateFields {
-    const { doc, url, selectionText, bodyText } = ctx;
+    const { doc, url, title, selectionText, bodyText } = ctx;
     const snap: MaimaiSnapshot = {
       url,
+      pageTitle: title,
       nameText: queryFirstText(doc, [
         '.contact-name',
         '.profile-name',
@@ -143,6 +179,21 @@ export const maimaiAdapter: SiteAdapter = {
         '[class*="headline"]',
         '[class*="position"]',
       ]),
+      workItems: queryAllTexts(
+        doc,
+        [
+          '.work-experience-item',
+          '.work-exp-item',
+          '.work-item',
+          '.career-item',
+          '[class*="work-experience"] [class*="item"]',
+          '[class*="work-experience"] li',
+          '[class*="work-exp"] [class*="item"]',
+          '[class*="career"] [class*="item"]',
+          '[class*="experience"] [class*="item"]',
+        ],
+        8
+      ),
       eduItems: queryAllTexts(
         doc,
         [

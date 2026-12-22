@@ -17,6 +17,7 @@ import {
   parseUniversity,
   parseWechat,
   parseWorkYears,
+  parseWorkExperienceItems,
   parseCompanyTitleBlock,
   extractFirstExperienceFromText,
   stripCandidateNameNoise,
@@ -25,7 +26,7 @@ import { querySectionItemTexts } from '../src/content/types.ts';
 import { parseBossSnapshot } from '../src/content/adapters/boss.ts';
 import { parseLiepinSnapshot } from '../src/content/adapters/liepin.ts';
 import { parseMaimaiSnapshot } from '../src/content/adapters/maimai.ts';
-import { parseLinkedinSnapshot } from '../src/content/adapters/linkedin.ts';
+import { parseLinkedinSnapshot, linkedinAdapter } from '../src/content/adapters/linkedin.ts';
 import { parseScholarSnapshot } from '../src/content/adapters/scholar.ts';
 import { parseGenericSnapshot } from '../src/content/adapters/generic.ts';
 
@@ -448,6 +449,171 @@ test('shared company/title parser keeps hyphenated English names and parses flat
   assert.equal(bossNoSpace.title, '高级算法工程师');
 });
 
+test('parseLinkedinSnapshot parses LinkedIn Recruiter (Talent Solutions) profile DOM text', () => {
+  const result = parseLinkedinSnapshot({
+    url: 'https://www.linkedin.com/talent/hire/1244749338/manage/all/profile/AEMAACRe8I4BUO40PdWTaBDIzzlu_YWEG5Wonk8?project=1244749338',
+    pageTitle: '待联系-LQ | LinkedIn Talent Solutions',
+    nameText: 'Li-Yang Chen',
+    headlineText: 'Analog/Mixed-Signal IC Design Engineer',
+    locationText: '· 洛杉矶地区',
+    currentCompanyText: 'AMD',
+    latestEducationText: '· University of California, Los Angeles',
+    experienceItems: [
+      'AMD 5 年 7 个月\n职位名称 Senior Member of Technical Staff, Silicon design engineer\n招聘日期 2023年7月 - 现在\n工作地点 美国 加利福尼亚 圣荷西\n职位名称 Member of Technical Staff, Silicon design engineer\n招聘日期 2021年6月 - 2023年7月\n工作地点 美国 加利福尼亚 圣荷西',
+      '职位名称 Intern\n公司名称 Cadence Design Systems · 实习\n招聘日期 2019年6月 - 2019年9月\n工作地点 San Jose, CA',
+    ],
+    educationItems: [
+      '学校名称 美国加州大学洛杉矶分校 学位名称 Doctor of Philosophy - PhD 专业名称 Electrical and Electronics Engineering 在读时间 2016年 - 2021年',
+      '学校名称 台湾大学 学位名称 Master\'s degree 专业名称 Electonics Engineering 在读时间 2012年 - 2015年',
+      '学校名称 清华大学 学位名称 Bachelor\'s degree 专业名称 Physics 在读时间 2008年 - 2012年',
+    ],
+    aboutText: '',
+    selectionText: '',
+    bodyText:
+      '来自: 待联系-LQ 分页 退出档案视图 Li-Yang Chen 3 度人脉 Analog/Mixed-Signal IC Design Engineer\n最近动态\n我司正在为该职位招聘，有意向请联系 手机 18003173527 邮箱 liqi.rc@ciic.com.cn 微信 recruiter_liqi 期望薪资 80k',
+  });
+
+  assert.equal(result.isProfileDetected, true);
+  assert.equal(result.name, 'Li-Yang Chen');
+  assert.equal(result.current_title, 'Analog/Mixed-Signal IC Design Engineer');
+  assert.equal(result.current_company, 'AMD');
+  assert.equal(result.location, '洛杉矶地区');
+  assert.equal(result.university, '美国加州大学洛杉矶分校 / 台湾大学');
+  assert.equal(result.degree, '博士');
+  assert.ok(typeof result.work_years === 'number' && result.work_years >= 5);
+  assert.ok(typeof result.overseas_years === 'number' && result.overseas_years >= 10);
+  assert.equal(result.phone, '');
+  assert.equal(result.email, '');
+  assert.equal(result.wechat, '');
+
+  const work = result.work_experience || [];
+  assert.equal(work.length, 3);
+  assert.equal(work[0].company, 'AMD');
+  assert.equal(work[0].title, 'Senior Member of Technical Staff, Silicon design engineer');
+  assert.equal(work[0].start_date, '2023-07');
+  assert.equal(work[0].end_date, '至今');
+  assert.equal(work[1].start_date, '2021-06');
+  assert.equal(work[1].end_date, '2023-07');
+  assert.equal(work[2].company, 'Cadence Design Systems');
+  assert.equal(work[2].title, 'Intern');
+});
+
+test('Recruiter labeled experience strips section labels from title and keeps job summary', () => {
+  const raw = [
+    'AMD 5 年 7 个月',
+    '职位名称 Senior Member of Technical Staff, Silicon design engineer',
+    '职位招聘状况 全职',
+    '招聘日期 2023年7月 - 现在 3 年 6 个月',
+    '工作地点 美国 加利福尼亚 圣荷西',
+    '职位简介 224-Gb/s Tx - micro-architecture, DAC-based Driver',
+    '职位名称 Member of Technical Staff, Silicon design engineer',
+    '职位招聘状况 全职',
+    '招聘日期 2021年6月 - 2023年7月 2 年 2 个月',
+    '工作地点 美国 加利福尼亚 圣荷西',
+    '职位简介 224-Gb/s Tx in 7nm CMOS',
+  ].join(' ');
+
+  const work = parseWorkExperienceItems([raw], { order: 'title-first' });
+  assert.equal(work.length, 2);
+  assert.equal(work[0].company, 'AMD');
+  assert.equal(work[0].title, 'Senior Member of Technical Staff, Silicon design engineer');
+  assert.equal(work[0].start_date, '2023-07');
+  assert.equal(work[0].end_date, '至今');
+  assert.ok(work[0].description?.includes('工作地点：美国 加利福尼亚 圣荷西'));
+  assert.ok(work[0].description?.includes('224-Gb/s Tx - micro-architecture'));
+  assert.ok(!/职位名称|职位招聘状况|招聘状况/.test(work[0].title));
+  assert.equal(work[1].title, 'Member of Technical Staff, Silicon design engineer');
+  assert.equal(work[1].start_date, '2021-06');
+  assert.equal(work[1].end_date, '2023-07');
+  assert.ok(work[1].description?.includes('224-Gb/s Tx in 7nm CMOS'));
+});
+
+test('LinkedIn Recruiter page title never becomes candidate name', () => {
+  const result = parseLinkedinSnapshot({
+    url: 'https://www.linkedin.com/talent/hire/1244749338/manage/all/profile/AEMAACRe8I4BUO40PdWTaBDIzzlu_YWEG5Wonk8?project=1244749338',
+    pageTitle: '待联系-LQ | LinkedIn Talent Solutions',
+    nameText: '',
+    headlineText: 'Analog/Mixed-Signal IC Design Engineer',
+    locationText: '洛杉矶地区',
+    currentCompanyText: 'AMD',
+    experienceItems: [],
+    educationItems: [],
+    aboutText: '',
+    selectionText: '',
+    bodyText: '来自: 待联系-LQ 分页 退出档案视图\nLi-Yang Chen\n3 度人脉\nAnalog/Mixed-Signal IC Design Engineer',
+  });
+
+  assert.equal(result.isProfileDetected, true);
+  assert.equal(result.name, 'Li-Yang Chen');
+  assert.notEqual(result.name, '待联系-LQ');
+});
+
+test('linkedinAdapter extracts LinkedIn Recruiter (Talent Solutions) DOM selectors', () => {
+  const mkEl = (text: string): any => ({
+    innerText: text,
+    textContent: text,
+    contains(target: any) {
+      return target === this;
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    parentElement: null,
+  });
+  const selectorMap: Record<string, any[]> = {
+    '[data-test-profile-background-card] [data-test-group-position-list-container]': [
+      mkEl('AMD 5 年 7 个月 职位名称 Senior Member of Technical Staff, Silicon design engineer 2023年7月 - 现在'),
+    ],
+    '[data-test-profile-background-card] [data-test-position-list-container]': [
+      mkEl('职位名称 Intern 公司名称 Cadence Design Systems 2019年6月 - 2019年9月'),
+    ],
+    '[data-test-education-card] [data-test-education-item]': [
+      mkEl('学校名称 美国加州大学洛杉矶分校 学位名称 Doctor of Philosophy - PhD 2016年 - 2021年'),
+      mkEl('学校名称 清华大学 学位名称 Bachelor\'s degree 2008年 - 2012年'),
+    ],
+    '[data-test-profile-topcard-wrapper] [data-test-row-lockup-full-name]': [mkEl('Li-Yang Chen')],
+    '[data-test-profile-topcard-wrapper] [data-test-row-lockup-headline]': [
+      mkEl('Analog/Mixed-Signal IC Design Engineer'),
+    ],
+    '[data-test-profile-topcard-wrapper] [data-test-row-lockup-location]': [mkEl('· 洛杉矶地区')],
+    '[data-test-profile-topcard-wrapper] [data-test-topcard-condensed-lockup-current-employer]': [mkEl('AMD')],
+    '[data-test-profile-topcard-wrapper] [data-test-latest-education]': [
+      mkEl('· University of California, Los Angeles'),
+    ],
+  };
+  const fakeDoc: any = {
+    querySelector(sel: string) {
+      return selectorMap[sel]?.[0] ?? null;
+    },
+    querySelectorAll(sel: string) {
+      return selectorMap[sel] ?? [];
+    },
+  };
+
+  const extracted = linkedinAdapter.extract({
+    doc: fakeDoc,
+    url: 'https://www.linkedin.com/talent/hire/1244749338/manage/all/profile/AEMAACRe8I4BUO40PdWTaBDIzzlu_YWEG5Wonk8?project=1244749338',
+    title: '待联系-LQ | LinkedIn Talent Solutions',
+    selectionText: '',
+    bodyText: '来自: 待联系-LQ 分页 Li-Yang Chen 3 度人脉 Analog/Mixed-Signal IC Design Engineer',
+    site: {
+      siteId: 'linkedin',
+      channel: 'linkedin',
+      label: '领英 LinkedIn',
+      shortLabel: '领英',
+      source: '领英',
+      badgeTone: 'sky',
+    },
+  });
+
+  assert.equal(extracted.isProfileDetected, true);
+  assert.equal(extracted.name, 'Li-Yang Chen');
+  assert.equal(extracted.current_title, 'Analog/Mixed-Signal IC Design Engineer');
+  assert.equal(extracted.current_company, 'AMD');
+  assert.equal(extracted.location, '洛杉矶地区');
+  assert.equal(extracted.university, '美国加州大学洛杉矶分校 / 清华大学');
+  assert.equal(extracted.degree, '博士');
+});
+
 test('LinkedIn full-English candidate falls back to page title and body sections', () => {
   const bodyLines = [
     'Skip to main content',
@@ -491,6 +657,14 @@ test('LinkedIn full-English candidate falls back to page title and body sections
   assert.equal(result.degree, '硕士');
   assert.ok(result.location?.includes('San Francisco'));
   assert.ok(result.summary?.includes('recommendation systems'));
+  assert.equal(result.work_experience?.length, 2);
+  assert.equal(result.work_experience?.[0].company, 'Google');
+  assert.equal(result.work_experience?.[0].title, 'Staff Software Engineer');
+  assert.equal(result.work_experience?.[0].start_date, '2022-01');
+  assert.equal(result.work_experience?.[0].end_date, '至今');
+  assert.equal(result.work_experience?.[1].company, 'Meta AI');
+  assert.equal(result.work_experience?.[1].start_date, '2019-06');
+  assert.equal(result.work_experience?.[1].end_date, '2021-12');
 });
 
 test('LinkedIn parses modern title-first experience blocks and hyphenated English names', () => {
@@ -507,6 +681,7 @@ test('LinkedIn parses modern title-first experience blocks and hyphenated Englis
         'NVIDIA · Full-time',
         'NVIDIA · Full-time',
         'Jul 2022 - Present · 3 yrs',
+        'Lead AI infra architecture.',
       ].join('\n'),
     ],
     educationItems: [
@@ -523,6 +698,12 @@ test('LinkedIn parses modern title-first experience blocks and hyphenated Englis
   assert.equal(result.university, 'Stanford University');
   assert.equal(result.degree, '博士');
   assert.ok(typeof result.overseas_years === 'number' && result.overseas_years >= 3);
+  assert.equal(result.work_experience?.length, 1);
+  assert.equal(result.work_experience?.[0].company, 'NVIDIA');
+  assert.equal(result.work_experience?.[0].title, 'Staff AI Infra Architect');
+  assert.equal(result.work_experience?.[0].start_date, '2022-07');
+  assert.equal(result.work_experience?.[0].end_date, '至今');
+  assert.ok(result.work_experience?.[0].description?.includes('Lead AI infra architecture.'));
 });
 
 test('Liepin fills name, current company, and title from page title, multiline items, and body fallback', () => {
@@ -543,6 +724,11 @@ test('Liepin fills name, current company, and title from page title, multiline i
   assert.equal(fromItem.name, '林女士');
   assert.equal(fromItem.current_company, '商汤科技');
   assert.equal(fromItem.current_title, '高级研发经理');
+  assert.equal(fromItem.work_experience?.length, 1);
+  assert.equal(fromItem.work_experience?.[0].company, '商汤科技');
+  assert.equal(fromItem.work_experience?.[0].title, '高级研发经理');
+  assert.equal(fromItem.work_experience?.[0].start_date, '2022-01');
+  assert.equal(fromItem.work_experience?.[0].end_date, '至今');
 
   const fromBody = parseLiepinSnapshot({
     url: 'https://lpt.liepin.com/resume/detail/456',
@@ -569,6 +755,11 @@ test('Liepin fills name, current company, and title from page title, multiline i
   assert.equal(fromBody.name, '王女士');
   assert.equal(fromBody.current_company, '字节跳动');
   assert.equal(fromBody.current_title, '高级算法工程师');
+  assert.equal(fromBody.work_experience?.length, 1);
+  assert.equal(fromBody.work_experience?.[0].company, '字节跳动');
+  assert.equal(fromBody.work_experience?.[0].title, '高级算法工程师');
+  assert.equal(fromBody.work_experience?.[0].start_date, '2021-03');
+  assert.equal(fromBody.work_experience?.[0].end_date, '至今');
 });
 
 test('BOSS fills current company and title from flattened items, section fallback, and labels', () => {
@@ -589,6 +780,11 @@ test('BOSS fills current company and title from flattened items, section fallbac
   assert.equal(fromFlatItem.name, '陈先生');
   assert.equal(fromFlatItem.current_company, '腾讯');
   assert.equal(fromFlatItem.current_title, '高级算法工程师');
+  assert.equal(fromFlatItem.work_experience?.length, 1);
+  assert.equal(fromFlatItem.work_experience?.[0].company, '腾讯');
+  assert.equal(fromFlatItem.work_experience?.[0].title, '高级算法工程师');
+  assert.equal(fromFlatItem.work_experience?.[0].start_date, '2021-03');
+  assert.equal(fromFlatItem.work_experience?.[0].end_date, '至今');
 
   const fromSection = parseBossSnapshot({
     url: 'https://www.zhipin.com/web/boss/recommend',
@@ -617,6 +813,11 @@ test('BOSS fills current company and title from flattened items, section fallbac
   assert.equal(fromSection.name, '陈先生');
   assert.equal(fromSection.current_company, '华为技术有限公司');
   assert.equal(fromSection.current_title, '首席算法专家');
+  assert.equal(fromSection.work_experience?.length, 1);
+  assert.equal(fromSection.work_experience?.[0].company, '华为技术有限公司');
+  assert.equal(fromSection.work_experience?.[0].title, '首席算法专家');
+  assert.equal(fromSection.work_experience?.[0].start_date, '2021-03');
+  assert.equal(fromSection.work_experience?.[0].end_date, '至今');
 
   const fromLabels = parseBossSnapshot({
     url: 'https://www.zhipin.com/web/boss/recommend',
@@ -635,6 +836,141 @@ test('BOSS fills current company and title from flattened items, section fallbac
   assert.equal(fromLabels.name, '陈先生');
   assert.equal(fromLabels.current_company, '字节跳动');
   assert.equal(fromLabels.current_title, '资深架构师');
+});
+
+test('BOSS, Maimai, Scholar, and Generic adapters parse multi-role work sections from body text', () => {
+  const bossBody = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/recommend',
+    pageTitle: 'BOSS直聘',
+    nameText: '',
+    baseTags: ['35岁', '9年经验', '博士'],
+    expectTexts: [],
+    workItems: [],
+    eduItems: [],
+    summaryText: '',
+    selectionText: '',
+    bodyText: [
+      '推荐牛人',
+      '陈先生 刚刚活跃',
+      '35岁 9年经验 博士',
+      '工作经历',
+      '华为技术有限公司',
+      '首席算法专家',
+      '2021.03 - 至今',
+      '负责大模型架构设计与算法研发',
+      '腾讯科技',
+      '高级工程师',
+      '2018.06 - 2021.12',
+      '参与推荐系统优化',
+      '教育经历',
+      '清华大学 博士',
+    ].join('\n'),
+  });
+  assert.equal(bossBody.current_company, '华为技术有限公司');
+  assert.equal(bossBody.current_title, '首席算法专家');
+  assert.equal(bossBody.work_experience?.length, 2);
+  assert.equal(bossBody.work_experience?.[0].description, '负责大模型架构设计与算法研发');
+  assert.equal(bossBody.work_experience?.[1].company, '腾讯科技');
+  assert.equal(bossBody.work_experience?.[1].title, '高级工程师');
+  assert.equal(bossBody.work_experience?.[1].start_date, '2018-06');
+  assert.equal(bossBody.work_experience?.[1].end_date, '2021-12');
+
+  const maimaiFromItems = parseMaimaiSnapshot({
+    url: 'https://maimai.cn/web/maimai_provider_new/profile_detail?',
+    pageTitle: '周工 - 脉脉',
+    nameText: '周工',
+    headlineText: '字节跳动 · 资深分布式系统专家',
+    workItems: [
+      '字节跳动\n资深分布式系统专家\n2022.03 - 至今\n负责调度系统',
+      '腾讯科技\n后端工程师\n2019.07 - 2022.02',
+    ],
+    eduItems: ['浙江大学 · 硕士'],
+    introText: '',
+    selectionText: '',
+    bodyText: '杭州 字节跳动 浙江大学 硕士',
+  });
+  assert.equal(maimaiFromItems.work_experience?.length, 2);
+  assert.equal(maimaiFromItems.work_experience?.[0].company, '字节跳动');
+  assert.equal(maimaiFromItems.work_experience?.[0].start_date, '2022-03');
+  assert.equal(maimaiFromItems.work_experience?.[1].company, '腾讯科技');
+  assert.equal(maimaiFromItems.work_experience?.[1].end_date, '2022-02');
+
+  const maimaiFromBody = parseMaimaiSnapshot({
+    url: 'https://maimai.cn/web/maimai_provider_new/profile_detail?',
+    pageTitle: '吴同学 - 脉脉',
+    nameText: '',
+    headlineText: '',
+    workItems: [],
+    eduItems: ['中国科学技术大学 博士'],
+    introText: '',
+    selectionText: '',
+    bodyText: [
+      '吴同学',
+      '工作经历',
+      '华为技术有限公司',
+      '昇腾编译器专家',
+      '2021.03 - 至今',
+      '负责编译器优化',
+      '中科院计算所',
+      '助理研究员',
+      '2018.07 - 2021.02',
+    ].join('\n'),
+  });
+  assert.equal(maimaiFromBody.name, '吴同学');
+  assert.equal(maimaiFromBody.current_company, '华为技术有限公司');
+  assert.equal(maimaiFromBody.current_title, '昇腾编译器专家');
+  assert.equal(maimaiFromBody.work_experience?.length, 2);
+  assert.equal(maimaiFromBody.work_experience?.[1].company, '中科院计算所');
+
+  const scholarFromBody = parseScholarSnapshot({
+    url: 'https://www.tsinghua.edu.cn/faculty/li.html',
+    pageTitle: '李明 - 清华大学',
+    nameText: '李明',
+    affiliationText: '清华大学 计算机系 教授',
+    interestTags: [],
+    paperTitles: [],
+    metaDescription: '',
+    selectionText: '',
+    bodyText: [
+      '工作经历',
+      '清华大学',
+      '教授',
+      '2020.08 - 至今',
+      '斯坦福大学',
+      '博士后',
+      '2018.09 - 2020.07',
+    ].join('\n'),
+  });
+  assert.equal(scholarFromBody.work_experience?.length, 2);
+  assert.equal(scholarFromBody.work_experience?.[0].company, '清华大学');
+  assert.equal(scholarFromBody.work_experience?.[0].title, '教授');
+  assert.equal(scholarFromBody.work_experience?.[1].company, '斯坦福大学');
+  assert.equal(scholarFromBody.work_experience?.[1].end_date, '2020-07');
+
+  const genericFromBody = parseGenericSnapshot({
+    url: 'https://blog.example.org/resume',
+    pageTitle: '个人简介',
+    h1Text: '周明',
+    selectionText: '',
+    bodyText: [
+      '姓名：周明',
+      '工作经历',
+      '智谱AI',
+      '大模型预训练负责人',
+      '2022.04 - 至今',
+      '负责预训练框架',
+      '教育经历',
+      '清华大学 博士，10年工作经验',
+    ].join('\n'),
+  });
+  assert.equal(genericFromBody.name, '周明');
+  assert.equal(genericFromBody.current_company, '智谱AI');
+  assert.equal(genericFromBody.current_title, '大模型预训练负责人');
+  assert.equal(genericFromBody.work_experience?.length, 1);
+  assert.equal(genericFromBody.work_experience?.[0].company, '智谱AI');
+  assert.equal(genericFromBody.work_experience?.[0].title, '大模型预训练负责人');
+  assert.equal(genericFromBody.work_experience?.[0].start_date, '2022-04');
+  assert.equal(genericFromBody.work_experience?.[0].end_date, '至今');
 });
 
 test('company/title parser ignores descriptions, industry lines, locations, and keeps research orgs intact', () => {

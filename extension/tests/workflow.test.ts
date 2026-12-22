@@ -40,6 +40,9 @@ const SAMPLE_CANDIDATE: ExtractedCandidate = {
   expected_salary: '80-100万',
   location: '北京',
   summary: '大模型与具身智能方向',
+  work_experience: [
+    { company: '某头部研究院', title: '高级研究员', start_date: '2021-03', end_date: '至今' },
+  ],
   raw_text: '张博士，清华大学博士，海外3年工作经验...',
   selectionUsed: false,
   fontObfuscationDetected: false,
@@ -110,6 +113,7 @@ test('buildRadarPayload and buildCapturePayload build protocol-compliant payload
   assert.equal(structuredReq.generateOutreachForDemandId, 9);
   assert.equal(structuredReq.data?.degree, '博士');
   assert.equal(structuredReq.data?.highest_degree, '博士');
+  assert.deepEqual(structuredReq.data?.work_experience, SAMPLE_CANDIDATE.work_experience);
 
   const shotReq = buildCapturePayload({
     mode: 'screenshot',

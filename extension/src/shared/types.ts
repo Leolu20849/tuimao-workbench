@@ -20,6 +20,14 @@ export interface SiteInfo {
   badgeTone: 'teal' | 'orange' | 'blue' | 'sky' | 'indigo' | 'slate';
 }
 
+export interface WorkExperienceEntry {
+  company: string;
+  title: string;
+  start_date?: string;
+  end_date?: string;
+  description?: string;
+}
+
 export interface ExtractedCandidate {
   url: string;
   source: string;
@@ -40,6 +48,7 @@ export interface ExtractedCandidate {
   expected_salary: string;
   location: string;
   summary: string;
+  work_experience?: WorkExperienceEntry[];
   raw_text: string;
   selectionUsed: boolean;
   fontObfuscationDetected: boolean;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Briefcase,
   Camera,
   ChevronDown,
   ChevronUp,
@@ -90,6 +91,7 @@ export function ProfileFormCard({
     'w-full rounded-md border border-slate-200/90 bg-slate-50/50 focus:bg-white px-2 py-1 text-[12px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-colors';
 
   const isNonProfilePage = candidate.isProfileDetected === false;
+  const workExperience = candidate.work_experience || [];
 
   return (
     <section className="animate-fade-in bg-white rounded-xl border border-slate-200/85 shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-3 space-y-2.5">
@@ -366,6 +368,55 @@ export function ProfileFormCard({
                 className={inputClass}
               />
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* Recognized work experience */}
+      <div className="rounded-lg border border-slate-200/80 bg-slate-50/50 px-2.5 py-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500">
+            <Briefcase className="w-3 h-3 text-slate-400" />
+            <span>工作经历</span>
+          </span>
+          <span className="text-[10px] text-slate-400 tabular-nums">
+            {workExperience.length > 0 ? `识别 ${workExperience.length} 段` : '未识别'}
+          </span>
+        </div>
+        {workExperience.length > 0 ? (
+          <div className="space-y-1.5">
+            {workExperience.map((exp, idx) => {
+              const dates = [exp.start_date, exp.end_date].filter(Boolean).join(' - ');
+              return (
+                <div
+                  key={`${exp.company}-${exp.title}-${idx}`}
+                  className="rounded-md border border-slate-200/70 bg-white px-2 py-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-medium text-slate-800 truncate">
+                        {exp.company || '未识别公司'}
+                      </div>
+                      <div className="text-[10.5px] text-slate-600 truncate">
+                        {exp.title || '未识别职位'}
+                      </div>
+                    </div>
+                    {dates && (
+                      <span className="shrink-0 text-[10px] text-slate-400 tabular-nums">{dates}</span>
+                    )}
+                  </div>
+                  {exp.description && (
+                    <div className="mt-0.5 text-[10px] leading-snug text-slate-500 whitespace-pre-line line-clamp-2">
+                      {exp.description}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="text-[10.5px] text-slate-400">
+            当前页面未识别到工作经历，可切换「全文AI解析」或「截屏视觉」提取。
           </div>
         )}
       </div>

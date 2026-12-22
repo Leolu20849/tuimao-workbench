@@ -33,7 +33,16 @@
   ],
   "host_permissions": [
     "http://127.0.0.1:3888/*",
-    "http://localhost:3888/*"
+    "http://localhost:3888/*",
+    "*://*.zhipin.com/*",
+    "*://*.liepin.com/*",
+    "*://*.maimai.cn/*",
+    "*://*.linkedin.com/*",
+    "*://scholar.google.com/*",
+    "*://scholar.google.com.hk/*",
+    "*://scholar.google.co.uk/*",
+    "*://*.edu/*",
+    "*://*.edu.cn/*"
   ],
   "content_scripts": [
     {

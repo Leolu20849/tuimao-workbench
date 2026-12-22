@@ -13,6 +13,7 @@ import {
   parseSalary,
   parseUniversity,
   parseWechat,
+  parseWorkExperienceFromText,
   parseWorkYears,
   stripCandidateNameNoise,
   truncateRawText,
@@ -55,6 +56,12 @@ export function parseGenericSnapshot(snap: GenericSnapshot): PartialCandidateFie
   const titleMatch = primaryText.match(/(?:当前职位|职位|职务|头衔|现任)[:：\s]*([^\n,，|｜]{2,40})/);
   if (titleMatch) current_title = cleanJobTitle(titleMatch[1]);
 
+  const bodyWork = parseWorkExperienceFromText(primaryText, { order: 'company-first' });
+  if (bodyWork.length > 0) {
+    if (!current_company && bodyWork[0].company) current_company = bodyWork[0].company;
+    if (!current_title && bodyWork[0].title) current_title = bodyWork[0].title;
+  }
+
   const baseFields: PartialCandidateFields = {
     name,
     current_company,
@@ -70,6 +77,20 @@ export function parseGenericSnapshot(snap: GenericSnapshot): PartialCandidateFie
     email: parseEmail(primaryText),
     wechat: parseWechat(primaryText),
     summary: cleanInline(cleanedSelection).slice(0, 300),
+    work_experience:
+      bodyWork.length > 0
+        ? bodyWork
+        : current_company || current_title
+          ? [
+              {
+                company: current_company,
+                title: current_title,
+                start_date: '',
+                end_date: '',
+                description: '',
+              },
+            ]
+          : [],
     raw_text: truncateRawText(primaryText),
     selectionUsed,
     fontObfuscationDetected: hasFontObfuscation(primaryText),

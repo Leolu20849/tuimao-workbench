@@ -20,12 +20,15 @@ import {
   parseSalary,
   parseUniversity,
   parseWechat,
+  parseWorkExperienceFromText,
+  parseWorkExperienceItems,
   parseWorkYears,
   stripCandidateNameNoise,
   truncateRawText,
 } from '../../shared/parsers.ts';
 import {
   evaluateProfileDetection,
+  queryAllTexts,
   queryAncestorText,
   queryFirstText,
   querySectionItemTexts,
@@ -40,6 +43,8 @@ export interface LinkedinSnapshot {
   nameText: string;
   headlineText: string;
   locationText: string;
+  currentCompanyText?: string;
+  latestEducationText?: string;
   experienceItems: string[];
   educationItems: string[];
   aboutText: string;
@@ -133,6 +138,9 @@ function parseLinkedinHeadline(headline: string): { title: string; company: stri
 function deriveNameFromPageTitle(pageTitle: string | undefined): string {
   const cleaned = cleanInline(pageTitle || '');
   if (!cleaned) return '';
+  if (/(?:LinkedIn\s+Talent\s+Solutions|LinkedIn\s+Recruiter|领英企业招聘帐号|领英人才解决方案)/i.test(cleaned)) {
+    return '';
+  }
   const stripped = cleaned
     .replace(/^\(\d+\)\s*/, '')
     .replace(/\s*[|｜\-–—•·]\s*(?:LinkedIn|领英)\s*$/i, '')
@@ -233,12 +241,17 @@ const OVERSEAS_LOCATION_HINTS =
 export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateFields {
   const cleanedSelection = cleanText(snap.selectionText);
   const cleanedBody = cleanText(snap.bodyText);
-  const experienceItems = snap.experienceItems
-    .map((item) => dedupeRepeatedText(item))
-    .filter(Boolean);
-  const educationItems = snap.educationItems
-    .map((item) => dedupeRepeatedText(item))
-    .filter(Boolean);
+  const isRecruiterProfile = /linkedin\.com\/talent\//i.test(snap.url || '');
+  const normalizeItem = (item: string): string => {
+    const deduped = dedupeRepeatedText(item);
+    return isRecruiterProfile ? deduped.replace(/\s*\n+\s*/g, ' ').trim() : deduped;
+  };
+  const experienceItems = snap.experienceItems.map(normalizeItem).filter(Boolean);
+  const educationItems = snap.educationItems.map(normalizeItem).filter(Boolean);
+  let work_experience = parseWorkExperienceItems(experienceItems, { order: 'title-first' });
+  if (work_experience.length === 0 && !isRecruiterProfile) {
+    work_experience = parseWorkExperienceFromText(cleanedBody, { order: 'title-first' });
+  }
   const expText = experienceItems.join('\n');
   const eduText = educationItems.join('\n');
 
@@ -268,6 +281,8 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     cleanInline(snap.nameText),
     headlineSource,
     cleanInline(snap.locationText),
+    cleanInline(snap.currentCompanyText),
+    cleanInline(snap.latestEducationText),
     expText,
     eduText,
     cleanText(aboutRaw),
@@ -278,7 +293,7 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
 
   const { title, company } = parseLinkedinHeadline(headlineSource);
   let current_title = title;
-  let current_company = company;
+  let current_company = cleanCompanyName(snap.currentCompanyText || '') || company;
 
   if (experienceItems.length > 0) {
     const parsedFirst = parseCompanyTitleBlock(experienceItems[0], 'title-first');
@@ -290,6 +305,14 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     if (!current_company && fromSection.company) current_company = fromSection.company;
     if (!current_title && fromSection.title) current_title = fromSection.title;
   }
+  if (work_experience.length > 0) {
+    if (!current_company && work_experience[0].company) current_company = work_experience[0].company;
+    if (!current_title && work_experience[0].title) current_title = work_experience[0].title;
+  } else if (current_company || current_title) {
+    work_experience = [
+      { company: current_company, title: current_title, start_date: '', end_date: '', description: '' },
+    ];
+  }
 
   const eduSchools: string[] = [];
   for (const item of educationItems) {
@@ -300,7 +323,11 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     }
   }
   let university =
-    eduSchools.length > 0 ? eduSchools.join(' / ') : parseUniversity(eduText) || parseUniversity(allText);
+    eduSchools.length > 0
+      ? eduSchools.join(' / ')
+      : parseUniversity(eduText) ||
+        parseUniversity(cleanPunctuation(snap.latestEducationText || '')) ||
+        parseUniversity(allText);
   if (!university && educationItems.length > 0) {
     const firstEduLine = educationItems[0].split(/\n|·/)[0];
     if (firstEduLine && firstEduLine.trim().length >= 3) {
@@ -319,8 +346,26 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     }
   }
 
-  const work_years = parseWorkYears(allText) ?? estimateYearsFromExperience(experienceItems);
-  let overseas_years = parseOverseasYears(allText);
+  const selectionUsed = Boolean(cleanedSelection);
+  const rawSource = selectionUsed ? cleanedSelection : cleanedBody;
+  const analysisText = isRecruiterProfile
+    ? [
+        cleanedSelection,
+        cleanInline(snap.nameText),
+        headlineSource,
+        cleanInline(snap.locationText),
+        cleanInline(snap.currentCompanyText),
+        cleanInline(snap.latestEducationText),
+        expText,
+        eduText,
+        cleanText(aboutRaw),
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : allText;
+
+  const work_years = parseWorkYears(analysisText) ?? estimateYearsFromExperience(experienceItems);
+  let overseas_years = parseOverseasYears(analysisText);
   if (
     overseas_years === null &&
     work_years !== null &&
@@ -330,8 +375,6 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     overseas_years = work_years;
   }
 
-  const selectionUsed = Boolean(cleanedSelection);
-  const rawSource = selectionUsed ? cleanedSelection : cleanedBody;
   const location =
     cleanPunctuation(snap.locationText).slice(0, 60) ||
     parseLocation(cleanedBody.split('\n').slice(0, 30).join('\n'));
@@ -341,17 +384,18 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
     current_company,
     current_title,
     location,
-    degree: parseDegree(eduText) || parseDegree(headlineSource) || parseDegree(allText),
+    degree: parseDegree(eduText) || parseDegree(headlineSource) || parseDegree(analysisText),
     university,
     work_years,
     overseas_years,
-    age: parseAge(allText),
-    expected_salary: parseSalary(allText),
-    phone: parsePhone(allText),
-    email: parseEmail(allText),
-    wechat: parseWechat(allText),
+    age: parseAge(analysisText),
+    expected_salary: parseSalary(analysisText),
+    phone: parsePhone(analysisText),
+    email: parseEmail(analysisText),
+    wechat: parseWechat(analysisText),
     summary: cleanInline(aboutRaw || headlineSource).slice(0, 500),
-    raw_text: truncateRawText(rawSource),
+    work_experience,
+    raw_text: truncateRawText(isRecruiterProfile ? analysisText : rawSource),
     selectionUsed,
     fontObfuscationDetected: false,
   };
@@ -374,48 +418,69 @@ export function parseLinkedinSnapshot(snap: LinkedinSnapshot): PartialCandidateF
 export const linkedinAdapter: SiteAdapter = {
   extract(ctx: AdapterContext): PartialCandidateFields {
     const { doc, url, title, selectionText, bodyText } = ctx;
-    const experienceItems = querySectionItemTexts(
+    const recruiterExperienceItems = queryAllTexts(
       doc,
       [
-        '#experience',
-        'section[id="experience"]',
-        'section[id*="experience"]',
-        '[data-view-name="profile-experience"]',
-        'section.experience-section',
-      ],
-      [
-        '#experience ~ .pvs-list__outer-container > ul > li',
-        '#experience ~ div li.pvs-list__paged-list-item',
-        'section[id*="experience"] li',
-        'section.experience-section li',
-        '[data-view-name="profile-experience"] li',
-        '[data-view-name="profile-experience"] [data-view-name="profile-component-entity"]',
+        '[data-test-profile-background-card] [data-test-group-position-list-container]',
+        '[data-test-profile-background-card] [data-test-position-list-container]',
       ],
       6
     );
-    const educationItems = querySectionItemTexts(
+    const recruiterEducationItems = queryAllTexts(
       doc,
-      [
-        '#education',
-        'section[id="education"]',
-        'section[id*="education"]',
-        '[data-view-name="profile-education"]',
-        'section.education-section',
-      ],
-      [
-        '#education ~ .pvs-list__outer-container > ul > li',
-        '#education ~ div li.pvs-list__paged-list-item',
-        'section[id*="education"] li',
-        'section.education-section li',
-        '[data-view-name="profile-education"] li',
-        '[data-view-name="profile-education"] [data-view-name="profile-component-entity"]',
-      ],
+      ['[data-test-education-card] [data-test-education-item]'],
       6
     );
+    const experienceItems =
+      recruiterExperienceItems.length > 0
+        ? recruiterExperienceItems
+        : querySectionItemTexts(
+            doc,
+            [
+              '#experience',
+              'section[id="experience"]',
+              'section[id*="experience"]',
+              '[data-view-name="profile-experience"]',
+              'section.experience-section',
+            ],
+            [
+              '#experience ~ .pvs-list__outer-container > ul > li',
+              '#experience ~ div li.pvs-list__paged-list-item',
+              'section[id*="experience"] li',
+              'section.experience-section li',
+              '[data-view-name="profile-experience"] li',
+              '[data-view-name="profile-experience"] [data-view-name="profile-component-entity"]',
+            ],
+            6
+          );
+    const educationItems =
+      recruiterEducationItems.length > 0
+        ? recruiterEducationItems
+        : querySectionItemTexts(
+            doc,
+            [
+              '#education',
+              'section[id="education"]',
+              'section[id*="education"]',
+              '[data-view-name="profile-education"]',
+              'section.education-section',
+            ],
+            [
+              '#education ~ .pvs-list__outer-container > ul > li',
+              '#education ~ div li.pvs-list__paged-list-item',
+              'section[id*="education"] li',
+              'section.education-section li',
+              '[data-view-name="profile-education"] li',
+              '[data-view-name="profile-education"] [data-view-name="profile-component-entity"]',
+            ],
+            6
+          );
     const snap: LinkedinSnapshot = {
       url,
       pageTitle: title,
       nameText: queryFirstText(doc, [
+        '[data-test-profile-topcard-wrapper] [data-test-row-lockup-full-name]',
+        '[data-test-topcard-condensed] [data-test-row-lockup-full-name]',
         'main h1.text-heading-xlarge',
         '.pv-text-details__left-panel h1',
         '[data-view-name="profile-top-card"] h1',
@@ -429,6 +494,8 @@ export const linkedinAdapter: SiteAdapter = {
         'h1',
       ]),
       headlineText: queryFirstText(doc, [
+        '[data-test-profile-topcard-wrapper] [data-test-row-lockup-headline]',
+        '[data-test-topcard-condensed] [data-test-row-lockup-headline]',
         '.pv-text-details__left-panel .text-body-medium',
         'main .text-body-medium.break-words',
         '.pv-text-details__left-panel .text-body-medium.break-words',
@@ -440,6 +507,8 @@ export const linkedinAdapter: SiteAdapter = {
         '[data-anonymize="headline"]',
       ]),
       locationText: queryFirstText(doc, [
+        '[data-test-profile-topcard-wrapper] [data-test-row-lockup-location]',
+        '[data-test-topcard-condensed] [data-test-row-lockup-location]',
         '.pv-text-details__left-panel .text-body-small.inline',
         'main span.text-body-small.inline.t-black--light',
         '[data-view-name="profile-top-card"] .text-body-small.inline',
@@ -447,6 +516,14 @@ export const linkedinAdapter: SiteAdapter = {
         '.pv-text-details__left-panel .text-body-small',
         'main .text-body-small.inline',
         '[data-anonymize="location"]',
+      ]),
+      currentCompanyText: queryFirstText(doc, [
+        '[data-test-profile-topcard-wrapper] [data-test-topcard-condensed-lockup-current-employer]',
+        '[data-test-topcard-condensed] [data-test-topcard-condensed-lockup-current-employer]',
+      ]),
+      latestEducationText: queryFirstText(doc, [
+        '[data-test-profile-topcard-wrapper] [data-test-latest-education]',
+        '[data-test-topcard-condensed] [data-test-latest-education]',
       ]),
       experienceItems,
       educationItems,

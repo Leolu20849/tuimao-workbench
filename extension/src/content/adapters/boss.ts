@@ -17,6 +17,8 @@ import {
   parseSalary,
   parseUniversity,
   parseWechat,
+  parseWorkExperienceFromText,
+  parseWorkExperienceItems,
   parseWorkYears,
   stripCandidateNameNoise,
   truncateRawText,
@@ -102,6 +104,10 @@ export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
   const combinedEdu = snap.eduItems.map((t) => cleanText(t)).filter(Boolean).join('\n');
   const workItems = snap.workItems.map((t) => cleanText(t)).filter(Boolean);
   const combinedWork = workItems.join('\n');
+  let work_experience = parseWorkExperienceItems(workItems, { order: 'company-first' });
+  if (work_experience.length === 0) {
+    work_experience = parseWorkExperienceFromText(cleanedBody, { order: 'company-first' });
+  }
   const allText = [
     cleanedSelection,
     combinedBase,
@@ -176,6 +182,14 @@ export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
     if (!current_company && fromSection.company) current_company = fromSection.company;
     if (!current_title && fromSection.title) current_title = fromSection.title;
   }
+  if (work_experience.length > 0) {
+    if (!current_company && work_experience[0].company) current_company = work_experience[0].company;
+    if (!current_title && work_experience[0].title) current_title = work_experience[0].title;
+  } else if (current_company || current_title) {
+    work_experience = [
+      { company: current_company, title: current_title, start_date: '', end_date: '', description: '' },
+    ];
+  }
 
   const selectionUsed = Boolean(cleanedSelection);
   const rawSource = selectionUsed ? cleanedSelection : cleanedBody;
@@ -195,6 +209,7 @@ export function parseBossSnapshot(snap: BossSnapshot): PartialCandidateFields {
     email: parseEmail(allText),
     wechat: parseWechat(allText),
     summary: cleanInline(snap.summaryText).slice(0, 500),
+    work_experience,
     raw_text: truncateRawText(rawSource),
     selectionUsed,
     fontObfuscationDetected: hasFontObfuscation(snap.bodyText),

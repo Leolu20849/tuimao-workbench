@@ -93,6 +93,7 @@ export function extractCandidateFromPage(
     expected_salary: partial.expected_salary ?? '',
     location: partial.location ?? '',
     summary: partial.summary ?? '',
+    work_experience: partial.work_experience ?? [],
     raw_text: partial.raw_text ?? (selectionText || bodyText),
     selectionUsed,
     fontObfuscationDetected: Boolean(partial.fontObfuscationDetected),

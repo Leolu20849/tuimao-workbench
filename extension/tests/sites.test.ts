@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   detectSiteFromUrl,
   getChannelCheckinLabel,
@@ -110,6 +111,15 @@ test('isNonProfileListingUrl distinguishes feed/search pages from single-profile
   assert.equal(isNonProfileListingUrl('https://www.linkedin.com/feed/', 'linkedin'), true);
   assert.equal(isNonProfileListingUrl('https://www.linkedin.com/search/results/people/', 'linkedin'), true);
   assert.equal(isNonProfileListingUrl('https://www.linkedin.com/in/wei-zhang/', 'linkedin'), false);
+  assert.equal(
+    isNonProfileListingUrl(
+      'https://www.linkedin.com/talent/hire/1244749338/manage/all/profile/AEMAACRe8I4BUO40PdWTaBDIzzlu_YWEG5Wonk8?project=1244749338',
+      'linkedin'
+    ),
+    false
+  );
+  assert.equal(isNonProfileListingUrl('https://www.linkedin.com/talent/hire/1244749338/manage/all', 'linkedin'), true);
+  assert.equal(isNonProfileListingUrl('https://www.linkedin.com/talent/profile/abc123/', 'linkedin'), false);
   assert.equal(isNonProfileListingUrl('http://127.0.0.1:3888/mock-linkedin.html?profile=new', 'linkedin'), false);
 
   assert.equal(isNonProfileListingUrl('https://www.zhipin.com/web/boss/index', 'boss'), true);
@@ -123,4 +133,20 @@ test('isNonProfileListingUrl distinguishes feed/search pages from single-profile
 
   assert.equal(isNonProfileListingUrl('https://scholar.google.com/scholar?q=llm', 'scholar'), true);
   assert.equal(isNonProfileListingUrl('https://scholar.google.com/citations?user=xyz', 'scholar'), false);
+});
+
+test('manifest host_permissions cover supported recruiting sites for dynamic content-script injection', () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8')
+  ) as { host_permissions?: string[]; content_scripts?: Array<{ matches?: string[] }> };
+  const hosts = manifest.host_permissions || [];
+  for (const required of [
+    '*://*.linkedin.com/*',
+    '*://*.zhipin.com/*',
+    '*://*.liepin.com/*',
+    '*://*.maimai.cn/*',
+    '*://scholar.google.com/*',
+  ]) {
+    assert.ok(hosts.includes(required), `Missing host_permissions entry: ${required}`);
+  }
 });

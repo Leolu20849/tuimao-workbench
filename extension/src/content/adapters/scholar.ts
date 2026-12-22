@@ -14,6 +14,7 @@ import {
   parseSalary,
   parseUniversity,
   parseWechat,
+  parseWorkExperienceFromText,
   parseWorkYears,
   stripCandidateNameNoise,
   truncateRawText,
@@ -132,6 +133,7 @@ export function parseScholarSnapshot(snap: ScholarSnapshot): PartialCandidateFie
     researchSummaryParts.push(`代表论文：${cleanedPapers.slice(0, 2).join('；')}`);
   }
 
+  const bodyWork = parseWorkExperienceFromText(cleanedBody, { order: 'company-first' });
   const selectionUsed = Boolean(cleanedSelection);
   const rawSource = selectionUsed ? cleanedSelection : cleanedBody;
 
@@ -150,6 +152,20 @@ export function parseScholarSnapshot(snap: ScholarSnapshot): PartialCandidateFie
     phone: parsePhone(allText),
     wechat: parseWechat(allText),
     summary: cleanInline(researchSummaryParts.join(' | ') || snap.metaDescription).slice(0, 500),
+    work_experience:
+      bodyWork.length > 0
+        ? bodyWork
+        : current_company || current_title
+          ? [
+              {
+                company: current_company,
+                title: current_title,
+                start_date: '',
+                end_date: '',
+                description: '',
+              },
+            ]
+          : [],
     raw_text: truncateRawText(rawSource),
     selectionUsed,
     fontObfuscationDetected: false,

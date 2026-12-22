@@ -63,6 +63,7 @@ function createBlankCandidate(url = ''): ExtractedCandidate {
     expected_salary: '',
     location: '',
     summary: '',
+    work_experience: [],
     raw_text: '',
     selectionUsed: false,
     fontObfuscationDetected: false,

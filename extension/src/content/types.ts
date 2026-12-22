@@ -19,6 +19,7 @@ export type PartialCandidateFields = Partial<
     | 'expected_salary'
     | 'location'
     | 'summary'
+    | 'work_experience'
     | 'raw_text'
     | 'selectionUsed'
     | 'fontObfuscationDetected'
