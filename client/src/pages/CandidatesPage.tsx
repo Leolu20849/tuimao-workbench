@@ -50,6 +50,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { ENABLE_WHISPER_FEATURES } from '../lib/features';
 import { openPrintableReportWindow } from '../lib/reportPrint';
+import { useReportTasks } from '../components/ReportTaskContext';
 import {
   CANDIDATE_STATUSES,
   DEGREES,
@@ -370,6 +371,43 @@ export function CandidatesPage({
   const [toolPhase, setToolPhase] = useState<'connecting' | 'thinking' | 'streaming'>('connecting');
   const [toolElapsed, setToolElapsed] = useState(0);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const reportTasks = useReportTasks();
+  const activeDrawerReportTask =
+    selected && toolDemandId ? reportTasks.getTask(selected.id, Number(toolDemandId)) : null;
+  const isDrawerReportRunning = activeDrawerReportTask?.status === 'running';
+
+  // Auto-sync background report generation progress & cached result into drawer
+  useEffect(() => {
+    if (!selected || !toolDemandId || !activeDrawerReportTask) return;
+    if (activeDrawerReportTask.status === 'error' && !activeDrawerReportTask.content) return;
+    const demId = Number(toolDemandId);
+    const matchedRec = (selected.recommendations || []).find((r) => r.demand_id === demId);
+    setGeneratedOutput((prev) => {
+      if (
+        prev &&
+        prev.kind === 'report' &&
+        prev.demandId === demId &&
+        prev.content === activeDrawerReportTask.content &&
+        (prev.warning || '') === (activeDrawerReportTask.warning || '')
+      ) {
+        return prev;
+      }
+      return {
+        kind: 'report',
+        demandId: demId,
+        recommendationId: matchedRec?.id,
+        title: '候选人推荐报告 (中智 CIIC 标准模板)',
+        content: activeDrawerReportTask.content,
+        warning: activeDrawerReportTask.warning || undefined,
+      };
+    });
+  }, [
+    selected?.id,
+    toolDemandId,
+    activeDrawerReportTask?.status,
+    activeDrawerReportTask?.content,
+    activeDrawerReportTask?.warning,
+  ]);
   const [copiedKey, setCopiedKey] = useState('');
   const copiedTimerRef = useRef<number | null>(null);
 
@@ -1628,13 +1666,17 @@ export function CandidatesPage({
       toast('info', '请先选择目标职位');
       return;
     }
-    void runStreamTool(
-      `/api/candidates/${selected.id}/report/stream`,
-      { demandId: Number(toolDemandId) },
-      '候选人推荐报告 (可编辑归档)',
-      'report',
-      Number(toolDemandId)
-    );
+    setToolHintError('');
+    const demId = Number(toolDemandId);
+    const matchedDemand = demands.find((d) => d.id === demId);
+    const matchedRec = (selected.recommendations || []).find((r) => r.demand_id === demId);
+    void reportTasks.startReportGeneration({
+      candidateId: selected.id,
+      demandId: demId,
+      candidateName: selected.name,
+      demandTitle: matchedDemand?.company_name || `职位 #${demId}`,
+      autoSaveRecommendationId: matchedRec?.id ?? null,
+    });
   };
 
   const handleSaveReport = async () => {
@@ -1747,7 +1789,7 @@ export function CandidatesPage({
             ) : (
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
             )}
-            导出 Excel
+            导出数据
           </button>
           <button
             onClick={openTrash}
@@ -5062,13 +5104,17 @@ export function CandidatesPage({
                         </button>
                         <button
                           type="button"
-                          disabled={toolLoading || !toolDemandId}
+                          disabled={toolLoading || isDrawerReportRunning || !toolDemandId}
                           title={!toolDemandId ? '请先选择目标职位' : undefined}
                           onClick={handleGenerateReport}
                           className="flex h-9 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
                         >
-                          <FileText className="h-3.5 w-3.5" />
-                          AI 撰写推荐报告
+                          {isDrawerReportRunning ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5" />
+                          )}
+                          {isDrawerReportRunning ? '后台生成中...' : 'AI 撰写推荐报告'}
                         </button>
                         <button
                           type="button"
@@ -5094,22 +5140,34 @@ export function CandidatesPage({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-semibold text-slate-900">{generatedOutput.title}</span>
-                              {toolLoading && (
+                              {(toolLoading || isDrawerReportRunning) && (
                                 <span className="inline-flex items-center gap-1.5 rounded-md bg-white px-2 py-0.5 text-[11px] font-medium tabular-nums text-blue-700">
                                   <Loader2 className="h-3 w-3 animate-spin" />
-                                  {toolPhase === 'connecting'
-                                    ? '连接模型中...'
-                                    : toolPhase === 'thinking'
-                                      ? '模型深度思考中...'
-                                      : '正在流式输出...'}
-                                  <span>{toolElapsed.toFixed(1)}s</span>
+                                  {isDrawerReportRunning
+                                    ? activeDrawerReportTask?.phase === 'connecting'
+                                      ? '连接模型中（后台运行，关抽屉不中断）...'
+                                      : activeDrawerReportTask?.phase === 'thinking'
+                                        ? '模型思考中（后台运行，关抽屉不中断）...'
+                                        : '流式输出中（后台运行，关抽屉不中断）...'
+                                    : toolPhase === 'connecting'
+                                      ? '连接模型中...'
+                                      : toolPhase === 'thinking'
+                                        ? '模型深度思考中...'
+                                        : '正在流式输出...'}
+                                  {!isDrawerReportRunning && <span>{toolElapsed.toFixed(1)}s</span>}
                                 </span>
                               )}
                             </div>
                             <div className="flex items-center gap-1.5">
-                              {toolLoading ? (
+                              {toolLoading || isDrawerReportRunning ? (
                                 <button
-                                  onClick={() => streamAbortRef.current?.abort()}
+                                  onClick={() => {
+                                    if (isDrawerReportRunning && selected && toolDemandId) {
+                                      reportTasks.cancelReportGeneration(selected.id, Number(toolDemandId));
+                                    } else {
+                                      streamAbortRef.current?.abort();
+                                    }
+                                  }}
                                   className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
                                 >
                                   停止生成
@@ -5156,12 +5214,18 @@ export function CandidatesPage({
                           <textarea
                             rows={generatedOutput.kind === 'report' ? 12 : 7}
                             value={generatedOutput.content}
-                            readOnly={toolLoading}
-                            onChange={(e) =>
-                              setGeneratedOutput((prev) => (prev ? { ...prev, content: e.target.value } : prev))
-                            }
+                            readOnly={toolLoading || isDrawerReportRunning}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setGeneratedOutput((prev) => (prev ? { ...prev, content: val } : prev));
+                              if (generatedOutput.kind === 'report' && selected && generatedOutput.demandId) {
+                                reportTasks.updateTaskContent(selected.id, generatedOutput.demandId, val);
+                              }
+                            }}
                             placeholder={
-                              toolLoading ? '等待模型吐出首字...' : '可直接编辑内容，或粘贴候选人原始自评后保存归档'
+                              toolLoading || isDrawerReportRunning
+                                ? '等待模型吐出首字...'
+                                : '可直接编辑内容，或粘贴候选人原始自评后保存归档'
                             }
                             className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-800 focus:border-blue-500 focus:outline-none"
                           />

@@ -20,6 +20,7 @@ import { MatchingPage } from './pages/MatchingPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ToastProvider } from './components/ui';
 import { MatchingProvider, useMatching } from './components/MatchingContext';
+import { ReportTaskProvider, useReportTasks } from './components/ReportTaskContext';
 import { CommandPalette } from './components/CommandPalette';
 
 type CandidateTab = 'profile' | 'communication' | 'delivery';
@@ -76,6 +77,7 @@ function formatHashRoute(
 function AppShell() {
   const [route, setRoute] = useState<HashRoute>(() => parseHashRoute(window.location.hash));
   const matching = useMatching();
+  const reportTasks = useReportTasks();
   const [unreadAlertsCount, setUnreadAlertsCount] = useState(0);
   const [pipelineInFlightCount, setPipelineInFlightCount] = useState(0);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -310,8 +312,29 @@ function AppShell() {
           </nav>
         </div>
 
-        {/* Bottom Command Palette Trigger + Local Privacy Badge */}
+        {/* Bottom Command Palette Trigger + Background Report Indicator + Local Privacy Badge */}
         <div className="p-3.5 border-t border-slate-200/70 space-y-2.5">
+          {reportTasks.runningTasks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const first = reportTasks.runningTasks[0];
+                if (first) navigate('candidates', first.candidateId, 'delivery');
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-blue-50 border border-blue-200/80 text-left text-[11px] text-blue-800 hover:bg-blue-100/70 transition-colors"
+              title="推荐报告正在后台生成，关闭弹窗或切换页面不会中断"
+            >
+              <div className="flex items-center gap-1.5 font-medium">
+                <Loader2 className="w-3 h-3 animate-spin shrink-0 text-blue-600" />
+                <span className="truncate">
+                  后台生成报告 ({reportTasks.runningTasks.length})
+                </span>
+              </div>
+              <div className="text-[10px] text-blue-600/90 truncate mt-0.5">
+                {reportTasks.runningTasks[0]?.candidateName} · 点击查看进度
+              </div>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCmdOpen(true)}
@@ -407,7 +430,9 @@ export function App() {
   return (
     <ToastProvider>
       <MatchingProvider>
-        <AppShell />
+        <ReportTaskProvider>
+          <AppShell />
+        </ReportTaskProvider>
       </MatchingProvider>
     </ToastProvider>
   );

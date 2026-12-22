@@ -43,6 +43,12 @@ const SAMPLE_CANDIDATE: ExtractedCandidate = {
   work_experience: [
     { company: '某头部研究院', title: '高级研究员', start_date: '2021-03', end_date: '至今' },
   ],
+  education_history: [
+    { degree: '博士', school: '清华大学', major: '计算机科学与技术', start_year: 2014, end_year: 2019 },
+  ],
+  project_experience: [
+    { name: '具身智能平台', role: '项目负责人', start_date: '2022-01', end_date: '至今', description: '负责整体架构' },
+  ],
   raw_text: '张博士，清华大学博士，海外3年工作经验...',
   selectionUsed: false,
   fontObfuscationDetected: false,
@@ -114,6 +120,8 @@ test('buildRadarPayload and buildCapturePayload build protocol-compliant payload
   assert.equal(structuredReq.data?.degree, '博士');
   assert.equal(structuredReq.data?.highest_degree, '博士');
   assert.deepEqual(structuredReq.data?.work_experience, SAMPLE_CANDIDATE.work_experience);
+  assert.deepEqual(structuredReq.data?.education_history, SAMPLE_CANDIDATE.education_history);
+  assert.deepEqual(structuredReq.data?.project_experience, SAMPLE_CANDIDATE.project_experience);
 
   const shotReq = buildCapturePayload({
     mode: 'screenshot',

@@ -86,20 +86,131 @@ export function joinLocationLabel(province: unknown, city: unknown): string {
   return p || c;
 }
 
+export const SPECIAL_DEMAND_HEADERS = [
+  '所属集团',
+  '招聘公司',
+  '专项类型',
+  '所属年份',
+  '岗位名称',
+  '工作地点',
+  '招聘人数',
+  '职责描述',
+  '能力要求',
+  '岗位薪酬',
+  '需求方向/岗位关键词',
+  '硬性要求（学历、年龄、院校、年限）',
+  '备注与保密/注意事项',
+  '对接人',
+] as const;
+
+export const NON_SPECIAL_DEMAND_HEADERS = [
+  '所属集团',
+  '招聘公司',
+  '岗位名称',
+  '所属年份',
+  '工作地点',
+  '招聘人数',
+  '职责描述',
+  '能力要求',
+  '岗位薪酬',
+  '硬性要求（学历、年龄、院校、年限）',
+  '备注与保密/注意事项',
+  '对接人',
+] as const;
+
+export function normalizeTalentType(raw: unknown): string {
+  const s = String(raw ?? '').replace(/\s+/g, '').trim();
+  if (!s) return '';
+  if (/^bsh$|博士后|博后/i.test(s)) return 'BSH';
+  if (/^cc青年$/i.test(s) || (/cc/i.test(s) && /青年/.test(s))) return 'CC青年';
+  if (/^cc创新$/i.test(s) || (/cc/i.test(s) && /创新/.test(s))) return 'CC创新';
+  if (/应届博士|应届博/i.test(s)) return '应届博士';
+  if (/卓越工程师|卓越/.test(s)) return '卓越工程师';
+  if (/^cc$/i.test(s)) return 'CC';
+  return s;
+}
+
+export function talentTypeToFlags(talentType: string): {
+  talent_cc: number;
+  talent_bsh: number;
+  talent_phd: number;
+} {
+  const s = String(talentType || '').trim();
+  return {
+    talent_cc: /cc/i.test(s) ? 1 : 0,
+    talent_bsh: /bsh|博士后|博后/i.test(s) ? 1 : 0,
+    talent_phd: /应届博士/.test(s) ? 1 : 0,
+  };
+}
+
+export function extractDemandYear(demand: { demand_year?: string; start_time?: string }): string {
+  const explicit = String(demand.demand_year || '').trim();
+  if (explicit) return explicit;
+  const start = String(demand.start_time || '').trim();
+  const m = start.match(/(20\d{2})/);
+  return m ? m[1] : '';
+}
+
+export function formatDemandSalaryText(demand: {
+  salary_text?: string;
+  salary_min?: number | null;
+  salary_max?: number | null;
+}): string {
+  const explicit = String(demand.salary_text || '').trim();
+  if (explicit) return explicit;
+  if (demand.salary_min != null && demand.salary_max != null) {
+    return `${demand.salary_min}-${demand.salary_max}万/年`;
+  }
+  if (demand.salary_min != null) return `${demand.salary_min}万/年以上`;
+  if (demand.salary_max != null) return `${demand.salary_max}万/年以内`;
+  return '';
+}
+
+export function formatDemandHardRequirements(demand: {
+  hard_requirements_text?: string;
+  min_degree?: string;
+  min_age?: number | null;
+  max_age?: number | null;
+  school_requirement?: string;
+  min_work_years?: number | null;
+  min_overseas_years?: number | null;
+}): string {
+  const explicit = String(demand.hard_requirements_text || '').trim();
+  if (explicit) return explicit;
+  const parts: string[] = [];
+  if (demand.min_degree) parts.push(`学历：${demand.min_degree}及以上`);
+  if (demand.min_age != null && demand.max_age != null) {
+    parts.push(`年龄：${demand.min_age}-${demand.max_age}岁`);
+  } else if (demand.max_age != null) {
+    parts.push(`年龄：${demand.max_age}岁以下`);
+  } else if (demand.min_age != null) {
+    parts.push(`年龄：${demand.min_age}岁以上`);
+  }
+  if (demand.school_requirement) parts.push(`院校：${demand.school_requirement}`);
+  if (demand.min_work_years != null) parts.push(`工作年限：${demand.min_work_years}年以上`);
+  if (demand.min_overseas_years != null) parts.push(`海外经历：${demand.min_overseas_years}年以上`);
+  return parts.join('；');
+}
+
 export interface ParsedDemandRow {
   category: 'non_special' | 'special';
   start_time: string;
+  demand_year: string;
   group_name: string;
   company_name: string;
   priority: string;
   directions: string;
+  job_responsibilities: string;
   requirements: string;
+  salary_text: string;
+  hard_requirements_text: string;
   location: string;
   contact_person: string;
   notes: string;
   talent_cc: number;
   talent_bsh: number;
   talent_phd: number;
+  talent_type: string;
   max_age: number | null;
   min_age: number | null;
   min_degree: string;
@@ -287,9 +398,13 @@ type DemandHeaderField =
   | 'job_level'
   | 'business_field'
   | 'start_time'
+  | 'demand_year'
   | 'priority'
   | 'directions'
+  | 'job_responsibilities'
   | 'requirements'
+  | 'salary_text'
+  | 'hard_requirements_text'
   | 'location'
   | 'province'
   | 'city'
@@ -299,6 +414,7 @@ type DemandHeaderField =
   | 'contact_person'
   | 'notes'
   | 'doc_ref'
+  | 'talent_type'
   | 'talent_cc'
   | 'talent_bsh'
   | 'talent_phd';
@@ -316,13 +432,15 @@ const SUB_HEADER_FIELDS = new Set<DemandHeaderField>([
 
 function classifyHeaderCell(rawCell: unknown): DemandHeaderField | null {
   const s = String(rawCell ?? '').replace(/\s+/g, '').trim();
-  if (!s || s.length > 24) return null;
+  if (!s || s.length > 32) return null;
   if (/^序号$|^编号$|^no\.?$/i.test(s)) return null;
 
   if (/^cc$/i.test(s) || /^cc[人才专项]*$/i.test(s)) return 'talent_cc';
   if (/^bsh$/i.test(s) || /博士后|博后/.test(s)) return 'talent_bsh';
   if (/^应届博士$|^博士$|^phd$/i.test(s)) return 'talent_phd';
+  if (/^专项类型$|^需求人才类型$|^人才类型$|^引才类型$/.test(s)) return 'talent_type';
 
+  if (/^所属年份$|^年份$|^年度$|^需求年份$/.test(s)) return 'demand_year';
   if (/^直属单位$|^直属企业$|^直属机构$/.test(s)) return 'direct_unit';
   if (/^岗位名称$|^职位名称$|^岗位$/.test(s)) return 'job_title';
   if (/^职位层级$|^岗位层级$|^职级$/.test(s)) return 'job_level';
@@ -332,17 +450,21 @@ function classifyHeaderCell(rawCell: unknown): DemandHeaderField | null {
   if (/^(?:工作地点)?[（(]?城市[)）]?$|^市$/.test(s)) return 'city';
   if (/^学历$|^最低学历$|^学历要求$|^学历条件$/.test(s)) return 'min_degree';
   if (/^年龄$|^年龄要求$|^年龄范围$|^年龄条件$/.test(s)) return 'age_range';
+  if (/^职责描述$|^岗位职责$|^工作职责$|^主要职责$/.test(s)) return 'job_responsibilities';
+  if (/^能力要求$|^任职资格$|^岗位能力要求$/.test(s)) return 'requirements';
+  if (/^岗位薪酬$|^薪酬$|^薪资$|^薪资范围$|^薪酬范围$|^年薪$/.test(s)) return 'salary_text';
+  if (/^硬性要求|^硬性条件/.test(s)) return 'hard_requirements_text';
   if (/^岗位基本条件$|^基本条件$|^岗位条件$/.test(s)) return null;
 
   if (/对接人|联系人|负责人|客户对接|^hr$/i.test(s)) return 'contact_person';
   if (/所属集团|客户集团|集团名称|^集团$/.test(s)) return 'group_name';
-  if (/公司|客户名称|用人单位|招聘单位|需求单位|单位名称|企业名称|^研究院$|^客户$/.test(s)) {
+  if (/招聘公司|公司|客户名称|用人单位|招聘单位|需求单位|单位名称|企业名称|^研究院$|^客户$/.test(s)) {
     return 'company_name';
   }
   if (/启动时间|立项时间|提出时间|创建时间|^时间$|^日期$/.test(s)) return 'start_time';
   if (/优先级|关注度|推进状态|紧迫度|跟进级别|^状态$/.test(s)) return 'priority';
   if (/^其他岗位要求$|^岗位任职要求$|^任职要求$/.test(s)) return 'requirements';
-  if (/方向|岗位|职位|需求方向|招聘岗位|专业方向|技术方向|^领域$/.test(s)) return 'directions';
+  if (/需求方向|岗位关键词|方向|专业方向|技术方向|^领域$/.test(s)) return 'directions';
   if (/要求|门槛|任职|条件|画像|资质|^jd$/i.test(s)) return 'requirements';
   if (/地点|城市|地区|工作地|^base$/i.test(s)) return 'location';
   if (/附件|原台账|文档参考/.test(s)) return 'doc_ref';
@@ -462,6 +584,7 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
       const { colMap, dataStartRow, headerRowIndex, extraNoteCols } = dynamic;
       const isSpecial =
         isSpecialByNameOrCells ||
+        colMap.talent_type !== undefined ||
         colMap.talent_cc !== undefined ||
         colMap.talent_bsh !== undefined ||
         colMap.talent_phd !== undefined;
@@ -477,7 +600,11 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         const company = cellStr(r, colMap.company_name);
         if (!company) continue;
         // Skip accidental repeated header row inside sheet
-        if (classifyHeaderCell(company) === 'company_name' && classifyHeaderCell(cellStr(r, colMap.directions)) === 'directions') {
+        if (
+          classifyHeaderCell(company) === 'company_name' &&
+          (classifyHeaderCell(cellStr(r, colMap.directions)) === 'directions' ||
+            classifyHeaderCell(cellStr(r, colMap.job_title)) === 'job_title')
+        ) {
           continue;
         }
 
@@ -492,10 +619,15 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         const jobLevel = cellStr(r, colMap.job_level);
         const businessField = cellStr(r, colMap.business_field);
         const startTime = cellStr(r, colMap.start_time);
+        const demandYearRaw = cellStr(r, colMap.demand_year);
+        const demandYear = demandYearRaw || extractDemandYear({ start_time: startTime });
         const priority =
           colMap.priority !== undefined ? normalizePriority(cellStr(r, colMap.priority)) : '重点关注';
         const directions = cellStr(r, colMap.directions);
+        const jobResponsibilities = cellStr(r, colMap.job_responsibilities);
         const requirements = cellStr(r, colMap.requirements);
+        const salaryText = cellStr(r, colMap.salary_text);
+        const hardRequirementsText = cellStr(r, colMap.hard_requirements_text);
         const locationCol = cellStr(r, colMap.location);
         let province = cellStr(r, colMap.province);
         let city = cellStr(r, colMap.city);
@@ -512,6 +644,8 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         const headcount = numberOrNull(cellStr(r, colMap.headcount));
         const explicitDegree = normalizeDegree(cellStr(r, colMap.min_degree));
         const ageReq = parseAgeRequirement(cellStr(r, colMap.age_range));
+        const talentType = category === 'special' ? normalizeTalentType(cellStr(r, colMap.talent_type)) : '';
+        const typeFlags = talentTypeToFlags(talentType);
 
         const noteParts = [
           primaryNote && !primaryNote.startsWith('#NAME') ? primaryNote : '',
@@ -520,21 +654,36 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         ].filter(Boolean);
         const notes = noteParts.join('\n');
 
-        const rules = extractHardRulesFromText(requirements, notes);
+        const rulesSource = [hardRequirementsText, requirements, salaryText].filter(Boolean).join('\n');
+        const rules = extractHardRulesFromText(rulesSource, notes);
         results.push({
           category,
-          start_time: startTime,
+          start_time: startTime || (demandYear ? `${demandYear}年` : ''),
+          demand_year: demandYear,
           group_name: groupName === '/' ? '' : groupName,
           company_name: company,
           priority,
           directions,
+          job_responsibilities: jobResponsibilities,
           requirements,
+          salary_text: salaryText,
+          hard_requirements_text: hardRequirementsText,
           location,
           contact_person: contact,
           notes,
-          talent_cc: colMap.talent_cc !== undefined ? isCheckedCell(r[colMap.talent_cc]) : 0,
-          talent_bsh: colMap.talent_bsh !== undefined ? isCheckedCell(r[colMap.talent_bsh]) : 0,
-          talent_phd: colMap.talent_phd !== undefined ? isCheckedCell(r[colMap.talent_phd]) : 0,
+          talent_cc:
+            colMap.talent_cc !== undefined
+              ? isCheckedCell(r[colMap.talent_cc])
+              : typeFlags.talent_cc,
+          talent_bsh:
+            colMap.talent_bsh !== undefined
+              ? isCheckedCell(r[colMap.talent_bsh])
+              : typeFlags.talent_bsh,
+          talent_phd:
+            colMap.talent_phd !== undefined
+              ? isCheckedCell(r[colMap.talent_phd])
+              : typeFlags.talent_phd,
+          talent_type: talentType,
           ...rules,
           min_degree: explicitDegree || rules.min_degree,
           min_age: ageReq.min_age ?? rules.min_age,
@@ -593,17 +742,22 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         results.push({
           category: 'special',
           start_time: startTime,
+          demand_year: extractDemandYear({ start_time: startTime }),
           group_name: groupName === '/' ? '' : groupName,
           company_name: company,
           priority,
           directions,
+          job_responsibilities: '',
           requirements,
+          salary_text: '',
+          hard_requirements_text: '',
           location,
           contact_person: contact,
           notes,
           talent_cc: cc,
           talent_bsh: bsh,
           talent_phd: phd,
+          talent_type: bsh ? 'BSH' : cc ? 'CC' : phd ? '应届博士' : '',
           ...rules,
           direct_unit: '',
           job_title: '',
@@ -640,17 +794,22 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         results.push({
           category: 'non_special',
           start_time: startTime,
+          demand_year: extractDemandYear({ start_time: startTime }),
           group_name: groupName === '/' ? '' : groupName,
           company_name: company,
           priority,
           directions,
+          job_responsibilities: '',
           requirements,
+          salary_text: '',
+          hard_requirements_text: '',
           location,
           contact_person: contact,
           notes,
           talent_cc: 0,
           talent_bsh: 0,
           talent_phd: 0,
+          talent_type: '',
           ...rules,
           direct_unit: '',
           job_title: '',
@@ -1105,17 +1264,26 @@ export async function parseDemandWithAI(input: {
   });
 
   const requirements = String(data.requirements || '').trim();
+  const jobResponsibilities = String(data.job_responsibilities || '').trim();
+  const salaryText = String(data.salary_text || '').trim();
+  const hardRequirementsText = String(data.hard_requirements_text || '').trim();
   const notes = String(data.notes || '').trim();
-  const rules = extractHardRulesFromText(requirements, notes);
+  const rules = extractHardRulesFromText([hardRequirementsText, requirements, salaryText].filter(Boolean).join('\n'), notes);
   const province = String(data.province || '').trim();
   const city = String(data.city || '').trim();
   const explicitDegree = normalizeDegree(data.min_degree);
   const explicitMinAge = numberOrNull(data.min_age);
   const explicitMaxAge = numberOrNull(data.max_age);
+  const category: 'special' | 'non_special' = data.category === 'special' ? 'special' : 'non_special';
+  const talentType = category === 'special' ? normalizeTalentType(data.talent_type) : '';
+  const typeFlags = talentTypeToFlags(talentType);
+  const startTime = String(data.start_time || defaultYearMonth).trim();
+  const demandYear = String(data.demand_year || '').trim() || extractDemandYear({ start_time: startTime }) || String(getCurrentYear());
 
   return {
-    category: data.category === 'special' ? 'special' : 'non_special',
-    start_time: String(data.start_time || defaultYearMonth).trim(),
+    category,
+    start_time: startTime,
+    demand_year: demandYear,
     group_name: String(data.group_name || '').trim(),
     direct_unit: String(data.direct_unit || '').trim(),
     company_name: String(data.company_name || '未命名客户').trim(),
@@ -1124,16 +1292,20 @@ export async function parseDemandWithAI(input: {
     business_field: String(data.business_field || '').trim(),
     priority: normalizePriority(String(data.priority || '重点关注')),
     directions: String(data.directions || '').trim(),
+    job_responsibilities: jobResponsibilities,
     requirements,
+    salary_text: salaryText,
+    hard_requirements_text: hardRequirementsText,
     location: String(data.location || '').trim() || joinLocationLabel(province, city),
     province,
     city,
     headcount: numberOrNull(data.headcount),
     contact_person: String(data.contact_person || '').trim(),
     notes,
-    talent_cc: Number(data.talent_cc) ? 1 : 0,
-    talent_bsh: Number(data.talent_bsh) ? 1 : 0,
-    talent_phd: Number(data.talent_phd) ? 1 : 0,
+    talent_cc: Number(data.talent_cc) ? 1 : typeFlags.talent_cc,
+    talent_bsh: Number(data.talent_bsh) ? 1 : typeFlags.talent_bsh,
+    talent_phd: Number(data.talent_phd) ? 1 : typeFlags.talent_phd,
+    talent_type: talentType,
     ...rules,
     min_degree: explicitDegree || rules.min_degree,
     min_age: explicitMinAge ?? rules.min_age,
@@ -1142,55 +1314,125 @@ export async function parseDemandWithAI(input: {
 }
 
 export function buildDemandImportTemplateXlsx(): Buffer {
-  const headersTop = [
-    '序号',
-    '直属单位',
-    '单位名称',
-    '岗位名称',
-    '职位层级',
-    '业务领域',
-    '专业方向',
-    '工作地点（省份）',
-    '工作地点（城市）',
-    '岗位基本条件',
-    '',
-    '',
-    '需求人数',
-    '备注',
+  const year = String(getCurrentYear());
+  const specialSample = [
+    '南方电网集团',
+    '南网科研院',
+    'CC青年',
+    year,
+    '首席科学家/算电协同专家',
+    '广州市',
+    2,
+    '1. 负责新型电力系统算电协同与液冷架构顶层设计；\n2. 牵头国家级及省部级重点科研专项申报与落地。',
+    '1. 精通电力系统仿真、智算中心液冷散热或大规模优化调度算法；\n2. 在国际顶刊发表高水平论文或主导过大型工程项目。',
+    '80-120万/年 + 安家费/科研启动经费',
+    '算电协同、液冷架构、新型电力系统、电力电子',
+    '博士学历；40岁以下；QS前100或985院校；3年以上海外科研/工作经历',
+    '可选专项类型：BSH、CC青年、CC创新、应届博士、卓越工程师；如需保密请注明“保密/脱敏”',
+    '张经理',
   ];
-  const headersSub = ['', '', '', '', '', '', '', '', '', '学历', '年龄', '其他岗位要求', '', ''];
-  const sampleRow = [
+  const nonSpecialSample = [
+    '中石化集团',
+    '中石化安全工程研究院',
+    '高级嵌入式研发专家',
+    year,
+    '山东省青岛市',
     1,
-    '示例直属单位名称',
-    '示例研究院/创新团队名称',
-    '专家',
-    '中层技术',
-    '安全环保工程',
-    '仪器科学与技术、电子科学与技术、智能感知工程',
-    '山东省',
-    '青岛市',
-    '博士研究生',
-    '30岁至45岁',
-    '1.熟练掌握至少一种嵌入式软硬件开发技术，具有3年以上相关研发工作经验。\n2.承担过国家级科研项目或主导过相关产品开发者优先。',
-    1,
-    '新业态（备注可填业务方向/特殊说明）',
+    '1. 负责工业智能感知装备嵌入式软硬件架构设计与核心代码开发；\n2. 指导团队完成产品从原型验证到工程化交付。',
+    '1. 熟练掌握至少一种嵌入式软硬件开发技术；\n2. 主导过工业传感器或安全监测产品量产落地者优先。',
+    '50-80万/年',
+    '硕士及以上学历；30-45岁；985/211优先；5年以上相关研发经验',
+    '如需保密或禁止AI生成评述请在此注明',
+    '李经理',
   ];
-  const ws = XLSX.utils.aoa_to_sheet([
-    ['高层次及“四新”领域人才引进需求调查汇总表'],
-    headersTop,
-    headersSub,
-    sampleRow,
+
+  const wsSpecial = XLSX.utils.aoa_to_sheet([
+    [...SPECIAL_DEMAND_HEADERS],
+    specialSample,
   ]);
-  ws['!merges'] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 13 } },
-    { s: { r: 1, c: 9 }, e: { r: 1, c: 11 } },
+  wsSpecial['!cols'] = [
+    { wch: 18 }, { wch: 24 }, { wch: 14 }, { wch: 10 }, { wch: 24 }, { wch: 14 }, { wch: 10 },
+    { wch: 36 }, { wch: 36 }, { wch: 22 }, { wch: 28 }, { wch: 34 }, { wch: 30 }, { wch: 12 },
   ];
-  ws['!cols'] = [
-    { wch: 6 }, { wch: 22 }, { wch: 30 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 32 },
-    { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 60 }, { wch: 10 }, { wch: 18 },
+
+  const wsNonSpecial = XLSX.utils.aoa_to_sheet([
+    [...NON_SPECIAL_DEMAND_HEADERS],
+    nonSpecialSample,
+  ]);
+  wsNonSpecial['!cols'] = [
+    { wch: 18 }, { wch: 24 }, { wch: 24 }, { wch: 10 }, { wch: 14 }, { wch: 10 },
+    { wch: 36 }, { wch: 36 }, { wch: 20 }, { wch: 34 }, { wch: 30 }, { wch: 12 },
   ];
+
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, '需求计划表');
+  XLSX.utils.book_append_sheet(wb, wsSpecial, '专项');
+  XLSX.utils.book_append_sheet(wb, wsNonSpecial, '非专项');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+}
+
+export function buildDemandsExportXlsx(demands: Array<Record<string, any>>): Buffer {
+  const specialRows = demands
+    .filter((d) => d.category === 'special')
+    .map((d) => {
+      const talentType =
+        String(d.talent_type || '').trim() ||
+        [d.talent_bsh ? 'BSH' : '', d.talent_cc ? 'CC' : '', d.talent_phd ? '应届博士' : '']
+          .filter(Boolean)
+          .join('/');
+      const location = String(d.location || '').trim() || joinLocationLabel(d.province, d.city);
+      return [
+        String(d.group_name || ''),
+        String(d.company_name || ''),
+        talentType,
+        extractDemandYear(d),
+        String(d.job_title || ''),
+        location,
+        d.headcount ?? '',
+        String(d.job_responsibilities || ''),
+        String(d.requirements || ''),
+        formatDemandSalaryText(d),
+        String(d.directions || ''),
+        formatDemandHardRequirements(d),
+        String(d.notes || ''),
+        String(d.contact_person || ''),
+      ];
+    });
+
+  const nonSpecialRows = demands
+    .filter((d) => d.category !== 'special')
+    .map((d) => {
+      const location = String(d.location || '').trim() || joinLocationLabel(d.province, d.city);
+      return [
+        String(d.group_name || ''),
+        String(d.company_name || ''),
+        String(d.job_title || d.directions || ''),
+        extractDemandYear(d),
+        location,
+        d.headcount ?? '',
+        String(d.job_responsibilities || ''),
+        String(d.requirements || ''),
+        formatDemandSalaryText(d),
+        formatDemandHardRequirements(d),
+        String(d.notes || ''),
+        String(d.contact_person || ''),
+      ];
+    });
+
+  const wsSpecial = XLSX.utils.aoa_to_sheet([[...SPECIAL_DEMAND_HEADERS], ...specialRows]);
+  wsSpecial['!cols'] = [
+    { wch: 18 }, { wch: 24 }, { wch: 14 }, { wch: 10 }, { wch: 24 }, { wch: 14 }, { wch: 10 },
+    { wch: 36 }, { wch: 36 }, { wch: 22 }, { wch: 28 }, { wch: 34 }, { wch: 30 }, { wch: 12 },
+  ];
+
+  const wsNonSpecial = XLSX.utils.aoa_to_sheet([[...NON_SPECIAL_DEMAND_HEADERS], ...nonSpecialRows]);
+  wsNonSpecial['!cols'] = [
+    { wch: 18 }, { wch: 24 }, { wch: 24 }, { wch: 10 }, { wch: 14 }, { wch: 10 },
+    { wch: 36 }, { wch: 36 }, { wch: 20 }, { wch: 34 }, { wch: 30 }, { wch: 12 },
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, wsSpecial, '专项');
+  XLSX.utils.book_append_sheet(wb, wsNonSpecial, '非专项');
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }
 

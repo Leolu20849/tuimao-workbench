@@ -26,6 +26,7 @@ export interface Demand {
   id: number;
   category: 'non_special' | 'special';
   start_time: string;
+  demand_year?: string;
   group_name: string;
   direct_unit?: string;
   company_name: string;
@@ -34,7 +35,10 @@ export interface Demand {
   business_field?: string;
   priority: '重点关注' | '佛系推进' | '基本无反馈' | '已停止' | string;
   directions: string;
+  job_responsibilities?: string;
   requirements: string;
+  salary_text?: string;
+  hard_requirements_text?: string;
   location: string;
   province?: string;
   city?: string;
@@ -148,7 +152,7 @@ export interface CandidateActivity {
 export interface ReportTemplate {
   id: number;
   name: string;
-  template_type: 'builtin_soe' | 'builtin_blind' | 'builtin_exec' | 'custom_docx';
+  template_type: 'builtin_ciic' | 'builtin_soe' | 'builtin_blind' | 'builtin_exec' | 'custom_docx';
   description: string;
   file_path: string;
   is_default: number;

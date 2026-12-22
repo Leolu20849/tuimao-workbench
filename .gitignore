@@ -10,4 +10,5 @@ data/
 *.xlsx
 *.xls
 *.docx
+!server/assets/ciic-template.docx
 ~$*

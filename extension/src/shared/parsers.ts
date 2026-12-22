@@ -389,10 +389,10 @@ export function parseCompanyTitleBlock(
 }
 
 const WORK_SECTION_HEADING_RE =
-  /^(?:工作经历|工作经验|职业经历|工作履历|Work\s+Experience|Professional\s+Experience|Employment\s+History|Employment|Experience|Career\s+History)$/i;
+  /^(?:最近)?(?:工作经历|工作经验|职业经历|工作履历|Work\s+Experience|Professional\s+Experience|Employment\s+History|Employment|Experience|Career\s+History)(?:\s*[（(][^）)]{1,20}[）)]|\s*\d+\s*年(?:\s*\d+\s*个?月)?|\s*共\s*\d+\s*段)?$/i;
 
 const WORK_SECTION_INLINE_HEADING_RE =
-  /^(?:工作经历|工作经验|职业经历|Work\s+Experience|Professional\s+Experience|Employment\s+History)\s*[:：]\s*(.+)$/i;
+  /^(?:最近)?(?:工作经历|工作经验|职业经历|工作履历|Work\s+Experience|Professional\s+Experience|Employment\s+History)\s*[:：]\s*(.+)$/i;
 
 const OTHER_SECTION_HEADING_RE =
   /^(?:项目经历|项目经验|教育经历|教育背景|教育|自我评价|自我描述|个人优势|个人评价|专业技能|技能特长|技能清单|求职意向|期望职位|期望工作|荣誉奖项|获奖经历|资格证书|语言能力|培训经历|实习经历|附加信息|基本信息|个人信息|Projects?|Project\s+Experience|Education|Education\s+Background|Skills|Technical\s+Skills|Summary|About|Certifications|Awards|Honors|Languages|Publications|Volunteer(?:\s+Experience)?|Interests|References|Courses|Licenses?\s*(?:&|and)\s*Certifications?|Open\s+to\s+Work)/i;
@@ -1159,7 +1159,7 @@ const WORK_EN_MONTH_DATE_RE = new RegExp(
 const WORK_YEAR_DATE_RE =
   /(?<![./\d-])(19[7-9]\d|20[0-2]\d)\s*年?\s*[-~～至—–]+\s*(?:(至今|现在|目前|Present|Current|Now)|(19[7-9]\d|20[0-2]\d)\s*年?)(?![./\d-])/i;
 
-interface WorkDateRange {
+export interface WorkDateRange {
   start_date: string;
   end_date: string;
   matchText: string;
@@ -1169,7 +1169,7 @@ function formatWorkYearMonth(year: number, month?: number): string {
   return month ? `${year}-${String(month).padStart(2, '0')}` : String(year);
 }
 
-function findWorkDateRange(text: string): WorkDateRange | null {
+export function findWorkDateRange(text: string): WorkDateRange | null {
   const cleaned = cleanText(text);
   if (!cleaned) return null;
   const num = cleaned.match(WORK_NUM_MONTH_DATE_RE);
@@ -1312,8 +1312,39 @@ function parseSingleExperienceItem(
     headerLines = lines.slice(0, dateLineIdx);
     descLines = lines.slice(dateLineIdx + 1);
     if (headerLines.length === 0) {
-      headerLines = [leftoverMeta];
-      leftoverMeta = '';
+      if (leftoverMeta && !isNoiseOnlyBlockLine(leftoverMeta)) {
+        headerLines = [leftoverMeta];
+        leftoverMeta = '';
+      } else {
+        // Date-first layout (very common in BOSS Zhipin timeline cards):
+        // e.g. "2021.03-至今\n华为技术有限公司\n高级算法工程师\n工作内容：..."
+        const promoted: string[] = [];
+        let consumed = 0;
+        while (consumed < descLines.length && promoted.length < 2) {
+          const candidateLine = cleanInline(descLines[consumed]);
+          if (!candidateLine || isNoiseOnlyBlockLine(candidateLine)) {
+            consumed++;
+            continue;
+          }
+          if (
+            isWorkBlockMetaOrDescLine(candidateLine) ||
+            WORK_DESC_PREFIX_RE.test(candidateLine) ||
+            WORK_DESC_SENTENCE_RE.test(candidateLine) ||
+            candidateLine.length > 64
+          ) {
+            break;
+          }
+          promoted.push(candidateLine);
+          consumed++;
+          // If the first promoted line already contains both company and title, stop promoting
+          if (promoted.length === 1) {
+            const probe = parseCompanyTitleBlock(candidateLine, order);
+            if (probe.company && probe.title) break;
+          }
+        }
+        headerLines = promoted;
+        descLines = descLines.slice(consumed);
+      }
     }
   } else if (
     lines.length >= 2 &&
@@ -1428,9 +1459,21 @@ export function parseWorkExperienceFromText(
   if (dateIdxs.length === 0) {
     items.push(lines.join('\n'));
   } else {
+    // Detect date-first timeline layout (e.g. BOSS Zhipin: first line of work section is a date range)
+    const firstDateMeta = cleanInline(
+      lines[dateIdxs[0]]
+        .replace(findWorkDateRange(lines[dateIdxs[0]])?.matchText || '', ' ')
+        .replace(/[·•|｜]/g, ' ')
+    );
+    const isDateFirstLayout = dateIdxs[0] === 0 && (!firstDateMeta || isNoiseOnlyBlockLine(firstDateMeta));
+
     const starts: number[] = [];
     for (let k = 0; k < dateIdxs.length; k++) {
       const dateIdx = dateIdxs[k];
+      if (isDateFirstLayout) {
+        starts.push(dateIdx);
+        continue;
+      }
       const prevDateIdx = k > 0 ? dateIdxs[k - 1] : -1;
       let start = dateIdx;
       let taken = 0;

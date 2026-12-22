@@ -64,6 +64,8 @@ function createBlankCandidate(url = ''): ExtractedCandidate {
     location: '',
     summary: '',
     work_experience: [],
+    education_history: [],
+    project_experience: [],
     raw_text: '',
     selectionUsed: false,
     fontObfuscationDetected: false,

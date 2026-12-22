@@ -40,6 +40,7 @@ import {
   useMatching,
   type MatchingTab,
 } from '../components/MatchingContext';
+import { useReportTasks } from '../components/ReportTaskContext';
 
 export function MatchingPage({
   onAlertsChanged,
@@ -53,6 +54,7 @@ export function MatchingPage({
   onOpenDemand?: (demandId: number) => void;
 }) {
   const { toast } = useToast();
+  const reportTasks = useReportTasks();
   const {
     activeTab: mode,
     setActiveTab: setMode,
@@ -288,13 +290,16 @@ export function MatchingPage({
   const openReportModal = (item: MatchResultItem) => {
     const defaultTpl = reportTemplates.find((t) => t.is_default === 1) || reportTemplates[0];
     const autoBlind = Boolean(item.confidential_alert) || defaultTpl?.template_type === 'builtin_blind';
-    const initialBody = [
-      `## 人岗契合亮点`,
-      item.reason || '候选人综合背景与目标岗位高度契合。',
-      item.risks.length > 0 ? `\n## 需重点关注事项\n${item.risks.map((r) => `- ${r}`).join('\n')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const existingTask = reportTasks.getTask(item.candidate_id, item.demand_id);
+    const initialBody =
+      existingTask?.content ||
+      [
+        `## 人岗契合亮点`,
+        item.reason || '候选人综合背景与目标岗位高度契合。',
+        item.risks.length > 0 ? `\n## 需重点关注事项\n${item.risks.map((r) => `- ${r}`).join('\n')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
     setReportModal({
       item,
@@ -302,23 +307,46 @@ export function MatchingPage({
       blindMode: autoBlind,
       reportContent: initialBody,
       candidateSelfComment: '',
-      generating: false,
+      generating: existingTask?.status === 'running',
       saving: false,
       exporting: false,
     });
   };
 
+  const activeModalReportTask = reportModal
+    ? reportTasks.getTask(reportModal.item.candidate_id, reportModal.item.demand_id)
+    : null;
+
+  useEffect(() => {
+    if (!reportModal || !activeModalReportTask) return;
+    setReportModal((prev) => {
+      if (!prev) return prev;
+      const nextGenerating = activeModalReportTask.status === 'running';
+      const nextContent =
+        activeModalReportTask.content &&
+        (nextGenerating || activeModalReportTask.status === 'done')
+          ? activeModalReportTask.content
+          : prev.reportContent;
+      if (prev.generating === nextGenerating && prev.reportContent === nextContent) {
+        return prev;
+      }
+      return {
+        ...prev,
+        generating: nextGenerating,
+        reportContent: nextContent,
+      };
+    });
+  }, [activeModalReportTask?.status, activeModalReportTask?.content]);
+
   const handleGenerateModalReport = async () => {
     if (!reportModal) return;
     setReportModal((prev) => (prev ? { ...prev, generating: true } : prev));
-    try {
-      const res = await api.generateReport(reportModal.item.candidate_id, reportModal.item.demand_id);
-      setReportModal((prev) => (prev ? { ...prev, reportContent: res.content, generating: false } : prev));
-      toast('success', 'AI 推荐报告已生成，可编辑微调后保存或导出 Word');
-    } catch (e: any) {
-      toast('error', e.message || '生成推荐报告失败');
-      setReportModal((prev) => (prev ? { ...prev, generating: false } : prev));
-    }
+    void reportTasks.startReportGeneration({
+      candidateId: reportModal.item.candidate_id,
+      demandId: reportModal.item.demand_id,
+      candidateName: reportModal.item.candidate_name,
+      demandTitle: reportModal.item.company_name,
+    });
   };
 
   const handleSaveModalReport = async () => {
@@ -1436,30 +1464,57 @@ export function MatchingPage({
             )}
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-[11px] font-medium text-slate-600">
-                  推荐报告正文（支持 Markdown 标题与要点，导出 Word 自动排版）
+                  推荐报告正文（按中智 CIIC 标准结构生成，导出 Word 自动套用官方模板）
                 </label>
-                <button
-                  type="button"
-                  disabled={reportModal.generating}
-                  onClick={handleGenerateModalReport}
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium flex items-center gap-1 disabled:opacity-50"
-                >
-                  {reportModal.generating ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3 h-3" />
+                <div className="flex items-center gap-1.5">
+                  {reportModal.generating && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        reportTasks.cancelReportGeneration(
+                          reportModal.item.candidate_id,
+                          reportModal.item.demand_id
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-medium"
+                    >
+                      取消生成
+                    </button>
                   )}
-                  AI 一键扩写报告
-                </button>
+                  <button
+                    type="button"
+                    disabled={reportModal.generating}
+                    onClick={handleGenerateModalReport}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {reportModal.generating ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    {reportModal.generating ? '后台生成中...' : 'AI 一键生成 CIIC 报告'}
+                  </button>
+                </div>
               </div>
+              {reportModal.generating && (
+                <div className="px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200/70 text-[11px] text-blue-700">
+                  正在流式生成推荐报告——现在关闭弹窗或切换页面，任务会继续在后台跑完并保留结果，不会浪费 Token。
+                </div>
+              )}
               <textarea
                 rows={10}
                 value={reportModal.reportContent}
-                onChange={(e) =>
-                  setReportModal((prev) => (prev ? { ...prev, reportContent: e.target.value } : prev))
-                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setReportModal((prev) => (prev ? { ...prev, reportContent: val } : prev));
+                  reportTasks.updateTaskContent(
+                    reportModal.item.candidate_id,
+                    reportModal.item.demand_id,
+                    val
+                  );
+                }}
                 className="w-full p-3 rounded-xl border border-slate-200 bg-white leading-relaxed focus:outline-none focus:border-blue-500"
               />
             </div>

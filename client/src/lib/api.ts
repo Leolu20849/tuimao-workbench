@@ -178,6 +178,51 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     return { fileName };
   },
+  exportDemandsExcel: async (params?: {
+    category?: string;
+    priority?: string;
+    q?: string;
+    only_gap?: boolean;
+  }): Promise<{ fileName: string }> => {
+    const sp = new URLSearchParams();
+    if (params?.category && params.category !== 'all') sp.set('category', params.category);
+    if (params?.priority && params.priority !== 'all') sp.set('priority', params.priority);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.only_gap) sp.set('only_gap', 'true');
+    const qs = sp.toString();
+    const res = await fetch(`/api/demands/export${qs ? `?${qs}` : ''}`, {
+      headers: { 'X-Workbench-Client': 'local-ui' },
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new ApiError(errData.error || `导出岗位 Excel 失败 (${res.status})`, res.status, errData);
+    }
+    const blob = await res.blob();
+    let fileName = `岗位需求导出_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const headerName = res.headers.get('X-Export-Filename');
+    if (headerName) {
+      try {
+        fileName = decodeURIComponent(headerName);
+      } catch {}
+    } else {
+      const cd = res.headers.get('Content-Disposition') || '';
+      const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+      if (m?.[1]) {
+        try {
+          fileName = decodeURIComponent(m[1]);
+        } catch {}
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return { fileName };
+  },
   parseDemandAI: (payload: { text?: string; imageDataUrl?: string; file?: File }) => {
     if (payload.file) {
       const fd = new FormData();

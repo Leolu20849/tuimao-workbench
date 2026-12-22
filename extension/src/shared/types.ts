@@ -28,6 +28,22 @@ export interface WorkExperienceEntry {
   description?: string;
 }
 
+export interface EducationEntry {
+  degree?: string;
+  school?: string;
+  major?: string;
+  start_year?: number | null;
+  end_year?: number | null;
+}
+
+export interface ProjectExperienceEntry {
+  name: string;
+  role?: string;
+  start_date?: string;
+  end_date?: string;
+  description?: string;
+}
+
 export interface ExtractedCandidate {
   url: string;
   source: string;
@@ -49,6 +65,8 @@ export interface ExtractedCandidate {
   location: string;
   summary: string;
   work_experience?: WorkExperienceEntry[];
+  education_history?: EducationEntry[];
+  project_experience?: ProjectExperienceEntry[];
   raw_text: string;
   selectionUsed: boolean;
   fontObfuscationDetected: boolean;

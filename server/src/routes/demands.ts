@@ -3,12 +3,16 @@ import fs from 'node:fs';
 import { db, runInTransaction, syncDemandIndex, UPLOADS_DIR } from '../db/database.js';
 import {
   buildDemandImportTemplateXlsx,
+  buildDemandsExportXlsx,
+  extractDemandYear,
   extractHardRulesFromText,
   extractTextFromFile,
   joinLocationLabel,
+  normalizeTalentType,
   ParsedDemandRow,
   parseDemandsExcelWithMeta,
   parseDemandWithAI,
+  talentTypeToFlags,
 } from '../services/parser.js';
 import { callLLM, getActiveProvider } from '../services/llm.js';
 import { triggerPreMatchForDemandAsync } from '../services/matcher.js';
@@ -68,8 +72,8 @@ function refreshDemandDocSummary(demandId: number): string {
   return combinedSummary;
 }
 
-demandsRouter.get('/', (req, res) => {
-  const { category, priority, q, only_gap } = req.query;
+function buildDemandsListQuery(query: Record<string, any>): { sql: string; params: any[] } {
+  const { category, priority, q, only_gap } = query;
   const conditions: string[] = ['d.deleted_at IS NULL'];
   const params: any[] = [];
 
@@ -84,17 +88,19 @@ demandsRouter.get('/', (req, res) => {
   if (q && String(q).trim()) {
     const like = `%${String(q).trim()}%`;
     conditions.push(
-      '(d.company_name LIKE ? OR d.group_name LIKE ? OR d.direct_unit LIKE ? OR d.job_title LIKE ? OR d.job_level LIKE ? OR d.business_field LIKE ? OR d.talent_type LIKE ? OR d.directions LIKE ? OR d.requirements LIKE ? OR d.location LIKE ? OR d.province LIKE ? OR d.city LIKE ? OR d.contact_person LIKE ? OR d.notes LIKE ?)'
+      '(d.company_name LIKE ? OR d.group_name LIKE ? OR d.direct_unit LIKE ? OR d.job_title LIKE ? OR d.job_level LIKE ? OR d.business_field LIKE ? OR d.talent_type LIKE ? OR d.demand_year LIKE ? OR d.directions LIKE ? OR d.job_responsibilities LIKE ? OR d.requirements LIKE ? OR d.salary_text LIKE ? OR d.hard_requirements_text LIKE ? OR d.location LIKE ? OR d.province LIKE ? OR d.city LIKE ? OR d.contact_person LIKE ? OR d.notes LIKE ?)'
     );
-    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like, like);
+    params.push(
+      like, like, like, like, like, like, like, like, like,
+      like, like, like, like, like, like, like, like, like
+    );
   }
   if (only_gap === 'true') {
     conditions.push(`d.priority != '已停止' AND COALESCE(rec_agg.rec_count, 0) = 0`);
   }
 
   const whereClause = `WHERE ${conditions.join(' AND ')}`;
-  const rows = db
-    .prepare(`
+  const sql = `
       SELECT
         d.*,
         COALESCE(att_agg.attachment_count, 0) as attachment_count,
@@ -127,10 +133,36 @@ demandsRouter.get('/', (req, res) => {
           ELSE 5
         END,
         d.id DESC
-    `)
-    .all(...params);
+    `;
+  return { sql, params };
+}
 
+demandsRouter.get('/', (req, res) => {
+  const { sql, params } = buildDemandsListQuery(req.query as Record<string, any>);
+  const rows = db.prepare(sql).all(...params);
   res.json(rows);
+});
+
+// One-click Excel export (must be declared BEFORE /:id)
+demandsRouter.get('/export', (req, res) => {
+  try {
+    const { sql, params } = buildDemandsListQuery(req.query as Record<string, any>);
+    const rows = db.prepare(sql).all(...params) as Array<Record<string, any>>;
+    const buf = buildDemandsExportXlsx(rows);
+    const today = new Date().toISOString().slice(0, 10);
+    const fileName = `岗位需求导出_${today}.xlsx`;
+    const encodedName = encodeURIComponent(fileName);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="demands-export.xlsx"; filename*=UTF-8''${encodedName}`
+    );
+    res.setHeader('X-Export-Filename', encodedName);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Export-Filename');
+    res.send(buf);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '导出岗位 Excel 失败' });
+  }
 });
 
 // Recycle Bin list (must be declared BEFORE /:id)
@@ -203,28 +235,39 @@ demandsRouter.post('/', (req, res) => {
   if (numErr) return res.status(400).json({ error: numErr });
 
   const requirements = toText(b.requirements);
+  const jobResponsibilities = toText(b.job_responsibilities);
+  const salaryText = toText(b.salary_text).trim();
+  const hardRequirementsText = toText(b.hard_requirements_text);
   const notes = toText(b.notes);
-  const autoRules = extractHardRulesFromText(requirements, notes);
+  const autoRules = extractHardRulesFromText(
+    [hardRequirementsText, requirements, salaryText].filter(Boolean).join('\n'),
+    notes
+  );
   const priority = b.priority && String(b.priority).trim() ? String(b.priority).trim() : '重点关注';
   const province = toText(b.province).trim();
   const city = toText(b.city).trim();
   const location = toText(b.location).trim() || joinLocationLabel(province, city);
   const category = b.category === 'special' ? 'special' : 'non_special';
-  const talentType = category === 'special' ? toText(b.talent_type).trim() : '';
+  const talentType = category === 'special' ? normalizeTalentType(b.talent_type) : '';
+  const typeFlags = talentTypeToFlags(talentType);
+  const startTime = toText(b.start_time);
+  const demandYear = toText(b.demand_year).trim() || extractDemandYear({ start_time: startTime });
 
   const stmt = db.prepare(`
     INSERT INTO demands (
-      category, start_time, group_name, direct_unit, company_name, job_title, job_level, business_field,
-      priority, directions, requirements, location, province, city, headcount, contact_person, notes,
+      category, start_time, demand_year, group_name, direct_unit, company_name, job_title, job_level, business_field,
+      priority, directions, job_responsibilities, requirements, salary_text, hard_requirements_text,
+      location, province, city, headcount, contact_person, notes,
       talent_cc, talent_bsh, talent_phd, talent_type,
       max_age, min_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
       is_confidential, confidential_note, no_ai_comment
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const info = stmt.run(
     category,
-    toText(b.start_time),
+    startTime || (demandYear ? `${demandYear}年` : ''),
+    demandYear,
     toText(b.group_name),
     toText(b.direct_unit).trim(),
     companyName,
@@ -233,16 +276,19 @@ demandsRouter.post('/', (req, res) => {
     toText(b.business_field).trim(),
     priority,
     toText(b.directions),
+    jobResponsibilities,
     requirements,
+    salaryText,
+    hardRequirementsText,
     location,
     province,
     city,
     b.headcount !== undefined ? toNullableNumber(b.headcount) : null,
     toText(b.contact_person),
     notes,
-    toFlag(b.talent_cc),
-    toFlag(b.talent_bsh),
-    toFlag(b.talent_phd),
+    b.talent_cc !== undefined ? toFlag(b.talent_cc) : typeFlags.talent_cc,
+    b.talent_bsh !== undefined ? toFlag(b.talent_bsh) : typeFlags.talent_bsh,
+    b.talent_phd !== undefined ? toFlag(b.talent_phd) : typeFlags.talent_phd,
     talentType,
     b.max_age !== undefined ? toNullableNumber(b.max_age) : autoRules.max_age,
     b.min_age !== undefined ? toNullableNumber(b.min_age) : autoRules.min_age,
@@ -296,11 +342,20 @@ demandsRouter.put('/:id', (req, res) => {
   const numErr = validateDemandNumericFields(b);
   if (numErr) return res.status(400).json({ error: numErr });
   const reqText = b.requirements !== undefined ? toText(b.requirements) : existing.requirements;
+  const respText =
+    b.job_responsibilities !== undefined ? toText(b.job_responsibilities) : existing.job_responsibilities || '';
+  const salaryText = b.salary_text !== undefined ? toText(b.salary_text).trim() : existing.salary_text || '';
+  const hardReqText =
+    b.hard_requirements_text !== undefined ? toText(b.hard_requirements_text) : existing.hard_requirements_text || '';
   const notesText = b.notes !== undefined ? toText(b.notes) : existing.notes;
   const reqChanged = b.requirements !== undefined && reqText !== existing.requirements;
+  const hardReqChanged = b.hard_requirements_text !== undefined && hardReqText !== (existing.hard_requirements_text || '');
+  const salaryChanged = b.salary_text !== undefined && salaryText !== (existing.salary_text || '');
   const notesChanged = b.notes !== undefined && notesText !== existing.notes;
-  const shouldReExtract = (reqChanged || notesChanged) && !b.rules_locked;
-  const autoRules = shouldReExtract ? extractHardRulesFromText(reqText, notesText) : null;
+  const shouldReExtract = (reqChanged || hardReqChanged || salaryChanged || notesChanged) && !b.rules_locked;
+  const autoRules = shouldReExtract
+    ? extractHardRulesFromText([hardReqText, reqText, salaryText].filter(Boolean).join('\n'), notesText)
+    : null;
   const nextProvince = b.province !== undefined ? toText(b.province).trim() : existing.province || '';
   const nextCity = b.city !== undefined ? toText(b.city).trim() : existing.city || '';
   const nextLocation =
@@ -313,9 +368,15 @@ demandsRouter.put('/:id', (req, res) => {
   const nextTalentType =
     nextCategory === 'special'
       ? b.talent_type !== undefined
-        ? toText(b.talent_type).trim()
+        ? normalizeTalentType(b.talent_type)
         : existing.talent_type || ''
       : '';
+  const nextTypeFlags = talentTypeToFlags(nextTalentType);
+  const nextStartTime = b.start_time !== undefined ? toText(b.start_time) : existing.start_time;
+  const nextDemandYear =
+    b.demand_year !== undefined
+      ? toText(b.demand_year).trim()
+      : existing.demand_year || extractDemandYear({ start_time: nextStartTime });
 
   const nextMaxAge =
     b.max_age !== undefined
@@ -335,9 +396,10 @@ demandsRouter.put('/:id', (req, res) => {
 
   db.prepare(`
     UPDATE demands SET
-      category = ?, start_time = ?, group_name = ?, direct_unit = ?, company_name = ?,
+      category = ?, start_time = ?, demand_year = ?, group_name = ?, direct_unit = ?, company_name = ?,
       job_title = ?, job_level = ?, business_field = ?, priority = ?,
-      directions = ?, requirements = ?, location = ?, province = ?, city = ?, headcount = ?,
+      directions = ?, job_responsibilities = ?, requirements = ?, salary_text = ?, hard_requirements_text = ?,
+      location = ?, province = ?, city = ?, headcount = ?,
       contact_person = ?, notes = ?,
       talent_cc = ?, talent_bsh = ?, talent_phd = ?, talent_type = ?,
       max_age = ?, min_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
@@ -347,7 +409,8 @@ demandsRouter.put('/:id', (req, res) => {
     WHERE id = ?
   `).run(
     nextCategory,
-    b.start_time !== undefined ? toText(b.start_time) : existing.start_time,
+    nextStartTime,
+    nextDemandYear,
     b.group_name !== undefined ? toText(b.group_name) : existing.group_name,
     b.direct_unit !== undefined ? toText(b.direct_unit).trim() : existing.direct_unit,
     b.company_name !== undefined ? b.company_name.trim() : existing.company_name,
@@ -356,16 +419,31 @@ demandsRouter.put('/:id', (req, res) => {
     b.business_field !== undefined ? toText(b.business_field).trim() : existing.business_field,
     b.priority ?? existing.priority,
     b.directions !== undefined ? toText(b.directions) : existing.directions,
+    respText,
     reqText,
+    salaryText,
+    hardReqText,
     nextLocation,
     nextProvince,
     nextCity,
     b.headcount !== undefined ? toNullableNumber(b.headcount) : existing.headcount,
     b.contact_person !== undefined ? toText(b.contact_person) : existing.contact_person,
     notesText,
-    b.talent_cc !== undefined ? toFlag(b.talent_cc) : existing.talent_cc,
-    b.talent_bsh !== undefined ? toFlag(b.talent_bsh) : existing.talent_bsh,
-    b.talent_phd !== undefined ? toFlag(b.talent_phd) : existing.talent_phd,
+    b.talent_cc !== undefined
+      ? toFlag(b.talent_cc)
+      : b.talent_type !== undefined
+        ? nextTypeFlags.talent_cc
+        : existing.talent_cc,
+    b.talent_bsh !== undefined
+      ? toFlag(b.talent_bsh)
+      : b.talent_type !== undefined
+        ? nextTypeFlags.talent_bsh
+        : existing.talent_bsh,
+    b.talent_phd !== undefined
+      ? toFlag(b.talent_phd)
+      : b.talent_type !== undefined
+        ? nextTypeFlags.talent_phd
+        : existing.talent_phd,
     nextTalentType,
     nextMaxAge,
     nextMinAge,
@@ -510,6 +588,25 @@ demandsRouter.delete('/:id/permanent', (req, res) => {
 });
 
 function findMatchingActiveDemand(row: ParsedDemandRow): any | undefined {
+  if (row.job_title) {
+    const byJobTitle = db
+      .prepare(
+        'SELECT * FROM demands WHERE deleted_at IS NULL AND category = ? AND company_name = ? AND job_title = ? AND directions = ? LIMIT 1'
+      )
+      .get(row.category, row.company_name, row.job_title, row.directions);
+    if (byJobTitle) return byJobTitle;
+
+    if (!row.directions) {
+      const byTitleOnly = db
+        .prepare(
+          'SELECT * FROM demands WHERE deleted_at IS NULL AND category = ? AND company_name = ? AND job_title = ? LIMIT 1'
+        )
+        .get(row.category, row.company_name, row.job_title);
+      if (byTitleOnly) return byTitleOnly;
+      return undefined;
+    }
+  }
+
   const exact = db
     .prepare(
       'SELECT * FROM demands WHERE deleted_at IS NULL AND category = ? AND company_name = ? AND directions = ? LIMIT 1'
@@ -531,18 +628,23 @@ function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
 
   const textFields: Array<keyof ParsedDemandRow> = [
     'start_time',
+    'demand_year',
     'group_name',
     'direct_unit',
     'job_title',
     'job_level',
     'business_field',
     'priority',
+    'job_responsibilities',
     'requirements',
+    'salary_text',
+    'hard_requirements_text',
     'location',
     'province',
     'city',
     'contact_person',
     'notes',
+    'talent_type',
   ];
   for (const field of textFields) {
     const incVal = String(incoming[field] ?? '').trim();
@@ -568,11 +670,17 @@ function diffDemandForUpsert(existing: any, incoming: ParsedDemandRow): {
       changedFields.push(flag);
     }
   }
-  merged.talent_type = existing.talent_type || '';
 
-  const reqOrNotesChanged = changedFields.includes('requirements') || changedFields.includes('notes');
+  const reqOrNotesChanged =
+    changedFields.includes('requirements') ||
+    changedFields.includes('hard_requirements_text') ||
+    changedFields.includes('salary_text') ||
+    changedFields.includes('notes');
   const nextRules = reqOrNotesChanged
-    ? extractHardRulesFromText(merged.requirements, merged.notes)
+    ? extractHardRulesFromText(
+        [merged.hard_requirements_text, merged.requirements, merged.salary_text].filter(Boolean).join('\n'),
+        merged.notes
+      )
     : null;
 
   merged.max_age = incoming.max_age ?? nextRules?.max_age ?? existing.max_age ?? null;
@@ -621,9 +729,9 @@ demandsRouter.post('/import/preview', upload.single('file'), (req, res) => {
     const warnings = [...parsed.warnings];
 
     for (const row of parsed.rows) {
-      const key = `${row.company_name}:::${row.directions}`;
+      const key = `${row.category}:::${row.company_name}:::${row.job_title}:::${row.directions}`;
       if (seenKeys.has(key)) {
-        warnings.push(`表格内存在重复行「${row.company_name} - ${row.directions || '未填方向'}」，已按首条记录去重`);
+        warnings.push(`表格内存在重复行「${row.company_name} - ${row.job_title || row.directions || '未填岗位'}」，已按首条记录去重`);
         continue;
       }
       seenKeys.add(key);
@@ -695,19 +803,21 @@ function handleImportDemandsExcel(req: Request, res: Response) {
 
     const insertStmt = db.prepare(`
       INSERT INTO demands (
-        category, start_time, group_name, direct_unit, company_name, job_title, job_level, business_field,
-        priority, directions, requirements, location, province, city, headcount, contact_person, notes,
-        talent_cc, talent_bsh, talent_phd,
+        category, start_time, demand_year, group_name, direct_unit, company_name, job_title, job_level, business_field,
+        priority, directions, job_responsibilities, requirements, salary_text, hard_requirements_text,
+        location, province, city, headcount, contact_person, notes,
+        talent_cc, talent_bsh, talent_phd, talent_type,
         max_age, min_age, min_degree, min_work_years, min_overseas_years, salary_min, salary_max, school_requirement,
         is_confidential, confidential_note, no_ai_comment
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const updateStmt = db.prepare(`
       UPDATE demands SET
-        start_time = ?, group_name = ?, direct_unit = ?, job_title = ?, job_level = ?, business_field = ?,
-        priority = ?, requirements = ?, location = ?, province = ?, city = ?, headcount = ?,
-        contact_person = ?, notes = ?, talent_cc = ?, talent_bsh = ?, talent_phd = ?,
+        start_time = ?, demand_year = ?, group_name = ?, direct_unit = ?, job_title = ?, job_level = ?, business_field = ?,
+        priority = ?, job_responsibilities = ?, requirements = ?, salary_text = ?, hard_requirements_text = ?,
+        location = ?, province = ?, city = ?, headcount = ?,
+        contact_person = ?, notes = ?, talent_cc = ?, talent_bsh = ?, talent_phd = ?, talent_type = ?,
         max_age = ?, min_age = ?, min_degree = ?, min_work_years = ?, min_overseas_years = ?,
         salary_min = ?, salary_max = ?, school_requirement = ?,
         is_confidential = ?, confidential_note = ?, no_ai_comment = ?,
@@ -730,13 +840,17 @@ function handleImportDemandsExcel(req: Request, res: Response) {
           }
           updateStmt.run(
             merged.start_time,
+            merged.demand_year,
             merged.group_name,
             merged.direct_unit,
             merged.job_title,
             merged.job_level,
             merged.business_field,
             merged.priority,
+            merged.job_responsibilities,
             merged.requirements,
+            merged.salary_text,
+            merged.hard_requirements_text,
             merged.location,
             merged.province,
             merged.city,
@@ -746,6 +860,7 @@ function handleImportDemandsExcel(req: Request, res: Response) {
             merged.talent_cc,
             merged.talent_bsh,
             merged.talent_phd,
+            merged.talent_type,
             merged.max_age,
             merged.min_age,
             merged.min_degree,
@@ -767,6 +882,7 @@ function handleImportDemandsExcel(req: Request, res: Response) {
         const info = insertStmt.run(
           row.category,
           row.start_time,
+          row.demand_year,
           row.group_name,
           row.direct_unit,
           row.company_name,
@@ -775,7 +891,10 @@ function handleImportDemandsExcel(req: Request, res: Response) {
           row.business_field,
           row.priority,
           row.directions,
+          row.job_responsibilities,
           row.requirements,
+          row.salary_text,
+          row.hard_requirements_text,
           row.location,
           row.province,
           row.city,
@@ -785,6 +904,7 @@ function handleImportDemandsExcel(req: Request, res: Response) {
           row.talent_cc,
           row.talent_bsh,
           row.talent_phd,
+          row.talent_type,
           row.max_age,
           row.min_age,
           row.min_degree,

@@ -19,7 +19,7 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import { UPLOADS_DIR } from '../db/database.js';
+import { ROOT_DIR, UPLOADS_DIR } from '../db/database.js';
 import { computeEffectiveAge } from './parser.js';
 import {
   parseExperienceArray,
@@ -27,7 +27,7 @@ import {
   sanitizeWorkExperience,
 } from '../utils/experience.js';
 
-export type ReportTemplateType = 'builtin_soe' | 'builtin_blind' | 'builtin_exec' | 'custom_docx';
+export type ReportTemplateType = 'builtin_ciic' | 'builtin_soe' | 'builtin_blind' | 'builtin_exec' | 'custom_docx';
 
 export interface ReportTemplateRecord {
   id: number;
@@ -342,14 +342,24 @@ export function buildReportFileName(params: {
   demand: Record<string, any>;
   blindMode: boolean;
   maskedName?: string;
+  templateType?: ReportTemplateType;
+  refCode?: string;
 }): string {
-  const { candidate, demand, blindMode, maskedName } = params;
+  const { candidate, demand, blindMode, maskedName, templateType, refCode } = params;
+  const directionRaw =
+    String(demand.job_title || demand.directions || '').split(/[、，,;/；\n]/)[0] || '核心岗位';
+  const directionPart = sanitizeFileSegment(directionRaw, 16) || '核心岗位';
+  const namePart = sanitizeFileSegment(blindMode ? maskedName || candidate.name : candidate.name, 14) || '候选人';
+
+  if (templateType === 'builtin_ciic') {
+    const refPart = sanitizeFileSegment(refCode || buildCiicRefCode(candidate, demand), 18);
+    const blindSuffix = blindMode ? '_盲推' : '';
+    return `${namePart}${refPart}_${directionPart}_中智CIIC推荐报告${blindSuffix}.docx`;
+  }
+
   const companyPart = demand.is_confidential
     ? '某重点央国企客户'
     : sanitizeFileSegment(demand.company_name || demand.group_name || '目标客户', 18) || '目标客户';
-  const directionRaw = String(demand.directions || '').split(/[、，,;/；\n]/)[0] || '核心岗位';
-  const directionPart = sanitizeFileSegment(directionRaw, 16) || '核心岗位';
-  const namePart = sanitizeFileSegment(blindMode ? maskedName || candidate.name : candidate.name, 14) || '候选人';
   const eduStr = [candidate.highest_degree, String(candidate.university || '').split(/[/、，,]/)[0]]
     .filter(Boolean)
     .join('');
@@ -1051,6 +1061,488 @@ function renderCustomDocx(templateRelPath: string, vars: Record<string, string>)
   }) as Buffer;
 }
 
+function escapeXml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildCiicRefCode(candidate: Record<string, any>, demand: Record<string, any>): string {
+  const cId = String(candidate.id || '0').padStart(4, '0');
+  const dId = String(demand.id || '0').padStart(2, '0');
+  return `CIIC${dId}EM${cId}`;
+}
+
+function formatCiicCandidateDisplayName(candidate: Record<string, any>, blindMode: boolean): string {
+  const raw = String(candidate.name || '').trim() || '候选人';
+  if (blindMode) return raw;
+  if (/(先生|女士|博士|Dr\.|Mr\.|Ms\.)/.test(raw)) return raw;
+  const g = String(candidate.gender || '').trim();
+  if (g === '男') return `${raw}先生`;
+  if (g === '女') return `${raw}女士`;
+  return raw;
+}
+
+function ciicRunXml(text: string, opts?: { bold?: boolean; underline?: boolean; size?: number; shaded?: boolean; color?: string }): string {
+  const sz = opts?.size ?? 24;
+  const boldXml = opts?.bold ? '<w:b/><w:bCs/>' : '';
+  const uXml = opts?.underline ? '<w:u w:val="single"/>' : '';
+  const shdXml = opts?.shaded ? '<w:shd w:val="pct10" w:color="auto" w:fill="FFFFFF"/>' : '';
+  const colorXml = opts?.color ? `<w:color w:val="${opts.color}"/>` : '';
+  return `<w:r><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="宋体" w:hAnsi="宋体" w:eastAsia="宋体" w:cs="宋体"/>${boldXml}${uXml}${colorXml}<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>${shdXml}</w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
+}
+
+function ciicInlineMarkdownRuns(text: string, opts?: { size?: number; color?: string }): string {
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*)/g);
+  const chunks: string[] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      chunks.push(ciicRunXml(part.slice(2, -2), { bold: true, size: opts?.size, color: opts?.color }));
+    } else {
+      chunks.push(ciicRunXml(part, { size: opts?.size, color: opts?.color }));
+    }
+  }
+  return chunks.join('') || ciicRunXml('', { size: opts?.size, color: opts?.color });
+}
+
+function ciicEmptyParagraphXml(): string {
+  return '<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr></w:p>';
+}
+
+function ciicSectionHeadingXml(title: string): string {
+  return `<w:p><w:pPr><w:keepNext/><w:spacing w:before="180" w:after="80" w:line="360" w:lineRule="auto"/><w:ind w:right="210"/><w:jc w:val="left"/><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="宋体" w:hAnsi="宋体" w:eastAsia="宋体" w:cs="宋体"/><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/><w:shd w:val="pct10" w:color="auto" w:fill="FFFFFF"/></w:rPr></w:pPr>${ciicRunXml(title, { bold: true, shaded: true })}</w:p>`;
+}
+
+function ciicBodyParagraphXml(text: string, opts?: { indentFirstLine?: boolean; bold?: boolean; spaceAfter?: number; color?: string }): string {
+  const indXml = opts?.indentFirstLine
+    ? '<w:ind w:right="210" w:firstLine="480" w:firstLineChars="200"/>'
+    : '<w:ind w:right="210"/>';
+  const after = opts?.spaceAfter ?? 60;
+  const runs = opts?.bold
+    ? ciicRunXml(text, { bold: true, color: opts?.color })
+    : ciicInlineMarkdownRuns(text, { color: opts?.color });
+  return `<w:p><w:pPr><w:spacing w:after="${after}" w:line="360" w:lineRule="auto"/>${indXml}<w:jc w:val="both"/></w:pPr>${runs}</w:p>`;
+}
+
+function ciicNumberedParagraphXml(num: number, text: string): string {
+  const clean = text.replace(/^\d+[.、．]\s*/, '').trim();
+  // Detect leading "label：body" pattern and bold the label like the CIIC original
+  const kvMatch = clean.match(/^(?:\*\*)?([^：:*]{2,12})(?:\*\*)?([：:])([\s\S]*)$/);
+  const runs = kvMatch
+    ? `${ciicRunXml(`${num}. `, { bold: false })}${ciicRunXml(`${kvMatch[1]}${kvMatch[2]}`, { bold: true })}${ciicInlineMarkdownRuns(kvMatch[3])}`
+    : `${ciicRunXml(`${num}. `, { bold: false })}${ciicInlineMarkdownRuns(clean)}`;
+  return `<w:p><w:pPr><w:spacing w:after="60" w:line="360" w:lineRule="auto"/><w:ind w:left="425" w:right="210" w:hanging="425"/><w:jc w:val="both"/></w:pPr>${runs}</w:p>`;
+}
+
+function ciicUnderlinedEntryHeaderXml(parts: string[]): string {
+  const text = parts.filter(Boolean).join('    ');
+  return `<w:p><w:pPr><w:keepNext/><w:spacing w:before="120" w:after="60" w:line="360" w:lineRule="auto"/><w:ind w:right="210"/><w:jc w:val="left"/></w:pPr>${ciicRunXml(text, { bold: true, underline: true })}</w:p>`;
+}
+
+function ciicTopMetaTableXml(params: {
+  candidateLabel: string;
+  direction: string;
+  birthText: string;
+  originText: string;
+}): string {
+  const cell = (label: string, val: string, width: number) =>
+    `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:after="80" w:line="360" w:lineRule="auto"/><w:jc w:val="left"/></w:pPr>${ciicRunXml(label, { bold: true })}${ciicRunXml(val || '—', { bold: false })}</w:p></w:tc>`;
+
+  return `<w:tbl><w:tblPr><w:tblW w:w="8312" w:type="dxa"/><w:tblInd w:w="0" w:type="dxa"/><w:tblBorders><w:top w:val="none" w:color="auto" w:sz="0" w:space="0"/><w:left w:val="none" w:color="auto" w:sz="0" w:space="0"/><w:bottom w:val="none" w:color="auto" w:sz="0" w:space="0"/><w:right w:val="none" w:color="auto" w:sz="0" w:space="0"/><w:insideH w:val="none" w:color="auto" w:sz="0" w:space="0"/><w:insideV w:val="none" w:color="auto" w:sz="0" w:space="0"/></w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="60" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="4070"/><w:gridCol w:w="4242"/></w:tblGrid><w:tr>${cell('候 选 人：', params.candidateLabel, 4070)}${cell('推荐方向：', params.direction, 4242)}</w:tr><w:tr>${cell('出生年月：', params.birthText, 4070)}${cell('来源国家/地区：', params.originText, 4242)}</w:tr></w:tbl>`;
+}
+
+interface ParsedCiicSections {
+  meta: {
+    direction?: string;
+    birthText?: string;
+    originText?: string;
+    refCode?: string;
+  };
+  sections: Map<string, string[]>;
+  orderedSectionNames: string[];
+  isStructuredCiic: boolean;
+}
+
+function parseCiicReportMarkdown(reportContent: string): ParsedCiicSections {
+  const lines = String(reportContent || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n');
+  const meta: ParsedCiicSections['meta'] = {};
+  const sections = new Map<string, string[]>();
+  const orderedSectionNames: string[] = [];
+  let currentSection: string | null = null;
+
+  const knownHeadings = new Set([
+    '候选人简评',
+    '个人信息',
+    '教育背景',
+    '工作履历',
+    '工作经历',
+    '项目经历',
+    '论文',
+    '代表性论文',
+    '学术服务',
+    '荣誉与奖励',
+    '荣誉奖励',
+  ]);
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || /^---+$/.test(line)) continue;
+    if (/^#\s*中智推荐候选人报告/.test(line)) continue;
+
+    // Extract top meta lines before first section
+    if (!currentSection) {
+      const dirM = line.match(/^(?:\*\*)?推荐方向(?:\*\*)?[：:]\s*(.+)$/);
+      if (dirM) {
+        meta.direction = dirM[1].trim();
+        continue;
+      }
+      const birthM = line.match(/^(?:\*\*)?出生年月(?:\*\*)?[：:]\s*(.+)$/);
+      if (birthM) {
+        meta.birthText = birthM[1].trim();
+        continue;
+      }
+      const originM = line.match(/^(?:\*\*)?来源国家\/地区(?:\*\*)?[：:]\s*(.+)$/);
+      if (originM) {
+        meta.originText = originM[1].trim();
+        continue;
+      }
+      const refM = line.match(/^(?:\*\*)?Ref(?:\*\*)?[：:]\s*(.+)$/i);
+      if (refM) {
+        meta.refCode = refM[1].trim();
+        continue;
+      }
+    }
+
+    const h2 = line.match(/^#{1,2}\s+(.+)$/);
+    if (h2) {
+      const heading = h2[1].replace(/\*\*/g, '').replace(/^[一二三四五六七八九十\d]+[、.．\s]+/, '').trim();
+      currentSection = heading;
+      if (!sections.has(heading)) {
+        sections.set(heading, []);
+        orderedSectionNames.push(heading);
+      }
+      continue;
+    }
+
+    if (knownHeadings.has(line.replace(/\*\*/g, '').trim())) {
+      const heading = line.replace(/\*\*/g, '').trim();
+      currentSection = heading;
+      if (!sections.has(heading)) {
+        sections.set(heading, []);
+        orderedSectionNames.push(heading);
+      }
+      continue;
+    }
+
+    if (currentSection) {
+      sections.get(currentSection)!.push(line);
+    }
+  }
+
+  const isStructuredCiic =
+    sections.has('候选人简评') ||
+    sections.has('个人信息') ||
+    sections.has('教育背景') ||
+    sections.has('工作履历') ||
+    sections.has('项目经历');
+
+  return { meta, sections, orderedSectionNames, isStructuredCiic };
+}
+
+function renderSectionLinesToCiicXml(sectionName: string, lines: string[]): string[] {
+  const xmlParts: string[] = [];
+  let itemNum = 1;
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+
+    // Entry header like "### 2023.05 - 2023.09 | 香港中文大学 | 研究助理"
+    if (/^#{3,4}\s+/.test(line)) {
+      const clean = line.replace(/^#{3,4}\s+/, '').replace(/\*\*/g, '').trim();
+      const parts = clean.split(/\s*\|\s*/).filter(Boolean);
+      xmlParts.push(ciicUnderlinedEntryHeaderXml(parts.length > 0 ? parts : [clean]));
+      itemNum = 1;
+      continue;
+    }
+
+    // Sub-labels like "工作内容：" / "项目描述：" / "项目内容："
+    const subLabelMatch = line.match(/^(?:\*\*)?(工作内容|项目描述|项目内容)(?:\*\*)?([：:])\s*(.*)$/);
+    if (subLabelMatch) {
+      xmlParts.push(ciicBodyParagraphXml(`${subLabelMatch[1]}${subLabelMatch[2]}`, { bold: true, spaceAfter: 40 }));
+      if (subLabelMatch[3].trim()) {
+        xmlParts.push(ciicBodyParagraphXml(subLabelMatch[3].trim(), { indentFirstLine: true }));
+      }
+      itemNum = 1;
+      continue;
+    }
+
+    // Education lines: "2023 - 至今 | 伦敦大学学院 (QS:9) / 计算机科学 / 博士"
+    if (sectionName === '教育背景') {
+      const clean = line.replace(/^[-*•\d.、\s]+/, '').replace(/`/g, '').trim();
+      const eduSplit = clean.split(/\s*\|\s*/);
+      if (eduSplit.length >= 2) {
+        xmlParts.push(ciicBodyParagraphXml(`${eduSplit[0]}    ${eduSplit.slice(1).join(' / ')}`));
+      } else {
+        xmlParts.push(ciicBodyParagraphXml(clean));
+      }
+      continue;
+    }
+
+    // Personal info KV lines
+    if (sectionName === '个人信息') {
+      const clean = line.replace(/^[-*•]\s*/, '').replace(/\*\*/g, '').trim();
+      xmlParts.push(ciicBodyParagraphXml(clean));
+      continue;
+    }
+
+    // Numbered / bulleted items
+    if (/^(?:\d+[.、．]|[-*•])\s+/.test(line)) {
+      const clean = line.replace(/^(?:\d+[.、．]|[-*•])\s+/, '').trim();
+      xmlParts.push(ciicNumberedParagraphXml(itemNum++, clean));
+      continue;
+    }
+
+    // Regular paragraph
+    xmlParts.push(ciicBodyParagraphXml(line, { indentFirstLine: sectionName === '项目经历' }));
+  }
+
+  return xmlParts;
+}
+
+function renderCiicDocx(params: {
+  candidate: Record<string, any>;
+  demand: Record<string, any>;
+  vars: Record<string, string>;
+  blindMode: boolean;
+  refCode: string;
+}): Buffer {
+  const { candidate, demand, vars, blindMode, refCode } = params;
+  const masterPath = path.join(ROOT_DIR, 'server', 'assets', 'ciic-template.docx');
+  if (!fs.existsSync(masterPath)) {
+    throw new Error('中智 CIIC 标准报告母版文件缺失 (server/assets/ciic-template.docx)');
+  }
+
+  const zip = new PizZip(fs.readFileSync(masterPath));
+  const docFile = zip.file('word/document.xml');
+  if (!docFile) {
+    throw new Error('中智 CIIC 母版 word/document.xml 损坏');
+  }
+
+  const originalXml = docFile.asText();
+  const bodyStartIdx = originalXml.indexOf('<w:body>');
+  const sectStartIdx = originalXml.lastIndexOf('<w:sectPr');
+  if (bodyStartIdx < 0 || sectStartIdx < 0) {
+    throw new Error('中智 CIIC 母版结构解析失败');
+  }
+
+  const parsed = parseCiicReportMarkdown(vars.report_content || '');
+  const effectiveAge = computeEffectiveAge(candidate.age, candidate.birth_year);
+  const direction =
+    parsed.meta.direction ||
+    String(demand.job_title || '').trim() ||
+    String(demand.directions || '').split(/[、，,;/；\n]/)[0]?.trim() ||
+    '核心岗位';
+  const birthText =
+    parsed.meta.birthText ||
+    (candidate.birth_year ? `${candidate.birth_year}年` : effectiveAge != null ? `约${new Date().getFullYear() - effectiveAge}年` : '待补充');
+  const originText =
+    parsed.meta.originText ||
+    (candidate.overseas_years && Number(candidate.overseas_years) > 0
+      ? `海外（${candidate.location || '待补充'}）`
+      : candidate.location || '中国');
+  const effectiveRef = parsed.meta.refCode || refCode;
+  const candidateLabel = formatCiicCandidateDisplayName(candidate, blindMode);
+
+  const bodyParts: string[] = [];
+
+  // 1. Main Title
+  bodyParts.push(
+    `<w:p><w:pPr><w:spacing w:before="120" w:after="160" w:line="360" w:lineRule="auto"/><w:ind w:right="210"/><w:jc w:val="center"/></w:pPr>${ciicRunXml('中智推荐候选人报告', { bold: true, size: 28 })}</w:p>`
+  );
+
+  // Blind mode notice if enabled
+  if (blindMode) {
+    bodyParts.push(
+      ciicBodyParagraphXml(
+        '【盲推脱敏版】本报告已隐去候选人真实姓名、联系方式及现任职机构全称；确认面试意向后提供完整实名资料。',
+        { bold: true, color: '92400E', spaceAfter: 100 }
+      )
+    );
+  }
+
+  // 2. Top 2-column Metadata Table + Ref line
+  bodyParts.push(
+    ciicTopMetaTableXml({
+      candidateLabel,
+      direction,
+      birthText,
+      originText,
+    })
+  );
+  bodyParts.push(ciicBodyParagraphXml(`Ref：${effectiveRef}`, { spaceAfter: 120 }));
+
+  const noAiComment = Boolean(demand.no_ai_comment);
+
+  if (parsed.isStructuredCiic) {
+    // Render sections parsed from CIIC-structured Markdown
+    for (const secName of parsed.orderedSectionNames) {
+      const secLines = parsed.sections.get(secName) || [];
+      if (secLines.length === 0) continue;
+      bodyParts.push(ciicSectionHeadingXml(secName));
+      if (secName === '候选人简评' && noAiComment) {
+        const selfText =
+          vars.candidate_self_comment || '【请填入候选人原始自评，本客户明确禁止 AI 生成或改写评述】';
+        for (const ln of selfText.split('\n').filter((s) => s.trim())) {
+          bodyParts.push(ciicBodyParagraphXml(ln.trim()));
+        }
+      } else {
+        bodyParts.push(...renderSectionLinesToCiicXml(secName, secLines));
+      }
+      bodyParts.push(ciicEmptyParagraphXml());
+    }
+
+    // If no_ai_comment has custom self-comment and no 候选人简评 section existed, append it
+    if (noAiComment && !parsed.sections.has('候选人简评')) {
+      bodyParts.push(ciicSectionHeadingXml('候选人原始自评'));
+      bodyParts.push(
+        ciicBodyParagraphXml(
+          vars.candidate_self_comment || '【请填入候选人原始自评，本客户明确禁止 AI 生成或改写评述】'
+        )
+      );
+    }
+  } else {
+    // Auto-assemble full CIIC standard report from structured candidate profile + optional freeform report_content
+    bodyParts.push(ciicSectionHeadingXml('候选人简评'));
+    if (noAiComment) {
+      bodyParts.push(
+        ciicBodyParagraphXml(
+          vars.candidate_self_comment || '【请填入候选人原始自评，本客户明确禁止 AI 生成或改写评述】'
+        )
+      );
+    } else {
+      const schoolTags = parseJsonArray(candidate.school_tags);
+      const skills = parseJsonArray(candidate.skills);
+      const briefItems: string[] = [];
+      briefItems.push(
+        `教育背景：${[candidate.university, schoolTags.length ? `(${schoolTags.join('/')})` : '', candidate.highest_degree].filter(Boolean).join(' ') || '详见教育背景'}。`
+      );
+      if (candidate.current_company || candidate.current_title || candidate.summary) {
+        briefItems.push(
+          `工作背景：${[candidate.current_company, candidate.current_title].filter(Boolean).join(' · ')}${candidate.summary ? `；${candidate.summary}` : ''}`
+        );
+      }
+      if (skills.length > 0) {
+        briefItems.push(`技术擅长：${skills.join('、')}。`);
+      }
+      if (vars.report_content) {
+        const extraLines = vars.report_content
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .map((l) => l.replace(/^#+\s*/, '').trim())
+          .filter(Boolean);
+        briefItems.push(...extraLines.slice(0, 6));
+      }
+      briefItems.forEach((item, idx) => {
+        bodyParts.push(ciicNumberedParagraphXml(idx + 1, item));
+      });
+    }
+    bodyParts.push(ciicEmptyParagraphXml());
+
+    // 个人信息
+    bodyParts.push(ciicSectionHeadingXml('个人信息'));
+    const personalLines = [
+      '籍    贯：待补充',
+      '婚育状况：待补充',
+      '政治面貌：待补充',
+      `期望地点：${vars.location || '待确认'}`,
+      '目前薪酬：待确认',
+      `期望薪酬：${vars.expected_salary || '薪酬可谈'}`,
+      '看新机会原因：寻求更契合的长期发展平台与核心研发机会。',
+    ];
+    for (const pl of personalLines) {
+      bodyParts.push(ciicBodyParagraphXml(pl));
+    }
+    bodyParts.push(ciicEmptyParagraphXml());
+
+    // 教育背景
+    bodyParts.push(ciicSectionHeadingXml('教育背景'));
+    const eduHistory = parseEducationHistory(candidate.education_history);
+    if (eduHistory.length > 0) {
+      for (const ed of eduHistory) {
+        const period =
+          ed.start_year || ed.end_year ? `${ed.start_year || ''} - ${ed.end_year || '至今'}` : '教育经历';
+        const detail = [ed.school, ed.major, ed.degree].filter(Boolean).join(' / ');
+        bodyParts.push(ciicBodyParagraphXml(`${period}    ${detail}`));
+      }
+    } else {
+      for (const ln of formatEducationLines(candidate)) {
+        bodyParts.push(ciicBodyParagraphXml(ln));
+      }
+    }
+    bodyParts.push(ciicEmptyParagraphXml());
+
+    // 工作履历
+    const workList = sanitizeWorkExperience(parseExperienceArray(candidate.work_experience));
+    if (workList.length > 0) {
+      bodyParts.push(ciicSectionHeadingXml('工作履历'));
+      for (const w of workList) {
+        const period = [w.start_date, w.end_date].filter(Boolean).join(' - ') || '工作经历';
+        bodyParts.push(ciicUnderlinedEntryHeaderXml([period, w.company, w.title]));
+        if (w.description) {
+          bodyParts.push(ciicBodyParagraphXml('工作内容：', { bold: true, spaceAfter: 40 }));
+          const descLines = w.description
+            .split(/\n+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          descLines.forEach((dl, idx) => {
+            bodyParts.push(ciicNumberedParagraphXml(idx + 1, dl));
+          });
+        }
+      }
+      bodyParts.push(ciicEmptyParagraphXml());
+    }
+
+    // 项目经历
+    const projectList = sanitizeProjectExperience(parseExperienceArray(candidate.project_experience));
+    if (projectList.length > 0) {
+      bodyParts.push(ciicSectionHeadingXml('项目经历'));
+      for (const p of projectList) {
+        const period = [p.start_date, p.end_date].filter(Boolean).join(' - ') || '项目经历';
+        bodyParts.push(ciicUnderlinedEntryHeaderXml([period, p.name, p.role || '']));
+        if (p.description) {
+          bodyParts.push(ciicBodyParagraphXml('项目内容：', { bold: true, spaceAfter: 40 }));
+          const descLines = p.description
+            .split(/\n+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          descLines.forEach((dl, idx) => {
+            bodyParts.push(ciicNumberedParagraphXml(idx + 1, dl));
+          });
+        }
+      }
+      bodyParts.push(ciicEmptyParagraphXml());
+    }
+  }
+
+  const nextDocumentXml =
+    originalXml.slice(0, bodyStartIdx + '<w:body>'.length) +
+    bodyParts.join('') +
+    originalXml.slice(sectStartIdx);
+
+  zip.file('word/document.xml', nextDocumentXml);
+  return zip.generate({
+    type: 'nodebuffer',
+    compression: 'DEFLATE',
+  }) as Buffer;
+}
+
 export async function generateReportDocxBuffer(params: {
   candidate: Record<string, any>;
   demand: Record<string, any>;
@@ -1097,22 +1589,34 @@ export async function generateReportDocxBuffer(params: {
     candidateSelfComment: effectiveSelfComment,
   });
 
+  const ciicRefCode = buildCiicRefCode(candidate, demand);
+
   const buffer =
     template.template_type === 'custom_docx'
       ? renderCustomDocx(template.file_path, vars)
-      : await renderBuiltinDocx({
-          templateType: template.template_type,
-          vars,
-          demand,
-          blindMode: effectiveBlindMode,
-          recommendation,
-        });
+      : template.template_type === 'builtin_ciic'
+        ? renderCiicDocx({
+            candidate: effectiveCandidate,
+            demand,
+            vars,
+            blindMode: effectiveBlindMode,
+            refCode: ciicRefCode,
+          })
+        : await renderBuiltinDocx({
+            templateType: template.template_type,
+            vars,
+            demand,
+            blindMode: effectiveBlindMode,
+            recommendation,
+          });
 
   const fileName = buildReportFileName({
     candidate: effectiveCandidate,
     demand,
     blindMode: effectiveBlindMode,
     maskedName,
+    templateType: template.template_type,
+    refCode: ciicRefCode,
   });
 
   return {

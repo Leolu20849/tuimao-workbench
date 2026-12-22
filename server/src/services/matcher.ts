@@ -1007,37 +1007,85 @@ export function buildReportPrompt(candidateId: number, demandId: number): {
     structuredExperienceText
       ? `${structuredExperienceText}\n简历原文节选：\n${candidate.raw_resume_text || ''}`
       : candidate.raw_resume_text,
-    3000
+    2500
   );
   const activitiesText = activities
     .map((a) => `[${a.created_at}] ${clip(a.content, 260)}`)
     .join('\n');
 
-  const prompt = `请为以下候选人生成一份专业的《候选人推荐报告》（Markdown 格式），用于推荐给客户对接人。
-要求：直接输出最终推荐报告正文，禁止输出思考分析过程。
+  const prompt = `请严格按照【中智 CIIC 推荐候选人报告】标准模板结构，为以下候选人生成一份专业、客观的推荐报告（Markdown 格式），用于直接交付客户或导出为中智标准 Word 报告。
+要求：直接输出最终推荐报告正文，禁止输出思考分析过程，严禁编造简历中不存在的经历、论文或奖项。
 ${
   noAiCommentWarning
-    ? '⚠️ 特别注意：该客户明确要求「评述部分不可AI生成，只写候选人自评内容」。请将【顾问评述】板块留空并用占位符标注「[请填入候选人原始自评，本客户禁止AI撰写评述]」，其余客观信息正常整理。'
+    ? '⚠️ 特别注意：该客户明确要求「评述部分不可AI生成，只写候选人自评内容」。请将【候选人简评】留白并用占位符标注「[请填入候选人原始自评，本客户禁止AI撰写评述]」，其余客观信息正常整理。'
     : ''
 }
 
-报告结构：
-1. 基本信息一览（姓名、性别、年龄、学历、毕业院校及属性、工作年限、现居地、期望薪酬区间、到岗意向）
-2. 核心亮点与岗位匹配度分析（对照客户需求逐条回应）
-3. 代表性科研/项目经历提炼
-4. ${noAiCommentWarning ? '候选人自评（留白占位，禁止AI编写）' : '顾问综合评述与沟通纪要'}
+请严格按以下章节标题与格式输出：
+
+推荐方向：${clip(demand.job_title || demand.directions || '核心技术方向', 40)}
+出生年月：${candidate.birth_year ? `${candidate.birth_year}年` : '待补充'}
+来源国家/地区：根据候选人当前所在/留学国家或城市填写（如 英国 / 美国 / 中国北京）
+
+## 候选人简评
+${
+  noAiCommentWarning
+    ? '[请填入候选人原始自评，本客户禁止AI撰写评述]'
+    : `1. **教育背景**：概括最高学历及本硕博院校（标注 QS/985/211 属性）、专业及核心研究方向与擅长领域。
+2. **工作背景**：概括核心科研/产业工作经历、主导研发或工程实践成果及团队/学术服务经验。
+3. **技术擅长**：分点概括熟练掌握的编程语言、工具平台、算法/工程方法及专业领域技能。
+4. **科研情况**：概括奖学金、竞赛获奖、论文发表、专利或审稿人等学术/技术荣誉（如无科研经历则概括核心项目业绩）。`
+}
+
+## 个人信息
+籍贯：待补充
+婚育状况：待补充
+政治面貌：待补充
+期望地点：${clip(candidate.location, 40) || '待确认'}
+目前薪酬：待确认
+期望薪酬：${clip(candidate.expected_salary_text, 60) || '薪酬可谈'}
+看新机会原因：结合沟通记录或客观情况填写（如：寻求国内高层次研发平台与发展机会）
+
+## 教育背景
+按时间倒序逐行输出，每行格式：\`起始年 - 结束年 | 学校名称 (QS/985/211属性) / 专业 / 学历\`
+
+## 工作履历
+按时间倒序输出每段工作/博后/研究助理经历（无工作经历可略去本节）：
+### 起始时间 - 结束时间 | 公司/机构名称 | 职位
+工作内容：
+1. ...
+2. ...
+
+## 项目经历
+按时间倒序输出核心项目/课题经历（无则结合简历提炼）：
+### 起始时间 - 结束时间 | 机构/公司名称 | 项目名称
+项目描述：一句话概括项目背景与目标。
+项目内容：
+1. ...
+2. ...
+
+## 论文
+（仅当简历中有论文/专利/谷歌学术信息时输出，无则省略本节）
+
+## 学术服务
+（仅当简历中有审稿人/会议组织/助教等学术服务时输出，无则省略本节）
+
+## 荣誉与奖励
+（仅当简历中有奖学金/竞赛获奖/荣誉称号时输出，无则省略本节）
 
 客户需求：
 ${clip(`${demand.group_name || ''} - ${demand.company_name || ''}`, 120)}（${clip(demand.location, 60)}）
+岗位：${clip(demand.job_title, 80)}
 方向：${clip(demand.directions, 300)}
+职责：${clip(demand.job_responsibilities, 300)}
 要求：${clip(demand.requirements, 400)}
 备注：${clip(demand.notes, 300)}${demandDocSnippet ? `\n附件要点：${demandDocSnippet}` : ''}
 
 候选人档案：
-姓名：${clip(candidate.name, 60)} | 性别：${clip(candidate.gender, 20)} | 年龄：${effectiveAge ?? '未知'}
+姓名：${clip(candidate.name, 60)} | 性别：${clip(candidate.gender, 20)} | 年龄：${effectiveAge ?? '未知'} | 出生年份：${candidate.birth_year ?? '未知'}
 学历：${clip(candidate.highest_degree, 30)} | 院校：${clip(candidate.university, 80)}（${parseJsonArray(candidate.school_tags).slice(0, 6).join('、')}）
 工作年限：${candidate.work_years ?? '未知'}年 | 海外经历：${candidate.overseas_years ?? '未知'}年
-期望薪酬：${clip(candidate.expected_salary_text, 80) || '待确认'}
+期望薪酬：${clip(candidate.expected_salary_text, 80) || '薪酬可谈'}
 当前任职：${clip(`${candidate.current_company || ''} ${candidate.current_title || ''}`, 120)}
 简历摘要：${clip(candidate.summary, 600)}
 简历原文节选：${resumeExcerpt}

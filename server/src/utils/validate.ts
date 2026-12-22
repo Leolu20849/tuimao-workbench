@@ -32,7 +32,14 @@ export const VALID_DEMAND_PRIORITIES = [
 
 export const VALID_DEMAND_CATEGORIES = ['non_special', 'special'] as const;
 
-export const VALID_DEMAND_TALENT_TYPES = ['CC', 'BSH', '应届博士', '卓越工程师'] as const;
+export const VALID_DEMAND_TALENT_TYPES = [
+  'BSH',
+  'CC青年',
+  'CC创新',
+  '应届博士',
+  '卓越工程师',
+  'CC',
+] as const;
 
 export const VALID_TASK_TYPES = [
   'follow_up',

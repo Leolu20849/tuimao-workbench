@@ -64,12 +64,90 @@ export function computePageFingerprint(input: PageFingerprintInput): string {
   return [url, title, heading, sub, mockProfile].join('||');
 }
 
+function collectSnapshotDocs(root: Document, out: Document[] = [], depth = 0, seen = new Set<Document>()): Document[] {
+  if (!root || seen.has(root)) return out;
+  seen.add(root);
+  out.push(root);
+  if (depth >= 4) return out;
+  try {
+    for (const frame of Array.from(root.querySelectorAll('iframe'))) {
+      try {
+        const fd = (frame as HTMLIFrameElement).contentDocument;
+        if (fd && fd.body) collectSnapshotDocs(fd, out, depth + 1, seen);
+      } catch {
+        // Cross-origin iframe
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return out;
+}
+
+function isBossIframeContext(doc: Document): boolean {
+  try {
+    const href = doc.defaultView?.location?.href || doc.URL || '';
+    if (/zhipin\.com/i.test(href)) return true;
+    return doc.documentElement?.dataset?.mockSite === 'boss';
+  } catch {
+    return false;
+  }
+}
+
+function findActiveSnapshotRoot(doc: Document): Document | Element {
+  if (!isBossIframeContext(doc)) return doc;
+  const docs = collectSnapshotDocs(doc);
+
+  // Prefer the last visible resume modal/dialog container so switching candidates on a list page updates fingerprint
+  const modalSelectors = [
+    '.resume-detail-wrap',
+    '.resume-layout-wrap',
+    '.lib-standard-resume',
+    '.geek-resume-dialog',
+    '.resume-dialog',
+    '.resume-box',
+    '[class*="resume-detail"]',
+    '[class*="resume-layout"]',
+    '[class*="geek-detail"]',
+    '[class*="resume-dialog"]',
+    '.boss-popup__content',
+  ];
+
+  for (let dIdx = docs.length - 1; dIdx >= 0; dIdx--) {
+    const curDoc = docs[dIdx];
+    for (const sel of modalSelectors) {
+      try {
+        const nodes = Array.from(curDoc.querySelectorAll(sel));
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const el = nodes[i] as HTMLElement;
+          const txt = (el.innerText || el.textContent || '').trim();
+          if (txt.length < 30) continue;
+          const style = curDoc.defaultView?.getComputedStyle?.(el);
+          if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+          return el;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return docs.length > 1 ? docs[docs.length - 1] : doc;
+}
+
 export function readPageSnapshot(doc: Document, win: Window): PageFingerprintInput {
+  const root = findActiveSnapshotRoot(doc) as Document;
+  const rootText =
+    root !== doc
+      ? cleanInline(((root as unknown as HTMLElement).innerText || (root as unknown as HTMLElement).textContent || '').slice(0, 120))
+      : '';
+  const headingText = queryFirstText(root, PROFILE_HEADING_SELECTORS) || rootText;
+  const subHeadingText = queryFirstText(root, PROFILE_SUBHEADING_SELECTORS);
   return {
     url: win.location?.href || '',
     title: doc.title || '',
-    headingText: queryFirstText(doc, PROFILE_HEADING_SELECTORS),
-    subHeadingText: queryFirstText(doc, PROFILE_SUBHEADING_SELECTORS),
+    headingText,
+    subHeadingText,
     mockProfile: doc.documentElement?.dataset?.mockProfile || '',
   };
 }
@@ -212,6 +290,45 @@ export function attachSpaMonitor(
   doc.addEventListener('click', onDocumentClick, { passive: true, capture: true });
 
   const observers: MutationObserver[] = [];
+  const observedBodies = new WeakSet<Node>();
+
+  const observeBody = (targetBody: HTMLElement | null | undefined, watchIframes = false) => {
+    if (!targetBody || observedBodies.has(targetBody) || typeof MutationObserver === 'undefined') return;
+    observedBodies.add(targetBody);
+    const obs = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+          if (watchIframes) attachIframeObservers();
+          monitor.schedule('dom_mutation');
+          return;
+        }
+      }
+    });
+    obs.observe(targetBody, {
+      childList: true,
+      subtree: true,
+    });
+    observers.push(obs);
+  };
+
+  const attachIframeObservers = (rootDoc: Document = doc, depth = 0) => {
+    if (depth > 4) return;
+    try {
+      for (const frame of Array.from(rootDoc.querySelectorAll('iframe'))) {
+        try {
+          const fd = (frame as HTMLIFrameElement).contentDocument;
+          if (fd?.body) {
+            observeBody(fd.body, true);
+            attachIframeObservers(fd, depth + 1);
+          }
+        } catch {
+          // Cross-origin iframe
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   if (typeof MutationObserver !== 'undefined') {
     // 1. Watch <title> text updates (lightweight SPA route indicator)
@@ -241,21 +358,10 @@ export function attachSpaMonitor(
     }
 
     // 3. Lightweight body childList observer for SPA drawer / modal / h1 swaps
-    if (doc.body) {
-      const bodyObserver = new MutationObserver((mutations) => {
-        for (const m of mutations) {
-          if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-            monitor.schedule('dom_mutation');
-            return;
-          }
-        }
-      });
-      bodyObserver.observe(doc.body, {
-        childList: true,
-        subtree: true,
-      });
-      observers.push(bodyObserver);
-    }
+    // (same-origin iframe bridging is BOSS-only so other sites keep top-document behavior)
+    const bossIframeContext = isBossIframeContext(doc);
+    observeBody(doc.body, bossIframeContext);
+    if (bossIframeContext) attachIframeObservers();
   }
 
   const originalDispose = monitor.dispose;

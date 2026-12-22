@@ -109,18 +109,19 @@ test('StandardDemand-2: 标准岗位模板导出与解析（含合并表头「�
   fs.writeFileSync(tplPath, tplBuf);
   const tplParsed = parseDemandsExcelWithMeta(tplPath);
   assert.equal(tplParsed.sheets[0].mode, 'dynamic');
-  assert.equal(tplParsed.rows.length, 1);
-  const sample = tplParsed.rows[0];
-  assert.ok(sample.direct_unit);
-  assert.ok(sample.job_title);
-  assert.equal(sample.province, '山东省');
-  assert.equal(sample.city, '青岛市');
-  assert.equal(sample.location, '山东省青岛市');
-  assert.equal(sample.min_degree, '博士');
-  assert.equal(sample.min_age, 30);
-  assert.equal(sample.max_age, 45);
-  assert.equal(sample.headcount, 1);
-  assert.ok(sample.requirements);
+  assert.equal(tplParsed.rows.length, 2);
+  const specialSample = tplParsed.rows.find((r) => r.category === 'special');
+  const nonSpecialSample = tplParsed.rows.find((r) => r.category === 'non_special');
+  assert.ok(specialSample && nonSpecialSample);
+  assert.equal(specialSample.talent_type, 'CC青年');
+  assert.equal(nonSpecialSample.province, '山东省');
+  assert.equal(nonSpecialSample.city, '青岛市');
+  assert.equal(nonSpecialSample.location, '山东省青岛市');
+  assert.equal(nonSpecialSample.min_degree, '硕士');
+  assert.equal(nonSpecialSample.min_age, 30);
+  assert.equal(nonSpecialSample.max_age, 45);
+  assert.equal(nonSpecialSample.headcount, 1);
+  assert.ok(nonSpecialSample.requirements);
 
   // 2. 模拟《岗位详情.xlsx》结构（标题行 + 附件行 + 合并子表头）
   const wb = buildStandardWorkbook([

@@ -327,6 +327,12 @@ export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
     work_experience: (candidate.work_experience || []).filter(
       (item) => item && (item.company || item.title || item.description)
     ),
+    education_history: (candidate.education_history || []).filter(
+      (item) => item && (item.school || item.degree || item.major)
+    ),
+    project_experience: (candidate.project_experience || []).filter(
+      (item) => item && (item.name || item.role || item.description)
+    ),
     source_url: candidate.url,
   };
 

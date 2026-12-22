@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-21 22:04
+> 最后更新：2026-12-22 13:45
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -145,6 +145,11 @@
   - **三端构建与本地生产发布**：`server`（`tsc` + 56/56）、`client`（`tsc --noEmit` + Vite 生产打包）、`extension`（`tsc --noEmit` + 40/40 + MV3 三入口构建）全部通过，合入 `/Users/a1-6/Projects/腿毛工作台` 本地 `main`（未推送远程）并启动 `http://127.0.0.1:3888` 验证 `/api/health` 与首页均 200 正常。
   - **Whisper / ASR 前端入口暂时隐藏**：新增 `client/src/lib/features.ts`（`ENABLE_WHISPER_FEATURES = false`），在设置页「扩展与工具」与候选人详情抽屉中隐藏电话录音转写（Whisper / ASR）面板并跳过 `/api/settings/asr-status` 探测请求，保留后端接口与历史录音时间轴展示以便后续随时开启。
   - **人才库列表单条删除与批量删除**：后端新增 `POST /api/candidates/batch-delete`（单事务批量软删除并同步 FTS 索引，含回归测试，全量服务端测试增至 **57/57**），前端 `CandidatesPage` 列表每行补齐删除按钮、底部浮动批量栏新增「批量删除」（移入回收站，可随时恢复）。
+- **职位管理最新双表导入/一键导出与中智 CIIC 标准推荐报告模板（2026-12-22）**：
+  - **职位管理表头优化与双向 Excel 闭环**：对照《岗位需求表头.xlsx》（专项 14 列 / 非专项 12 列），在 `demands` 表向后兼容新增 `demand_year`（所属年份）、`job_responsibilities`（职责描述）、`salary_text`（岗位薪酬）、`hard_requirements_text`（硬性要求原文）4 列并同步 FTS5 索引；`VALID_DEMAND_TALENT_TYPES` 细化升级为 `BSH`、`CC青年`、`CC创新`、`应届博士`、`卓越工程师`（兼容历史 `CC`）；重构 `GET /api/demands/import/template` 生成「专项 / 非专项」标准双 Sheet 模板；新增 `GET /api/demands/export` 一键导出全部/筛选岗位为标准双 Sheet Excel（与导入模板列顺序 100% 一致，支持 Round-Trip 修改后再导入）；前端 `DemandsPage` 新增「一键导出 Excel」按钮并同步更新新建/编辑表单与详情抽屉字段。
+  - **中智 CIIC 标准推荐候选人报告模板与后台生成保护**：清洗并内置官方母版 `server/assets/ciic-template.docx`（100% 保留 CIIC Logo 页眉、商业资料标注、CIIC 大水印、蓝色双线边框与中智页脚地址/页码，已于 `.gitignore` 放行且零个人隐私）；在 `report_templates` 预置 `builtin_ciic`（`中智 CIIC 标准推荐候选人报告`）并自动设为默认模板；升级 `matcher.ts` `buildReportPrompt` 与 `reportExport.ts` `renderCiicDocx`，支持按中智官方结构一键生成与像素级原版 Word 导出（文件名遵循 `{姓名}{Ref}_{方向}_中智CIIC推荐报告.docx`，同时严格支持盲推脱敏与 `no_ai_comment` 原始自评红线）；新增全局 `client/src/components/ReportTaskContext.tsx` 挂载于 `App.tsx`，在匹配页弹窗与人才详情抽屉双入口均支持**关弹窗/切页面后后台继续流式生成、结果自动缓存（关联推荐记录自动落盘归档）、侧边栏进度条提醒与手动「取消生成」真中止**。
+  - **BOSS 直聘工作经历识别深度修复（`extension`）**：修复了 5 处 BOSS 招聘端真实排版导致工作经历识别失败的根因——① `parsers.ts` `parseSingleExperienceItem` 修复日期独占首行（`2021.03-至今\n公司\n职位`）时 `headerLines` 为空导致整段经历被丢弃的致命 Bug；② `parseWorkExperienceFromText` 自动识别日期前置时间轴布局，不再错误向前跨段偷行；③ `WORK_SECTION_HEADING_RE` 兼容 `工作经历（共3段）`、`工作经历 5年`、`最近工作经历` 等带后缀标题；④ `extractor.ts` 新增同源 `iframe` 安全穿透（兼容 BOSS 推荐牛人/搜索牛人 `recommendFrame` 等 iframe 简历弹窗）；⑤ `boss.ts` 扩充新版时间轴选择器并新增「工作经历」章节标题 DOM 锚点提取兜底；扩展插件单测至 **46/46 全部通过**并重建 `extension/dist`。
+  - **验证与发布**：新增 `server/tests/demand-excel-ciic-report.test.mjs`，全量服务端测试 **59/59 全部通过**，插件测试 **46/46 全部通过**，前后端生产构建零错误零警告，已重启 `http://127.0.0.1:3888` 生产服务并通过健康检查与新接口实测。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（如尚未加载则加载该解压目录），并从设置页复制配对 Token 完成日常试用验收。

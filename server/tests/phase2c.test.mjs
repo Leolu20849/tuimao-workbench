@@ -114,11 +114,13 @@ test('Phase2C-2: Word .docx 内置模板、盲推脱敏、no_ai_comment 原始�
   // 1. Built-in templates seeded automatically
   const tplListRes = await apiFetch('/api/reports/templates');
   assert.equal(tplListRes.status, 200);
-  assert.equal(tplListRes.json.templates.length, 3);
+  assert.equal(tplListRes.json.templates.length, 4);
   assert.ok(tplListRes.json.placeholders.some((p) => p.key === '{candidate_name}'));
+  const ciicTpl = tplListRes.json.templates.find((t) => t.template_type === 'builtin_ciic');
   const soeTpl = tplListRes.json.templates.find((t) => t.template_type === 'builtin_soe');
   const blindTpl = tplListRes.json.templates.find((t) => t.template_type === 'builtin_blind');
-  assert.ok(soeTpl && soeTpl.is_default === 1);
+  assert.ok(ciicTpl && ciicTpl.is_default === 1);
+  assert.ok(soeTpl);
   assert.ok(blindTpl);
 
   // Cannot delete built-in template

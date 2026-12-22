@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Search,
   Upload,
+  Download,
   Sparkles,
   Plus,
   ShieldAlert,
@@ -37,30 +38,34 @@ import {
 
 const DEMAND_FIELD_LABELS: Record<string, string> = {
   start_time: '启动时间',
+  demand_year: '所属年份',
   group_name: '所属集团',
   direct_unit: '直属单位',
   job_title: '岗位名称',
   job_level: '职位层级',
   business_field: '业务领域',
   priority: '优先级',
-  directions: '专业方向',
-  requirements: '其他岗位要求',
-  location: '地点',
+  directions: '需求方向/岗位关键词',
+  job_responsibilities: '职责描述',
+  requirements: '能力要求',
+  salary_text: '岗位薪酬',
+  hard_requirements_text: '硬性要求',
+  location: '工作地点',
   province: '省份',
   city: '城市',
-  headcount: '需求人数',
+  headcount: '招聘人数',
   contact_person: '对接人',
-  notes: '备注',
+  notes: '备注与保密/注意事项',
   talent_cc: 'CC',
   talent_bsh: 'BSH',
   talent_phd: '应届博士',
-  talent_type: '需求人才类型',
+  talent_type: '专项类型',
   max_age: '年龄上限',
   min_age: '年龄下限',
   min_degree: '学历',
 };
 
-const DEMAND_TALENT_TYPES = ['CC', 'BSH', '应届博士', '卓越工程师'] as const;
+const DEMAND_TALENT_TYPES = ['BSH', 'CC青年', 'CC创新', '应届博士', '卓越工程师'] as const;
 
 function demandLocationLabel(d: Pick<Demand, 'location' | 'province' | 'city'>): string {
   return (d.location || '').trim() || [d.province, d.city].filter(Boolean).join('');
@@ -127,6 +132,7 @@ export function DemandsPage({
   const [importMode, setImportMode] = useState<'skip' | 'upsert'>('upsert');
   const [importingExcel, setImportingExcel] = useState(false);
   const [downloadingTemplate, setDownloadingTemplate] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   const [uploadingAtt, setUploadingAtt] = useState(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
@@ -159,6 +165,7 @@ export function DemandsPage({
   const makeEmptyForm = (): Partial<Demand> => ({
     category: 'non_special',
     start_time: getCurrentYearMonth(),
+    demand_year: String(new Date().getFullYear()),
     group_name: '',
     direct_unit: '',
     company_name: '',
@@ -167,7 +174,10 @@ export function DemandsPage({
     business_field: '',
     priority: '重点关注',
     directions: '',
+    job_responsibilities: '',
     requirements: '',
+    salary_text: '',
+    hard_requirements_text: '',
     province: '',
     city: '',
     contact_person: '',
@@ -339,6 +349,7 @@ export function DemandsPage({
     setEditForm({
       category: selectedDemand.category,
       start_time: selectedDemand.start_time,
+      demand_year: selectedDemand.demand_year || '',
       group_name: selectedDemand.group_name,
       direct_unit: selectedDemand.direct_unit || '',
       company_name: selectedDemand.company_name,
@@ -347,7 +358,10 @@ export function DemandsPage({
       business_field: selectedDemand.business_field || '',
       priority: selectedDemand.priority,
       directions: selectedDemand.directions,
+      job_responsibilities: selectedDemand.job_responsibilities || '',
       requirements: selectedDemand.requirements,
+      salary_text: selectedDemand.salary_text || '',
+      hard_requirements_text: selectedDemand.hard_requirements_text || '',
       province: selectedDemand.province || locParts.province,
       city: selectedDemand.city || locParts.city,
       headcount: selectedDemand.headcount ?? null,
@@ -510,6 +524,19 @@ export function DemandsPage({
     }
   };
 
+  const handleExportDemandsExcel = async () => {
+    if (exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      const { fileName } = await api.exportDemandsExcel();
+      toast('success', `全部岗位已按标准双表导出：${fileName}`);
+    } catch (err: any) {
+      toast('error', err.message || '导出岗位 Excel 失败');
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   const handleUploadAttachment = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !selectedDemand) return;
@@ -549,7 +576,7 @@ export function DemandsPage({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">职位管理</h1>
           <p className="text-xs text-slate-500 mt-1">
-            统一管理非专项与新专项（CC / BSH / 应届博士）职位，支持全字段编辑、硬性条件精调、保密红线与软删除找回
+            统一管理专项与非专项职位，支持全字段编辑、硬性条件精调、保密红线与数据导入导出
           </p>
         </div>
 
@@ -562,6 +589,18 @@ export function DemandsPage({
             回收站
           </button>
           <button
+            onClick={() => void handleExportDemandsExcel()}
+            disabled={exportingExcel}
+            className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
+          >
+            {exportingExcel ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+            ) : (
+              <Download className="w-3.5 h-3.5 text-blue-600" />
+            )}
+            导出数据
+          </button>
+          <button
             onClick={() => {
               setImportFile(null);
               setImportPreview(null);
@@ -569,8 +608,8 @@ export function DemandsPage({
             }}
             className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 transition-colors"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-            导入 Excel 职位列表
+            <Upload className="w-3.5 h-3.5 text-emerald-600" />
+            导入数据
           </button>
           <button
             onClick={() => setAiModalOpen(true)}
@@ -704,7 +743,7 @@ export function DemandsPage({
           <EmptyState
             icon={<FileText className="w-5 h-5" />}
             title="当前筛选条件下暂无职位"
-            description="点击「导入 Excel 职位列表」可直接导入《非专项》《新专项》表格并自动识别表头与硬性条件。"
+            description="点击「导入数据」可直接上传标准《专项》《非专项》表格并自动识别表头与硬性条件。"
             action={
               <button
                 type="button"
@@ -715,8 +754,8 @@ export function DemandsPage({
                 }}
                 className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 inline-flex items-center gap-1.5"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                导入 Excel 职位列表
+                <Upload className="w-3.5 h-3.5" />
+                导入数据
               </button>
             }
           />
@@ -998,26 +1037,17 @@ export function DemandsPage({
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">启动时间</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">所属年份</label>
               <input
-                value={form.start_time || ''}
-                onChange={(e) => setForm({ ...form, start_time: e.target.value })}
-                placeholder={`如 ${getCurrentYearMonth()}`}
+                value={form.demand_year || ''}
+                onChange={(e) => setForm({ ...form, demand_year: e.target.value })}
+                placeholder={`如 ${new Date().getFullYear()}`}
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">直属单位</label>
-              <input
-                value={form.direct_unit || ''}
-                onChange={(e) => setForm({ ...form, direct_unit: e.target.value })}
-                placeholder="如 安全工程研究院"
-                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
-              />
-            </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">所属集团</label>
               <input
@@ -1028,12 +1058,21 @@ export function DemandsPage({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">单位名称 *</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">招聘公司 *</label>
               <input
                 required
                 value={form.company_name || ''}
                 onChange={(e) => setForm({ ...form, company_name: e.target.value })}
-                placeholder="如 南网电算"
+                placeholder="如 南网电算 / 研究院"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">岗位名称</label>
+              <input
+                value={form.job_title || ''}
+                onChange={(e) => setForm({ ...form, job_title: e.target.value })}
+                placeholder="如 首席科学家 / 高级工程师"
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
               />
             </div>
@@ -1041,11 +1080,11 @@ export function DemandsPage({
 
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">岗位名称</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">岗位薪酬</label>
               <input
-                value={form.job_title || ''}
-                onChange={(e) => setForm({ ...form, job_title: e.target.value })}
-                placeholder="如 高层次人才（AI 算法）"
+                value={form.salary_text || ''}
+                onChange={(e) => setForm({ ...form, salary_text: e.target.value })}
+                placeholder="如 60-100万/年 / 面议"
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
               />
             </div>
@@ -1059,11 +1098,11 @@ export function DemandsPage({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">业务领域</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">直属单位（可选）</label>
               <input
-                value={form.business_field || ''}
-                onChange={(e) => setForm({ ...form, business_field: e.target.value })}
-                placeholder="如 人工智能 / 新能源"
+                value={form.direct_unit || ''}
+                onChange={(e) => setForm({ ...form, direct_unit: e.target.value })}
+                placeholder="如 安全工程研究院"
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
               />
             </div>
@@ -1157,19 +1196,32 @@ export function DemandsPage({
             </div>
           </div>
 
+          {form.category === 'special' && (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">需求方向 / 岗位关键词</label>
+              <textarea
+                rows={2}
+                value={form.directions || ''}
+                onChange={(e) => setForm({ ...form, directions: e.target.value })}
+                placeholder="人工智能、大模型、新型电力系统、储能..."
+                className="w-full p-3 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+          )}
+
           <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">专业方向</label>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">职责描述</label>
             <textarea
-              rows={3}
-              value={form.directions || ''}
-              onChange={(e) => setForm({ ...form, directions: e.target.value })}
-              placeholder="人工智能、大模型、新型电力系统、储能..."
+              rows={2}
+              value={form.job_responsibilities || ''}
+              onChange={(e) => setForm({ ...form, job_responsibilities: e.target.value })}
+              placeholder="岗位主要工作职责、项目交付目标等..."
               className="w-full p-3 text-xs rounded-xl border border-slate-200"
             />
           </div>
 
           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
-            <div className="text-[11px] font-semibold text-slate-700">岗位基本条件（留空时将自动从下方要求文本识别）</div>
+            <div className="text-[11px] font-semibold text-slate-700">硬性要求（学历、年龄、院校、年限）与能力要求</div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">学历</label>
@@ -1212,12 +1264,22 @@ export function DemandsPage({
               </div>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">其他岗位要求</label>
+              <label className="block text-[11px] text-slate-500 mb-1">硬性要求说明（学历、年龄、院校、年限）</label>
+              <textarea
+                rows={2}
+                value={form.hard_requirements_text || ''}
+                onChange={(e) => setForm({ ...form, hard_requirements_text: e.target.value })}
+                placeholder="如：博士学历，40岁以下，QS前100/985院校，3年以上海外科研或工作经验..."
+                className="w-full p-3 text-xs rounded-xl border border-slate-200 bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">能力要求</label>
               <textarea
                 rows={2}
                 value={form.requirements || ''}
                 onChange={(e) => setForm({ ...form, requirements: e.target.value })}
-                placeholder="如：40岁以下，本硕博211，QS前100，3年以上海外工作经验..."
+                placeholder="专业能力、项目经验、技术栈及成果要求..."
                 className="w-full p-3 text-xs rounded-xl border border-slate-200 bg-white"
               />
             </div>
@@ -1258,8 +1320,8 @@ export function DemandsPage({
       <Modal
         open={importModalOpen}
         onClose={() => !importingExcel && !previewLoading && setImportModalOpen(false)}
-        title="导入 Excel 职位列表（预览与增量确认）"
-        subtitle="支持标准岗位模板（直属单位/单位名称/岗位名称/职位层级/业务领域/专业方向/省份/城市/学历/年龄/其他岗位要求/需求人数/备注）及动态表头识别"
+        title="导入数据（预览与增量确认）"
+        subtitle="支持最新《专项》《非专项》标准双表模板（含专项类型、所属年份、职责描述、能力要求、岗位薪酬、硬性要求等），同时兼容历史台账格式"
         maxWidth="max-w-3xl"
       >
         <div className="space-y-4 text-xs">
@@ -1276,8 +1338,8 @@ export function DemandsPage({
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
                 <div className="text-[11px] text-emerald-900">
-                  <span className="font-semibold">标准岗位模板：</span>
-                  按《岗位详情》字段规范整理，支持合并表头「岗位基本条件（学历 / 年龄 / 其他岗位要求）」，可下载后直接填写再导入。
+                  <span className="font-semibold">标准岗位模板（专项 + 非专项双表）：</span>
+                  专项包含 BSH/CC青年/CC创新/应届博士/卓越工程师 及需求方向关键词，非专项包含 12 项标准字段，下载填写后即可一键导入。
                 </div>
                 <button
                   type="button"
@@ -1641,18 +1703,20 @@ export function DemandsPage({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">职位层级</label>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">所属年份</label>
                 <input
-                  value={editForm.job_level || ''}
-                  onChange={(e) => setEditForm({ ...editForm, job_level: e.target.value })}
+                  value={editForm.demand_year || ''}
+                  onChange={(e) => setEditForm({ ...editForm, demand_year: e.target.value })}
+                  placeholder="如 2026"
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">业务领域</label>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">岗位薪酬</label>
                 <input
-                  value={editForm.business_field || ''}
-                  onChange={(e) => setEditForm({ ...editForm, business_field: e.target.value })}
+                  value={editForm.salary_text || ''}
+                  onChange={(e) => setEditForm({ ...editForm, salary_text: e.target.value })}
+                  placeholder="如 60-100万/年 / 面议"
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200"
                 />
               </div>
@@ -1743,9 +1807,9 @@ export function DemandsPage({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">专业方向</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">需求方向 / 岗位关键词</label>
               <textarea
-                rows={3}
+                rows={2}
                 value={editForm.directions || ''}
                 onChange={(e) => setEditForm({ ...editForm, directions: e.target.value })}
                 className="w-full p-3 text-xs rounded-xl border border-slate-200"
@@ -1753,11 +1817,31 @@ export function DemandsPage({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">其他岗位要求</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">职责描述</label>
+              <textarea
+                rows={3}
+                value={editForm.job_responsibilities || ''}
+                onChange={(e) => setEditForm({ ...editForm, job_responsibilities: e.target.value })}
+                className="w-full p-3 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">能力要求</label>
               <textarea
                 rows={3}
                 value={editForm.requirements || ''}
                 onChange={(e) => setEditForm({ ...editForm, requirements: e.target.value })}
+                className="w-full p-3 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">硬性要求（学历、年龄、院校、年限）</label>
+              <textarea
+                rows={2}
+                value={editForm.hard_requirements_text || ''}
+                onChange={(e) => setEditForm({ ...editForm, hard_requirements_text: e.target.value })}
                 className="w-full p-3 text-xs rounded-xl border border-slate-200"
               />
             </div>
@@ -1983,16 +2067,18 @@ export function DemandsPage({
                 <h4 className="text-xs font-semibold text-slate-900">岗位基本信息</h4>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   {[
-                    { label: '直属单位', value: selectedDemand.direct_unit },
                     { label: '所属集团', value: selectedDemand.group_name },
-                    { label: '单位名称', value: selectedDemand.company_name },
-                    { label: '岗位名称', value: selectedDemand.job_title },
-                    { label: '职位层级', value: selectedDemand.job_level },
-                    { label: '业务领域', value: selectedDemand.business_field },
+                    { label: '招聘公司', value: selectedDemand.company_name },
+                    { label: '直属单位', value: selectedDemand.direct_unit },
                     {
-                      label: '需求人才类型',
+                      label: '专项类型',
                       value: selectedDemand.category === 'special' ? selectedDemand.talent_type : '',
                     },
+                    { label: '所属年份', value: selectedDemand.demand_year || selectedDemand.start_time },
+                    { label: '岗位名称', value: selectedDemand.job_title },
+                    { label: '岗位薪酬', value: selectedDemand.salary_text },
+                    { label: '职位层级', value: selectedDemand.job_level },
+                    { label: '业务领域', value: selectedDemand.business_field },
                     {
                       label: '工作地点',
                       value:
@@ -2000,7 +2086,7 @@ export function DemandsPage({
                         selectedDemand.location,
                     },
                     {
-                      label: '需求人数',
+                      label: '招聘人数',
                       value: selectedDemand.headcount != null ? `${selectedDemand.headcount} 人` : '',
                     },
                     { label: '学历', value: selectedDemand.min_degree },
@@ -2009,7 +2095,6 @@ export function DemandsPage({
                       value: formatAgeRequirement(selectedDemand.min_age, selectedDemand.max_age),
                     },
                     { label: '对接人', value: selectedDemand.contact_person },
-                    { label: '启动时间', value: selectedDemand.start_time },
                   ]
                     .filter((item) => item.value)
                     .map((item) => (
@@ -2068,21 +2153,45 @@ export function DemandsPage({
 
               {/* Core Details */}
               <div className="space-y-3 text-xs">
+                {selectedDemand.directions && (
+                  <div>
+                    <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+                      需求方向 / 岗位关键词
+                    </h4>
+                    <p className="text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50/70 p-3 rounded-xl border border-slate-100">
+                      {selectedDemand.directions}
+                    </p>
+                  </div>
+                )}
+                {selectedDemand.job_responsibilities && (
+                  <div>
+                    <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">职责描述</h4>
+                    <p className="text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50/70 p-3 rounded-xl border border-slate-100">
+                      {selectedDemand.job_responsibilities}
+                    </p>
+                  </div>
+                )}
                 <div>
-                  <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">专业方向</h4>
-                  <p className="text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50/70 p-3 rounded-xl border border-slate-100">
-                    {selectedDemand.directions || '暂无'}
-                  </p>
-                </div>
-                <div>
-                  <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">其他岗位要求</h4>
+                  <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">能力要求</h4>
                   <p className="text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50/70 p-3 rounded-xl border border-slate-100">
                     {selectedDemand.requirements || '暂无'}
                   </p>
                 </div>
+                {selectedDemand.hard_requirements_text && (
+                  <div>
+                    <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+                      硬性要求（学历、年龄、院校、年限）
+                    </h4>
+                    <p className="text-slate-800 whitespace-pre-wrap leading-relaxed bg-blue-50/40 p-3 rounded-xl border border-blue-100">
+                      {selectedDemand.hard_requirements_text}
+                    </p>
+                  </div>
+                )}
                 {selectedDemand.notes && (
                   <div>
-                    <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">备注与注意事项</h4>
+                    <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+                      备注与保密/注意事项
+                    </h4>
                     <p className="text-slate-700 whitespace-pre-wrap leading-relaxed bg-amber-50/40 p-3 rounded-xl border border-amber-100">
                       {selectedDemand.notes}
                     </p>

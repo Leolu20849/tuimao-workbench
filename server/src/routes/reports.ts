@@ -56,10 +56,11 @@ reportsRouter.get('/templates', (_req, res) => {
     .prepare(
       `SELECT * FROM report_templates
        ORDER BY is_default DESC, CASE template_type
-         WHEN 'builtin_soe' THEN 1
-         WHEN 'builtin_blind' THEN 2
-         WHEN 'builtin_exec' THEN 3
-         ELSE 4
+         WHEN 'builtin_ciic' THEN 1
+         WHEN 'builtin_soe' THEN 2
+         WHEN 'builtin_blind' THEN 3
+         WHEN 'builtin_exec' THEN 4
+         ELSE 5
        END, id ASC`
     )
     .all() as unknown as ReportTemplateRecord[];

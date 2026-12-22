@@ -6,6 +6,8 @@ import {
   ChevronUp,
   FileSearch,
   FileText,
+  FolderKanban,
+  GraduationCap,
   Loader2,
   Radar,
   RotateCcw,
@@ -92,6 +94,10 @@ export function ProfileFormCard({
 
   const isNonProfilePage = candidate.isProfileDetected === false;
   const workExperience = candidate.work_experience || [];
+  const educationHistory = candidate.education_history || [];
+  const projectExperience = candidate.project_experience || [];
+  const showEducationHistory = candidate.siteId === 'boss' || educationHistory.length > 0;
+  const showProjectExperience = candidate.siteId === 'boss' || projectExperience.length > 0;
 
   return (
     <section className="animate-fade-in bg-white rounded-xl border border-slate-200/85 shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-3 space-y-2.5">
@@ -406,7 +412,10 @@ export function ProfileFormCard({
                     )}
                   </div>
                   {exp.description && (
-                    <div className="mt-0.5 text-[10px] leading-snug text-slate-500 whitespace-pre-line line-clamp-2">
+                    <div
+                      className="mt-0.5 text-[10px] leading-snug text-slate-500 whitespace-pre-line line-clamp-4"
+                      title={exp.description}
+                    >
                       {exp.description}
                     </div>
                   )}
@@ -420,6 +429,107 @@ export function ProfileFormCard({
           </div>
         )}
       </div>
+
+      {/* Recognized education history */}
+      {showEducationHistory && (
+      <div className="rounded-lg border border-slate-200/80 bg-slate-50/50 px-2.5 py-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500">
+            <GraduationCap className="w-3 h-3 text-slate-400" />
+            <span>教育经历</span>
+          </span>
+          <span className="text-[10px] text-slate-400 tabular-nums">
+            {educationHistory.length > 0 ? `识别 ${educationHistory.length} 段` : '未识别'}
+          </span>
+        </div>
+        {educationHistory.length > 0 ? (
+          <div className="space-y-1.5">
+            {educationHistory.map((edu, idx) => {
+              const years = [edu.start_year, edu.end_year].filter((v) => v !== null && v !== undefined).join(' - ');
+              const majorAndDegree = [edu.major, edu.degree].filter(Boolean).join(' · ');
+              return (
+                <div
+                  key={`${edu.school || ''}-${edu.major || ''}-${idx}`}
+                  className="rounded-md border border-slate-200/70 bg-white px-2 py-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-medium text-slate-800 truncate">
+                        {edu.school || '未识别院校'}
+                      </div>
+                      <div className="text-[10.5px] text-slate-600 truncate">
+                        {majorAndDegree || '未识别专业 / 学历'}
+                      </div>
+                    </div>
+                    {years && (
+                      <span className="shrink-0 text-[10px] text-slate-400 tabular-nums">{years}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="text-[10.5px] text-slate-400">
+            当前页面未识别到教育经历，可切换「全文AI解析」或「截屏视觉」提取。
+          </div>
+        )}
+      </div>
+      )}
+
+      {/* Recognized project experience */}
+      {showProjectExperience && (
+      <div className="rounded-lg border border-slate-200/80 bg-slate-50/50 px-2.5 py-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500">
+            <FolderKanban className="w-3 h-3 text-slate-400" />
+            <span>项目经验</span>
+          </span>
+          <span className="text-[10px] text-slate-400 tabular-nums">
+            {projectExperience.length > 0 ? `识别 ${projectExperience.length} 段` : '未识别'}
+          </span>
+        </div>
+        {projectExperience.length > 0 ? (
+          <div className="space-y-1.5">
+            {projectExperience.map((project, idx) => {
+              const dates = [project.start_date, project.end_date].filter(Boolean).join(' - ');
+              return (
+                <div
+                  key={`${project.name}-${project.role || ''}-${idx}`}
+                  className="rounded-md border border-slate-200/70 bg-white px-2 py-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-medium text-slate-800 truncate">
+                        {project.name || '未识别项目名称'}
+                      </div>
+                      {project.role && (
+                        <div className="text-[10.5px] text-slate-600 truncate">{project.role}</div>
+                      )}
+                    </div>
+                    {dates && (
+                      <span className="shrink-0 text-[10px] text-slate-400 tabular-nums">{dates}</span>
+                    )}
+                  </div>
+                  {project.description && (
+                    <div
+                      className="mt-0.5 text-[10px] leading-snug text-slate-500 whitespace-pre-line line-clamp-4"
+                      title={project.description}
+                    >
+                      {project.description}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="text-[10.5px] text-slate-400">
+            当前页面未识别到项目经验，可切换「全文AI解析」或「截屏视觉」提取。
+          </div>
+        )}
+      </div>
+      )}
 
       {/* 3-layer Capture Mode Selector */}
       <div className="pt-2 border-t border-slate-100 space-y-2">

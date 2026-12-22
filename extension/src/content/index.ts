@@ -33,15 +33,16 @@ if (!window.__TUIMAO_CONTENT_LOADED__) {
         return false;
       }
 
-      try {
-        const fingerprint = spaMonitor.syncBaseline(readPageSnapshot(document, window));
-        const candidate = extractCandidateFromPage(document, window, fingerprint);
-        sendResponse({ ok: true, data: candidate });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '页面内容解析失败';
-        sendResponse({ ok: false, error: msg });
-      }
-      return false;
+      const fingerprint = spaMonitor.syncBaseline(readPageSnapshot(document, window));
+      extractCandidateFromPage(document, window, fingerprint)
+        .then((candidate) => {
+          sendResponse({ ok: true, data: candidate });
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : '页面内容解析失败';
+          sendResponse({ ok: false, error: msg });
+        });
+      return true;
     }
   );
 }

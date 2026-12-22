@@ -875,6 +875,93 @@ test('BOSS, Maimai, Scholar, and Generic adapters parse multi-role work sections
   assert.equal(bossBody.work_experience?.[1].start_date, '2018-06');
   assert.equal(bossBody.work_experience?.[1].end_date, '2021-12');
 
+  // BOSS Zhipin date-first timeline layout & heading with count suffix
+  const bossDateFirst = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/recommend',
+    pageTitle: '刘先生 - BOSS直聘',
+    nameText: '刘先生',
+    baseTags: ['33岁', '6年经验', '博士'],
+    expectTexts: ['深圳 · 60-90K'],
+    workItems: [],
+    eduItems: ['清华大学 博士'],
+    summaryText: '',
+    selectionText: '',
+    bodyText: [
+      '刘先生 刚刚活跃',
+      '工作经历（共2段）',
+      '2022.03-至今',
+      '华为技术有限公司',
+      '高级算法专家',
+      '工作内容：负责大模型推理加速与算子优化',
+      '2019.07-2022.02',
+      '字节跳动 · 算法工程师',
+      '工作内容：负责推荐排序模型研发',
+      '教育经历',
+      '2014-2019 清华大学 计算机 博士',
+    ].join('\n'),
+  });
+  assert.equal(bossDateFirst.work_experience?.length, 2);
+  assert.equal(bossDateFirst.work_experience?.[0].company, '华为技术有限公司');
+  assert.equal(bossDateFirst.work_experience?.[0].title, '高级算法专家');
+  assert.equal(bossDateFirst.work_experience?.[0].start_date, '2022-03');
+  assert.equal(bossDateFirst.work_experience?.[0].end_date, '至今');
+  assert.equal(bossDateFirst.work_experience?.[1].company, '字节跳动');
+  assert.equal(bossDateFirst.work_experience?.[1].title, '算法工程师');
+  assert.equal(bossDateFirst.work_experience?.[1].start_date, '2019-07');
+  assert.equal(bossDateFirst.work_experience?.[1].end_date, '2022-02');
+
+  // BOSS Zhipin workItems where date is on line 1
+  const bossItemDateFirst = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/boss/chat',
+    pageTitle: '孙女士 - BOSS直聘',
+    nameText: '孙女士',
+    baseTags: ['31岁', '5年经验', '硕士'],
+    expectTexts: [],
+    workItems: [
+      '2021.05 - 至今\n宁德时代新能源科技股份有限公司\n电芯研发工程师\n主导固态电池正极材料开发',
+    ],
+    eduItems: ['浙江大学 硕士'],
+    summaryText: '',
+    selectionText: '',
+    bodyText: '孙女士 宁德时代 浙江大学 硕士',
+  });
+  assert.equal(bossItemDateFirst.work_experience?.length, 1);
+  assert.equal(bossItemDateFirst.work_experience?.[0].company, '宁德时代新能源科技股份有限公司');
+  assert.equal(bossItemDateFirst.work_experience?.[0].title, '电芯研发工程师');
+  assert.equal(bossItemDateFirst.work_experience?.[0].start_date, '2021-05');
+  assert.equal(bossItemDateFirst.work_experience?.[0].end_date, '至今');
+
+  // BOSS Zhipin title-only workItems enriched by full body work descriptions
+  const bossEnriched = parseBossSnapshot({
+    url: 'https://www.zhipin.com/web/chat/recommend',
+    pageTitle: '周先生 - BOSS直聘',
+    nameText: '周先生',
+    baseTags: ['34岁', '7年经验', '博士'],
+    expectTexts: ['上海 · 60-80K'],
+    workItems: [
+      '华为技术有限公司 · 首席架构师 2022.01-至今',
+      '腾讯科技 · 高级工程师 2019.06-2021.12',
+    ],
+    eduItems: ['复旦大学 博士'],
+    summaryText: '',
+    selectionText: '',
+    bodyText: [
+      '周先生 刚刚活跃',
+      '工作经历',
+      '2022.01-至今',
+      '华为技术有限公司 · 首席架构师',
+      '工作内容：负责分布式推理引擎架构设计与性能优化，吞吐提升3倍',
+      '2019.06-2021.12',
+      '腾讯科技 · 高级工程师',
+      '工作内容：负责推荐系统召回与排序服务开发',
+      '教育经历',
+      '复旦大学 博士',
+    ].join('\n'),
+  });
+  assert.equal(bossEnriched.work_experience?.length, 2);
+  assert.ok((bossEnriched.work_experience?.[0].description || '').includes('分布式推理引擎'));
+  assert.ok((bossEnriched.work_experience?.[1].description || '').includes('推荐系统召回'));
+
   const maimaiFromItems = parseMaimaiSnapshot({
     url: 'https://maimai.cn/web/maimai_provider_new/profile_detail?',
     pageTitle: '周工 - 脉脉',

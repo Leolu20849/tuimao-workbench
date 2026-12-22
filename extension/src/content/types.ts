@@ -1,6 +1,7 @@
 import { cleanText, dedupeRepeatedText, NON_PROFILE_HINT } from '../shared/parsers.ts';
 import { isNonProfileListingUrl } from '../shared/sites.ts';
 import type { ExtractedCandidate, SiteId, SiteInfo } from '../shared/types.ts';
+import type { CanvasLine } from './canvasResume.ts';
 
 export type PartialCandidateFields = Partial<
   Pick<
@@ -20,6 +21,8 @@ export type PartialCandidateFields = Partial<
     | 'location'
     | 'summary'
     | 'work_experience'
+    | 'education_history'
+    | 'project_experience'
     | 'raw_text'
     | 'selectionUsed'
     | 'fontObfuscationDetected'
@@ -103,6 +106,7 @@ export interface AdapterContext {
   selectionText: string;
   bodyText: string;
   site: SiteInfo;
+  canvasLines?: CanvasLine[];
 }
 
 export interface SiteAdapter {

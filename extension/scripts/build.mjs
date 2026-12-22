@@ -68,12 +68,37 @@ async function run() {
     },
   });
 
+  console.log('[4/4] Bundling Canvas Hook (MAIN world IIFE)...');
+  await build({
+    configFile: false,
+    root: ROOT,
+    publicDir: false,
+    build: {
+      outDir: DIST,
+      emptyOutDir: false,
+      sourcemap: false,
+      minify: 'esbuild',
+      lib: {
+        entry: path.resolve(ROOT, 'src/content/canvasHook.ts'),
+        name: 'TuimaoCanvasHook',
+        formats: ['iife'],
+        fileName: () => 'canvas-hook.js',
+      },
+      rollupOptions: {
+        output: {
+          inlineDynamicImports: true,
+        },
+      },
+    },
+  });
+
   // Verify required MV3 artifacts
   const requiredFiles = [
     'manifest.json',
     'sidepanel.html',
     'background.js',
     'content.js',
+    'canvas-hook.js',
     'icons/icon16.png',
     'icons/icon48.png',
     'icons/icon128.png',

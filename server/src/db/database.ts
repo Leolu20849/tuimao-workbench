@@ -208,12 +208,14 @@ export function syncDemandIndex(demandId: number): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
-    tokenizeForFts(`${row.group_name || ''} ${row.direct_unit || ''}`),
+    tokenizeForFts(`${row.group_name || ''} ${row.direct_unit || ''} ${row.demand_year || ''}`),
     tokenizeForFts(`${row.company_name || ''} ${row.location || ''} ${row.province || ''} ${row.city || ''}`),
     tokenizeForFts(
-      `${row.directions || ''} ${row.job_title || ''} ${row.job_level || ''} ${row.business_field || ''} ${row.talent_type || ''}`
+      `${row.directions || ''} ${row.job_title || ''} ${row.job_level || ''} ${row.business_field || ''} ${row.talent_type || ''} ${row.salary_text || ''}`
     ),
-    tokenizeForFts(`${row.requirements || ''} ${row.school_requirement || ''} ${row.min_degree || ''}`),
+    tokenizeForFts(
+      `${row.job_responsibilities || ''} ${row.requirements || ''} ${row.hard_requirements_text || ''} ${row.school_requirement || ''} ${row.min_degree || ''}`
+    ),
     tokenizeForFts(row.notes),
     tokenizeForFts(String(row.doc_summary || '').slice(0, 20000))
   );
@@ -410,6 +412,10 @@ export function initDatabase(): void {
   ensureColumn('demands', 'headcount', 'INTEGER');
   ensureColumn('demands', 'min_age', 'INTEGER');
   ensureColumn('demands', 'talent_type', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'demand_year', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'job_responsibilities', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'salary_text', "TEXT DEFAULT ''");
+  ensureColumn('demands', 'hard_requirements_text', "TEXT DEFAULT ''");
   ensureColumn('candidates', 'birth_year', 'INTEGER');
   ensureColumn('candidates', 'education_history', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'work_experience', "TEXT DEFAULT '[]'");
@@ -775,16 +781,23 @@ function seedDefaultProvidersAndSettings(): void {
 function seedDefaultReportTemplates(): void {
   const builtins: Array<{
     name: string;
-    template_type: 'builtin_soe' | 'builtin_blind' | 'builtin_exec';
+    template_type: 'builtin_ciic' | 'builtin_soe' | 'builtin_blind' | 'builtin_exec';
     description: string;
     is_default: number;
   }> = [
+    {
+      name: '中智 CIIC 标准推荐候选人报告',
+      template_type: 'builtin_ciic',
+      description:
+        '完全还原中智国际人才资源服务有限公司（CIIC）官方推荐报告版式：CIIC 抬头页眉与水印、双蓝线边框、候选人简评、个人信息、教育背景、工作履历、项目经历、论文、学术服务与荣誉奖励',
+      is_default: 1,
+    },
     {
       name: '央国企高层次 / 海外引才专项标准推荐表',
       template_type: 'builtin_soe',
       description:
         '突出基本信息、本硕博教育经历、QS/985/211 院校属性、海外经历年限、代表性成果、人岗契合度及候选人原始自评专区（严格遵循评述禁 AI 红线）',
-      is_default: 1,
+      is_default: 0,
     },
     {
       name: '高管/核心社招精简盲推版',
@@ -805,6 +818,12 @@ function seedDefaultReportTemplates(): void {
     INSERT INTO report_templates (name, template_type, description, file_path, is_default)
     VALUES (?, ?, ?, '', ?)
   `);
+
+  const hadCiic = Boolean(existsStmt.get('builtin_ciic'));
+  if (!hadCiic) {
+    // Migrate default template to CIIC standard template on first upgrade
+    db.prepare("UPDATE report_templates SET is_default = 0 WHERE template_type = 'builtin_soe'").run();
+  }
 
   for (const tpl of builtins) {
     const found = existsStmt.get(tpl.template_type);
