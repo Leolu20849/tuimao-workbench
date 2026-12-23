@@ -12,6 +12,7 @@ import { hydrateCandidateRow } from './dedup.js';
 import { computeEffectiveAge } from './parser.js';
 import {
   formatProjectExperienceText,
+  formatResearchExperienceText,
   formatWorkExperienceText,
 } from '../utils/experience.js';
 
@@ -220,6 +221,10 @@ export function buildCandidateEmbeddingText(row: any): string {
     row.notes,
     formatWorkExperienceText(row.work_experience),
     formatProjectExperienceText(row.project_experience),
+    formatResearchExperienceText(row.research_experience),
+    parseArr(row.publications).join(' '),
+    parseArr(row.certificates).join(' '),
+    parseArr(row.languages).join(' '),
     String(row.raw_resume_text || '').slice(0, 3000),
   ]
     .filter(Boolean)
@@ -831,6 +836,10 @@ function computeSimpleTextOverlap(candidate: any, semanticQuery: string): number
       candidate.notes,
       formatWorkExperienceText(candidate.work_experience),
       formatProjectExperienceText(candidate.project_experience),
+      formatResearchExperienceText(candidate.research_experience),
+      Array.isArray(candidate.publications) ? candidate.publications.join(' ') : candidate.publications,
+      Array.isArray(candidate.certificates) ? candidate.certificates.join(' ') : candidate.certificates,
+      Array.isArray(candidate.languages) ? candidate.languages.join(' ') : candidate.languages,
       String(candidate.raw_resume_text || '').slice(0, 8000),
     ].join(' ')
   );

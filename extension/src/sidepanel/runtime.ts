@@ -58,3 +58,48 @@ export function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
 }
+
+/**
+ * Downscales Retina 2x screenshots to maxWidth (default 1440px) JPEG so vision models
+ * receive crisp OCR-ready images at ~1/4 the visual tokens and ~1/15 the payload size.
+ */
+export async function compressScreenshotDataUrl(
+  dataUrl: string,
+  maxWidth = 1440,
+  quality = 0.82
+): Promise<string> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return dataUrl;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        if (!srcW || !srcH) {
+          resolve(dataUrl);
+          return;
+        }
+        const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+        const dstW = Math.max(1, Math.round(srcW * scale));
+        const dstH = Math.max(1, Math.round(srcH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = dstW;
+        canvas.height = dstH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, dstW, dstH);
+        const out = canvas.toDataURL('image/jpeg', quality);
+        resolve(out && out.length < dataUrl.length ? out : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}

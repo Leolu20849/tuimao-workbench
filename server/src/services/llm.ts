@@ -1,4 +1,4 @@
-import { db } from '../db/database.js';
+import { db, getSetting } from '../db/database.js';
 
 export interface ModelProvider {
   id: string;
@@ -170,6 +170,21 @@ export function getActiveProvider(mode: 'text' | 'vision' = 'text', providerId?:
     .get() as ModelProvider | undefined;
 
   return fallback || null;
+}
+
+/**
+ * Returns the dedicated fast model provider for resume extraction when configured
+ * via `resume_parse_provider_id` in app_settings; falls back to the default text provider.
+ */
+export function getResumeParseProvider(): ModelProvider | null {
+  const configuredId = getSetting('resume_parse_provider_id', '').trim();
+  if (configuredId) {
+    const p = db
+      .prepare("SELECT * FROM model_providers WHERE id = ? AND TRIM(api_key) != ''")
+      .get(configuredId) as ModelProvider | undefined;
+    if (p) return p;
+  }
+  return getActiveProvider('text');
 }
 
 export function stripThinkTags(text: string): string {

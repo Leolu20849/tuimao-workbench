@@ -33,6 +33,7 @@ import { ENABLE_WHISPER_FEATURES } from '../lib/features';
 import type {
   AsrStatus,
   BackupStatus,
+  DownloadWatcherStatus,
   ExtensionTokenInfo,
   HealthStatus,
   LlmUsageResponse,
@@ -235,7 +236,13 @@ export function SettingsPage() {
     asr_model: 'whisper-1',
     has_asr_api_key: false,
     asr_api_key_masked: '',
+    resume_parse_provider_id: '',
+    watch_download_enabled: false,
+    watch_download_dir: '',
+    watch_download_resume_only: true,
   });
+  const [watcherStatus, setWatcherStatus] = useState<DownloadWatcherStatus | null>(null);
+  const [pairingExtension, setPairingExtension] = useState(false);
 
   const [embeddingApiKeyInput, setEmbeddingApiKeyInput] = useState('');
   const [showEmbeddingKey, setShowEmbeddingKey] = useState(false);
@@ -337,8 +344,13 @@ export function SettingsPage() {
       setAppSettings({
         ...res.app,
         embedding_enabled: Boolean(res.app.embedding_enabled ?? (res.app.embedding_base_url && res.app.embedding_model)),
+        resume_parse_provider_id: res.app.resume_parse_provider_id || '',
+        watch_download_enabled: Boolean(res.app.watch_download_enabled),
+        watch_download_dir: res.app.watch_download_dir || '',
+        watch_download_resume_only: res.app.watch_download_resume_only !== false,
       });
       setBackupStatus(res.backup);
+      if (res.downloadWatcher) setWatcherStatus(res.downloadWatcher);
       setExtTokenInfo(tokenRes);
       setAsrStatus(asrRes);
       setReportTemplates(tplRes.templates || []);
@@ -606,9 +618,14 @@ export function SettingsPage() {
         asr_base_url: appSettings.asr_base_url,
         asr_model: appSettings.asr_model,
         asr_api_key: asrApiKeyInput.trim() || undefined,
+        resume_parse_provider_id: appSettings.resume_parse_provider_id,
+        watch_download_enabled: appSettings.watch_download_enabled,
+        watch_download_dir: appSettings.watch_download_dir,
+        watch_download_resume_only: appSettings.watch_download_resume_only,
       });
       if (res.backup) setBackupStatus(res.backup);
       if (res.asr) setAsrStatus(res.asr);
+      if (res.downloadWatcher) setWatcherStatus(res.downloadWatcher);
       setEmbeddingApiKeyInput('');
       setAsrApiKeyInput('');
       toast('success', successMsg);
@@ -907,6 +924,42 @@ export function SettingsPage() {
                       {p.name} · {p.model_name} ({p.has_api_key ? '已配置' : '未配置'})
                     </option>
                   ))}
+                </select>
+              </div>
+
+              <span className="hidden sm:inline-block h-4 w-px bg-slate-200" />
+
+              {/* Fast Resume Parse Model (Non-reasoning recommended for 3-6s background enrichment) */}
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full shrink-0 bg-blue-500" />
+                <span className="text-xs font-medium text-slate-500 shrink-0">简历快解析</span>
+                <select
+                  aria-label="选择简历快速解析模型"
+                  value={appSettings.resume_parse_provider_id}
+                  onChange={async (e) => {
+                    const nextId = e.target.value;
+                    setAppSettings((prev) => ({ ...prev, resume_parse_provider_id: nextId }));
+                    try {
+                      await api.updateAppSettings({ resume_parse_provider_id: nextId });
+                      toast(
+                        'success',
+                        nextId ? '已为简历解析单独绑定快模型' : '已恢复跟随默认文本模型'
+                      );
+                    } catch (err: any) {
+                      toast('error', err.message || '保存失败');
+                    }
+                  }}
+                  title="建议选择非推理快模型（如 DeepSeek-V3 / Gemini Flash / MiniMax-M2.5），后台补全可从 ~50s 压到 3~6s"
+                  className="text-xs font-semibold text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200/90 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-blue-500 max-w-[260px]"
+                >
+                  <option value="">跟随默认文本模型</option>
+                  {sortedProviders
+                    .filter((p) => p.has_api_key)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} · {p.model_name}
+                      </option>
+                    ))}
                 </select>
               </div>
             </div>
@@ -1775,15 +1828,58 @@ export function SettingsPage() {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={regeneratingToken}
-                onClick={() => void handleRegenerateToken()}
-                className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5"
-              >
-                {regeneratingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-                刷新 Token
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={pairingExtension || !extTokenInfo?.token}
+                  onClick={() => {
+                    if (!extTokenInfo?.token) return;
+                    setPairingExtension(true);
+                    let settled = false;
+                    const onAck = (event: MessageEvent) => {
+                      if (event.origin !== window.location.origin) return;
+                      const d = event.data as { type?: string; ok?: boolean; error?: string } | null;
+                      if (!d || d.type !== 'TUIMAO_PAIR_EXTENSION_ACK') return;
+                      settled = true;
+                      window.removeEventListener('message', onAck);
+                      setPairingExtension(false);
+                      if (d.ok) {
+                        toast('success', '已自动连接当前浏览器插件，无需复制 Token！');
+                      } else {
+                        toast('error', d.error || '插件连接失败，请确认已在 Chrome 加载最新 extension/dist');
+                      }
+                    };
+                    window.addEventListener('message', onAck);
+                    window.postMessage(
+                      {
+                        type: 'TUIMAO_PAIR_EXTENSION',
+                        apiBase: extTokenInfo.apiBase || window.location.origin,
+                        token: extTokenInfo.token,
+                      },
+                      window.location.origin
+                    );
+                    setTimeout(() => {
+                      if (settled) return;
+                      window.removeEventListener('message', onAck);
+                      setPairingExtension(false);
+                      toast('info', '未检测到插件响应：请确认已在 chrome://extensions 加载最新 extension/dist 并刷新本页');
+                    }, 1800);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  {pairingExtension ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Puzzle className="w-3.5 h-3.5" />}
+                  一键连接插件
+                </button>
+                <button
+                  type="button"
+                  disabled={regeneratingToken}
+                  onClick={() => void handleRegenerateToken()}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  {regeneratingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+                  刷新 Token
+                </button>
+              </div>
             </div>
 
             {extTokenInfo && (
@@ -1849,8 +1945,99 @@ export function SettingsPage() {
             )}
 
             <p className="text-[11px] text-slate-400">
-              在 Chrome 打开 <code className="text-slate-600">chrome://extensions</code> 加载 <code className="text-slate-600">extension/dist</code>，粘贴上方地址与 Token 即可配对。
+              安装最新 <code className="text-slate-600">extension/dist</code> 后，打开本工作台会自动握手配对；网页右下角会弹出悬浮胶囊（全局快捷键 <code className="text-slate-600">Alt+S</code> 一键入库，后台自动补全）。
             </p>
+          </div>
+
+          {/* 1.5. Zero-click Download Folder Auto-Ingest Watcher */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                    下载简历自动入库（0 点击）
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] rounded-full font-medium ${
+                        watcherStatus?.running
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-slate-100 text-slate-500 border border-slate-200'
+                      }`}
+                    >
+                      {watcherStatus?.running
+                        ? `监听中 · 已入库 ${watcherStatus.ingestedCount} 份`
+                        : '未开启'}
+                    </span>
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    在猎聘 / BOSS / 领英下载 PDF 或 Word 简历后自动解析存档入库，并弹出 macOS 桌面通知
+                  </p>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={appSettings.watch_download_enabled}
+                  onChange={(e) =>
+                    setAppSettings((prev) => ({
+                      ...prev,
+                      watch_download_enabled: e.target.checked,
+                    }))
+                  }
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                启用监听
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
+              <div className="md:col-span-7">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  监听目录（留空默认 <code className="text-slate-600">~/Downloads</code>）
+                </label>
+                <input
+                  type="text"
+                  value={appSettings.watch_download_dir}
+                  onChange={(e) =>
+                    setAppSettings((prev) => ({ ...prev, watch_download_dir: e.target.value }))
+                  }
+                  placeholder="~/Downloads"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-slate-800"
+                />
+              </div>
+              <div className="md:col-span-3 flex items-center h-[36px]">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={appSettings.watch_download_resume_only}
+                    onChange={(e) =>
+                      setAppSettings((prev) => ({
+                        ...prev,
+                        watch_download_resume_only: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  智能过滤非简历文件
+                </label>
+              </div>
+              <div className="md:col-span-2 flex justify-end">
+                <button
+                  type="button"
+                  disabled={savingApp}
+                  onClick={() => void handleSaveAppSettings('下载自动入库设置已保存')}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50"
+                >
+                  保存并生效
+                </button>
+              </div>
+            </div>
+
+            {watcherStatus?.error && (
+              <p className="text-[11px] text-rose-600">监听异常：{watcherStatus.error}</p>
+            )}
           </div>
 
           {/* 2. Word Recommendation Report Templates */}

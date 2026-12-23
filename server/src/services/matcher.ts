@@ -4,6 +4,7 @@ import { computeEffectiveAge, extractHardRulesFromText } from './parser.js';
 import { computeHybridRecallScores, upsertEntityEmbedding } from './search.js';
 import {
   formatProjectExperienceText,
+  formatResearchExperienceText,
   formatWorkExperienceText,
 } from '../utils/experience.js';
 
@@ -390,7 +391,7 @@ function extractWeightedKeywords(text: string): Map<string, number> {
 
 export function computeLocalKeywordScore(candidate: any, demand: any): number {
   const skills = parseJsonArray(candidate.skills);
-  const candBag = `${candidate.summary || ''} ${candidate.current_title || ''} ${candidate.current_company || ''} ${skills.join(' ')} ${formatWorkExperienceText(candidate.work_experience)} ${formatProjectExperienceText(candidate.project_experience)} ${candidate.raw_resume_text || ''}`.toLowerCase();
+  const candBag = `${candidate.summary || ''} ${candidate.current_title || ''} ${candidate.current_company || ''} ${skills.join(' ')} ${parseJsonArray(candidate.certificates).join(' ')} ${parseJsonArray(candidate.languages).join(' ')} ${parseJsonArray(candidate.publications).join(' ')} ${formatWorkExperienceText(candidate.work_experience)} ${formatProjectExperienceText(candidate.project_experience)} ${formatResearchExperienceText(candidate.research_experience)} ${candidate.raw_resume_text || ''}`.toLowerCase();
   const demandText = `${demand.direct_unit || ''} ${demand.job_title || ''} ${demand.job_level || ''} ${demand.business_field || ''} ${demand.talent_type || ''} ${demand.directions || ''} ${demand.requirements || ''} ${demand.doc_summary || ''}`.toLowerCase();
 
   const weightedTokens = extractWeightedKeywords(demandText);
@@ -479,6 +480,10 @@ export async function matchDemandsForCandidate(
     candidate.summary,
     formatWorkExperienceText(candidate.work_experience),
     formatProjectExperienceText(candidate.project_experience),
+    formatResearchExperienceText(candidate.research_experience),
+    parseJsonArray(candidate.publications).join(' '),
+    parseJsonArray(candidate.certificates).join(' '),
+    parseJsonArray(candidate.languages).join(' '),
     String(candidate.raw_resume_text || '').slice(0, 1200),
   ]
     .filter(Boolean)
@@ -997,9 +1002,17 @@ export function buildReportPrompt(candidateId: number, demandId: number): {
   const demandDocSnippet = clip(demand.doc_summary, 600);
   const workText = formatWorkExperienceText(candidate.work_experience);
   const projectText = formatProjectExperienceText(candidate.project_experience);
+  const researchText = formatResearchExperienceText(candidate.research_experience);
+  const pubList = parseJsonArray(candidate.publications);
+  const certList = parseJsonArray(candidate.certificates);
+  const langList = parseJsonArray(candidate.languages);
   const structuredExperienceText = [
     workText ? `工作经历：\n${workText}` : '',
     projectText ? `项目经历：\n${projectText}` : '',
+    researchText ? `科研经历：\n${researchText}` : '',
+    pubList.length ? `论文成果：\n${pubList.join('\n')}` : '',
+    certList.length ? `资格证书：${certList.join('、')}` : '',
+    langList.length ? `语言能力：${langList.join('、')}` : '',
   ]
     .filter(Boolean)
     .join('\n');

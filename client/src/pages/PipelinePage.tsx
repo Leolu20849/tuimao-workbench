@@ -675,6 +675,24 @@ export function PipelinePage({
                 <ArrowRight className="w-2.5 h-2.5" />
               </button>
             )}
+            <button
+              type="button"
+              disabled={withdrawingId === item.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleWithdrawRecommendation(item);
+              }}
+              title="删除 / 撤回推荐"
+              aria-label={`删除 ${item.candidate_name} 的推进记录`}
+              data-testid={`card-delete-${item.id}`}
+              className="hidden group-hover:inline-flex items-center justify-center p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 disabled:opacity-50 transition-colors"
+            >
+              {withdrawingId === item.id ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Trash2 className="w-3 h-3" />
+              )}
+            </button>
           </div>
         </div>
       </div>
@@ -1085,7 +1103,7 @@ export function PipelinePage({
                                 type="button"
                                 disabled={withdrawingId === item.id}
                                 onClick={() => void handleWithdrawRecommendation(item)}
-                                title="撤回推荐"
+                                title="删除 / 撤回推荐"
                                 className="p-1 rounded-md text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 disabled:opacity-50"
                               >
                                 {withdrawingId === item.id ? (
@@ -1273,7 +1291,7 @@ export function PipelinePage({
                                 type="button"
                                 disabled={withdrawingId === item.id}
                                 onClick={() => void handleWithdrawRecommendation(item)}
-                                title="撤回推荐"
+                                title="删除 / 撤回推荐"
                                 className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                               >
                                 {withdrawingId === item.id ? (

@@ -37,6 +37,10 @@ import {
   ChevronUp,
   Briefcase,
   FolderKanban,
+  FlaskConical,
+  BookOpen,
+  Award,
+  Languages,
   Volume2,
   SlidersHorizontal,
   FileSpreadsheet,
@@ -66,6 +70,7 @@ import {
   type EducationEntry,
   type WorkExperienceEntry,
   type ProjectExperienceEntry,
+  type ResearchExperienceEntry,
   type InterviewSummary6D,
   type NLHardFilters,
   type NLSearchResponse,
@@ -260,6 +265,9 @@ export function CandidatesPage({
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState<Partial<Candidate>>({});
   const [editSkillsText, setEditSkillsText] = useState('');
+  const [editPublicationsText, setEditPublicationsText] = useState('');
+  const [editCertificatesText, setEditCertificatesText] = useState('');
+  const [editLanguagesText, setEditLanguagesText] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -816,6 +824,10 @@ export function CandidatesPage({
       education_history: (selected.education_history || []).map((e) => ({ ...e })),
       work_experience: (selected.work_experience || []).map((w) => ({ ...w })),
       project_experience: (selected.project_experience || []).map((p) => ({ ...p })),
+      research_experience: (selected.research_experience || []).map((r) => ({ ...r })),
+      publications: [...(selected.publications || [])],
+      certificates: [...(selected.certificates || [])],
+      languages: [...(selected.languages || [])],
       expected_salary_min: selected.expected_salary_min,
       expected_salary_max: selected.expected_salary_max,
       expected_salary_text: selected.expected_salary_text,
@@ -831,6 +843,9 @@ export function CandidatesPage({
       notes: selected.notes,
     });
     setEditSkillsText((selected.skills || []).join('、'));
+    setEditPublicationsText((selected.publications || []).join('\n'));
+    setEditCertificatesText((selected.certificates || []).join('、'));
+    setEditLanguagesText((selected.languages || []).join('、'));
     setIsEditing(true);
   };
 
@@ -858,12 +873,34 @@ export function CandidatesPage({
           (p.role && p.role.trim()) ||
           (p.description && p.description.trim())
       );
+      const researchList = (editForm.research_experience || []).filter(
+        (r) =>
+          (r.title && r.title.trim()) ||
+          (r.institution && r.institution.trim()) ||
+          (r.description && r.description.trim())
+      );
+      const publications = editPublicationsText
+        .split(/\r?\n+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const certificates = editCertificatesText
+        .split(/[,，、;；\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const languages = editLanguagesText
+        .split(/[,，、;；\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       await api.updateCandidate(selected.id, {
         ...editForm,
         skills,
         education_history: eduList,
         work_experience: workList,
         project_experience: projectList,
+        research_experience: researchList,
+        publications,
+        certificates,
+        languages,
       });
       toast('success', '候选人档案已保存并重算院校属性');
       await openDetail(selected.id);
@@ -2341,8 +2378,30 @@ export function CandidatesPage({
                       />
                     </td>
                     <td className="py-3 px-3">
-                      <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                      <div className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
                         {c.name}
+                        {(c.enrich_status === 'queued' || c.enrich_status === 'running') && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-blue-50 text-blue-700 border border-blue-200 font-medium">
+                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                            后台补全中
+                          </span>
+                        )}
+                        {c.enrich_status === 'failed' && (
+                          <span
+                            title={c.enrich_error || '后台履历补全失败'}
+                            className="px-1.5 py-0.5 text-[10px] rounded bg-rose-50 text-rose-700 border border-rose-200 font-medium"
+                          >
+                            补全失败
+                          </span>
+                        )}
+                        {c.enrich_status === 'done' && c.enrich_error && (
+                          <span
+                            title={c.enrich_error}
+                            className="px-1.5 py-0.5 text-[10px] rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium"
+                          >
+                            仅本地粗提
+                          </span>
+                        )}
                         {nlResult && typeof c.search_score === 'number' && c.search_score > 0 && (
                           <span className="px-1.5 py-0.5 text-[10px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold tabular-nums">
                             相关 {c.search_score}
@@ -3690,13 +3749,146 @@ export function CandidatesPage({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">技能 / 研究方向标签（用顿号、逗号分隔）</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">我的技能 / 研究方向标签（用顿号、逗号分隔）</label>
               <input
                 value={editSkillsText}
                 onChange={(e) => setEditSkillsText(e.target.value)}
                 placeholder="如：大模型、算力调度、液冷、具身机器人"
                 className="w-full px-3 py-2 rounded-xl border border-slate-200"
               />
+            </div>
+
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-medium text-slate-600 flex items-center gap-1">
+                  <FlaskConical className="w-3.5 h-3.5 text-slate-400" />
+                  科研经历（仅原文有独立板块时解析）
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditForm({
+                      ...editForm,
+                      research_experience: [
+                        ...(editForm.research_experience || []),
+                        { title: '', institution: '', role: '', start_date: '', end_date: '', description: '' },
+                      ],
+                    })
+                  }
+                  className="text-[11px] font-medium text-blue-600 hover:underline"
+                >
+                  + 添加科研经历
+                </button>
+              </div>
+              {(editForm.research_experience || []).map((r: ResearchExperienceEntry, idx: number) => (
+                <div key={idx} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2">
+                  <div className="grid grid-cols-12 gap-1.5 items-center">
+                    <input
+                      value={r.title || ''}
+                      onChange={(e) => {
+                        const next = [...(editForm.research_experience || [])];
+                        next[idx] = { ...r, title: e.target.value };
+                        setEditForm({ ...editForm, research_experience: next });
+                      }}
+                      placeholder="课题/研究方向"
+                      className="col-span-4 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                    />
+                    <input
+                      value={r.institution || ''}
+                      onChange={(e) => {
+                        const next = [...(editForm.research_experience || [])];
+                        next[idx] = { ...r, institution: e.target.value };
+                        setEditForm({ ...editForm, research_experience: next });
+                      }}
+                      placeholder="实验室/高校"
+                      className="col-span-3 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                    />
+                    <input
+                      value={r.role || ''}
+                      onChange={(e) => {
+                        const next = [...(editForm.research_experience || [])];
+                        next[idx] = { ...r, role: e.target.value };
+                        setEditForm({ ...editForm, research_experience: next });
+                      }}
+                      placeholder="角色"
+                      className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                    />
+                    <input
+                      value={r.start_date || ''}
+                      onChange={(e) => {
+                        const next = [...(editForm.research_experience || [])];
+                        next[idx] = { ...r, start_date: e.target.value };
+                        setEditForm({ ...editForm, research_experience: next });
+                      }}
+                      placeholder="起始"
+                      className="col-span-1 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                    />
+                    <input
+                      value={r.end_date || ''}
+                      onChange={(e) => {
+                        const next = [...(editForm.research_experience || [])];
+                        next[idx] = { ...r, end_date: e.target.value };
+                        setEditForm({ ...editForm, research_experience: next });
+                      }}
+                      placeholder="结束"
+                      className="col-span-1 px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = (editForm.research_experience || []).filter((_, i) => i !== idx);
+                        setEditForm({ ...editForm, research_experience: next });
+                      }}
+                      className="col-span-1 text-slate-400 hover:text-rose-600 flex justify-center"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={r.description || ''}
+                    onChange={(e) => {
+                      const next = [...(editForm.research_experience || [])];
+                      next[idx] = { ...r, description: e.target.value };
+                      setEditForm({ ...editForm, research_experience: next });
+                    }}
+                    placeholder="研究内容与成果"
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] resize-y"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">论文成果（每行一篇）</label>
+              <textarea
+                rows={2}
+                value={editPublicationsText}
+                onChange={(e) => setEditPublicationsText(e.target.value)}
+                placeholder="如：2024 · Nature Communications · 一作 · 论文标题"
+                className="w-full p-2.5 rounded-xl border border-slate-200 text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">资格证书（用顿号、逗号分隔）</label>
+                <input
+                  value={editCertificatesText}
+                  onChange={(e) => setEditCertificatesText(e.target.value)}
+                  placeholder="如：CPA、PMP、一级建造师"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">语言能力（用顿号、逗号分隔）</label>
+                <input
+                  value={editLanguagesText}
+                  onChange={(e) => setEditLanguagesText(e.target.value)}
+                  placeholder="如：英语 CET-6、俄语工作语言"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                />
+              </div>
             </div>
 
             <div>
@@ -3971,7 +4163,7 @@ export function CandidatesPage({
                       </div>
 
                       <div className="flex flex-wrap items-start gap-2">
-                        <span className="w-16 shrink-0 pt-0.5 text-[11px] font-semibold text-slate-500">技能方向</span>
+                        <span className="w-16 shrink-0 pt-0.5 text-[11px] font-semibold text-slate-500">我的技能</span>
                         <div className="flex flex-1 flex-wrap gap-1.5">
                           {(selected.skills || []).length > 0 ? (
                             selected.skills.map((sk) => (
@@ -3987,6 +4179,44 @@ export function CandidatesPage({
                           )}
                         </div>
                       </div>
+
+                      {(selected.languages || []).length > 0 && (
+                        <div className="flex flex-wrap items-start gap-2">
+                          <span className="flex w-16 shrink-0 items-center gap-1 pt-0.5 text-[11px] font-semibold text-slate-500">
+                            <Languages className="h-3 w-3 text-slate-400" />
+                            语言能力
+                          </span>
+                          <div className="flex flex-1 flex-wrap gap-1.5">
+                            {(selected.languages || []).map((lang) => (
+                              <span
+                                key={lang}
+                                className="rounded-md border border-sky-200/80 bg-sky-50 px-2 py-0.5 text-[11px] text-sky-800"
+                              >
+                                {lang}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(selected.certificates || []).length > 0 && (
+                        <div className="flex flex-wrap items-start gap-2">
+                          <span className="flex w-16 shrink-0 items-center gap-1 pt-0.5 text-[11px] font-semibold text-slate-500">
+                            <Award className="h-3 w-3 text-slate-400" />
+                            资格证书
+                          </span>
+                          <div className="flex flex-1 flex-wrap gap-1.5">
+                            {(selected.certificates || []).map((cert) => (
+                              <span
+                                key={cert}
+                                className="rounded-md border border-emerald-200/80 bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-800"
+                              >
+                                {cert}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {(selected.education_history || []).length > 0 && (
                         <div className="space-y-2 border-t border-slate-100 pt-3">
@@ -4076,6 +4306,58 @@ export function CandidatesPage({
                               </div>
                             ))}
                           </div>
+                        </div>
+                      )}
+
+                      {(selected.research_experience || []).length > 0 && (
+                        <div className="space-y-2 border-t border-slate-100 pt-3">
+                          <h5 className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                            <FlaskConical className="h-3.5 w-3.5 text-slate-400" />
+                            科研经历
+                          </h5>
+                          <div className="space-y-2.5">
+                            {(selected.research_experience || []).map((r, i) => (
+                              <div key={i} className="text-xs text-slate-700">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-medium text-slate-900">{r.title || '—'}</span>
+                                  {r.institution && (
+                                    <span className="text-[11px] text-slate-500">{r.institution}</span>
+                                  )}
+                                  {r.role && (
+                                    <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-700">
+                                      {r.role}
+                                    </span>
+                                  )}
+                                  {(r.start_date || r.end_date) && (
+                                    <span className="tabular-nums text-slate-400">
+                                      ({r.start_date || '?'} – {r.end_date || '?'})
+                                    </span>
+                                  )}
+                                </div>
+                                {r.description && (
+                                  <div className="mt-1 whitespace-pre-wrap leading-relaxed text-slate-600">
+                                    {r.description}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(selected.publications || []).length > 0 && (
+                        <div className="space-y-2 border-t border-slate-100 pt-3">
+                          <h5 className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                            <BookOpen className="h-3.5 w-3.5 text-slate-400" />
+                            论文成果
+                          </h5>
+                          <ul className="list-disc space-y-1 pl-4 text-xs text-slate-700">
+                            {(selected.publications || []).map((pub, i) => (
+                              <li key={i} className="leading-relaxed">
+                                {pub}
+                              </li>
+                            ))}
+                          </ul>
                         </div>
                       )}
                     </div>

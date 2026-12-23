@@ -24,6 +24,8 @@ import { computeEffectiveAge } from './parser.js';
 import {
   parseExperienceArray,
   sanitizeProjectExperience,
+  sanitizeResearchExperience,
+  sanitizeStringList,
   sanitizeWorkExperience,
 } from '../utils/experience.js';
 
@@ -1526,6 +1528,46 @@ function renderCiicDocx(params: {
             bodyParts.push(ciicNumberedParagraphXml(idx + 1, dl));
           });
         }
+      }
+      bodyParts.push(ciicEmptyParagraphXml());
+    }
+
+    // 科研经历
+    const researchList = sanitizeResearchExperience(parseExperienceArray(candidate.research_experience));
+    if (researchList.length > 0) {
+      bodyParts.push(ciicSectionHeadingXml('科研经历'));
+      for (const r of researchList) {
+        const period = [r.start_date, r.end_date].filter(Boolean).join(' - ') || '科研经历';
+        bodyParts.push(ciicUnderlinedEntryHeaderXml([period, r.institution || '', r.title, r.role || '']));
+        if (r.description) {
+          r.description
+            .split(/\n+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .forEach((dl, idx) => bodyParts.push(ciicNumberedParagraphXml(idx + 1, dl)));
+        }
+      }
+      bodyParts.push(ciicEmptyParagraphXml());
+    }
+
+    // 论文成果
+    const pubList = sanitizeStringList(parseExperienceArray(candidate.publications), 40, 320);
+    if (pubList.length > 0) {
+      bodyParts.push(ciicSectionHeadingXml('论文成果'));
+      pubList.forEach((pub, idx) => bodyParts.push(ciicNumberedParagraphXml(idx + 1, pub)));
+      bodyParts.push(ciicEmptyParagraphXml());
+    }
+
+    // 资格证书与语言能力
+    const certList = sanitizeStringList(parseExperienceArray(candidate.certificates), 30, 160);
+    const langList = sanitizeStringList(parseExperienceArray(candidate.languages), 20, 120);
+    if (certList.length > 0 || langList.length > 0) {
+      bodyParts.push(ciicSectionHeadingXml('资格证书与语言能力'));
+      if (certList.length > 0) {
+        bodyParts.push(ciicBodyParagraphXml(`资格证书：${certList.join('、')}`, { spaceAfter: 60 }));
+      }
+      if (langList.length > 0) {
+        bodyParts.push(ciicBodyParagraphXml(`语言能力：${langList.join('、')}`, { spaceAfter: 60 }));
       }
       bodyParts.push(ciicEmptyParagraphXml());
     }

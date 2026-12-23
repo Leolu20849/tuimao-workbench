@@ -38,6 +38,8 @@ import { EducationEntry, inferSchoolTagsFromProfile } from '../services/universi
 import {
   normalizeExperienceData,
   parseExperienceArray,
+  sanitizeResearchExperience,
+  sanitizeStringList,
 } from '../utils/experience.js';
 import {
   generateOutreachMessage,
@@ -227,10 +229,11 @@ export function insertNewCandidate(payload: Record<string, any>, activityNote: s
         INSERT INTO candidates (
           name, status, highest_degree, university, school_tags, work_years, overseas_years,
           gender, age, birth_year, education_history, work_experience, project_experience,
+          research_experience, publications, certificates, languages,
           expected_salary_min, expected_salary_max, expected_salary_text,
           talent_types, current_company, current_title, location, phone, email, wechat,
           skills, summary, raw_resume_text, resume_file_name, resume_stored_path, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         toText(payload.name || '未命名候选人').trim(),
@@ -246,6 +249,10 @@ export function insertNewCandidate(payload: Record<string, any>, activityNote: s
         JSON.stringify(eduHistory),
         JSON.stringify(workExperience),
         JSON.stringify(projectExperience),
+        JSON.stringify(sanitizeResearchExperience(payload.research_experience)),
+        JSON.stringify(sanitizeStringList(payload.publications, 40, 320)),
+        JSON.stringify(sanitizeStringList(payload.certificates, 30, 160)),
+        JSON.stringify(sanitizeStringList(payload.languages, 20, 120)),
         toNullableNumber(payload.expected_salary_min),
         toNullableNumber(payload.expected_salary_max),
         toText(payload.expected_salary_text).trim(),
@@ -414,9 +421,9 @@ function queryFilteredCandidates(query: Record<string, any>, options?: { paginat
   if (searchTerm) {
     const like = `%${searchTerm}%`;
     conditions.push(
-      '(c.name LIKE ? OR c.university LIKE ? OR c.current_company LIKE ? OR c.current_title LIKE ? OR c.skills LIKE ? OR c.summary LIKE ? OR c.school_tags LIKE ? OR c.location LIKE ? OR c.phone LIKE ? OR c.wechat LIKE ? OR c.notes LIKE ? OR c.work_experience LIKE ? OR c.project_experience LIKE ?)'
+      '(c.name LIKE ? OR c.university LIKE ? OR c.current_company LIKE ? OR c.current_title LIKE ? OR c.skills LIKE ? OR c.summary LIKE ? OR c.school_tags LIKE ? OR c.location LIKE ? OR c.phone LIKE ? OR c.wechat LIKE ? OR c.notes LIKE ? OR c.work_experience LIKE ? OR c.project_experience LIKE ? OR c.research_experience LIKE ? OR c.publications LIKE ? OR c.certificates LIKE ? OR c.languages LIKE ?)'
     );
-    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like, like);
   }
 
   const where = `WHERE ${conditions.join(' AND ')}`;
@@ -930,11 +937,29 @@ candidatesRouter.put('/:id', (req, res) => {
   const newStatus = b.status ?? existing.status;
 
   runInTransaction(() => {
+    const researchExperience =
+      b.research_experience !== undefined
+        ? sanitizeResearchExperience(b.research_experience)
+        : sanitizeResearchExperience(parseExperienceArray(existing.research_experience));
+    const publications =
+      b.publications !== undefined
+        ? sanitizeStringList(b.publications, 40, 320)
+        : sanitizeStringList(parseExperienceArray(existing.publications), 40, 320);
+    const certificates =
+      b.certificates !== undefined
+        ? sanitizeStringList(b.certificates, 30, 160)
+        : sanitizeStringList(parseExperienceArray(existing.certificates), 30, 160);
+    const languages =
+      b.languages !== undefined
+        ? sanitizeStringList(b.languages, 20, 120)
+        : sanitizeStringList(parseExperienceArray(existing.languages), 20, 120);
+
     db.prepare(`
       UPDATE candidates SET
         name = ?, status = ?, highest_degree = ?, university = ?, school_tags = ?,
         work_years = ?, overseas_years = ?, gender = ?, age = ?, birth_year = ?, education_history = ?,
         work_experience = ?, project_experience = ?,
+        research_experience = ?, publications = ?, certificates = ?, languages = ?,
         expected_salary_min = ?, expected_salary_max = ?, expected_salary_text = ?,
         talent_types = ?, current_company = ?, current_title = ?, location = ?,
         phone = ?, email = ?, wechat = ?, skills = ?, summary = ?, notes = ?,
@@ -954,6 +979,10 @@ candidatesRouter.put('/:id', (req, res) => {
       JSON.stringify(eduHistory),
       JSON.stringify(workExperience),
       JSON.stringify(projectExperience),
+      JSON.stringify(researchExperience),
+      JSON.stringify(publications),
+      JSON.stringify(certificates),
+      JSON.stringify(languages),
       b.expected_salary_min !== undefined ? toNullableNumber(b.expected_salary_min) : existing.expected_salary_min,
       b.expected_salary_max !== undefined ? toNullableNumber(b.expected_salary_max) : existing.expected_salary_max,
       b.expected_salary_text !== undefined ? toText(b.expected_salary_text) : existing.expected_salary_text,

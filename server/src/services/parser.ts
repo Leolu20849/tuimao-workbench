@@ -5,11 +5,19 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import XLSX from 'xlsx';
 import mammoth from 'mammoth';
-import { callLLMJson, ChatMessage, ChatMessagePart, getActiveProvider } from './llm.js';
+import { callLLMJson, ChatMessage, ChatMessagePart, getActiveProvider, getResumeParseProvider } from './llm.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
 import {
+  hasExplicitCertificatesSection,
+  hasExplicitLanguagesMention,
+  hasExplicitProjectExperienceSection,
+  hasExplicitPublicationsSection,
+  hasExplicitResearchExperienceSection,
   normalizeExperienceData,
+  sanitizeResearchExperience,
+  sanitizeStringList,
   type ProjectExperienceEntry,
+  type ResearchExperienceEntry,
   type WorkExperienceEntry,
 } from '../utils/experience.js';
 
@@ -1060,6 +1068,10 @@ export interface ParsedCandidateResult {
   education_history: EducationEntry[];
   work_experience: WorkExperienceEntry[];
   project_experience: ProjectExperienceEntry[];
+  research_experience: ResearchExperienceEntry[];
+  publications: string[];
+  certificates: string[];
+  languages: string[];
   expected_salary_min: number | null;
   expected_salary_max: number | null;
   expected_salary_text: string;
@@ -1079,6 +1091,10 @@ export async function parseCandidateWithAI(input: {
   imageDataUrl?: string;
   imageDataUrls?: string[];
   fileName?: string;
+  sourceUrl?: string;
+  pageTitle?: string;
+  isWebPage?: boolean;
+  providerId?: string;
 }): Promise<ParsedCandidateResult> {
   const currentYear = getCurrentYear();
   const imageUrls = (() => {
@@ -1086,18 +1102,27 @@ export async function parseCandidateWithAI(input: {
       ...(Array.isArray(input.imageDataUrls) ? input.imageDataUrls : []),
       input.imageDataUrl || '',
     ].filter((u) => typeof u === 'string' && u.trim());
-    return Array.from(new Set(list));
+    return Array.from(new Set(list)).slice(0, 4);
   })();
+  const webNoiseRule = input.isWebPage
+    ? `\n9. 该输入来自浏览器网页（可能是招聘平台、领英、高校学者主页、GitHub、在线文档或网页多屏截图）。请务必自动忽略导航栏、侧边栏推荐（如“相似牛人/其他人也在看/People also viewed/推荐人选”）、页脚、按钮提示与广告，只提取页面主体目标候选人的信息；若某字段页面中未出现请留空或 null，严禁编造。\n10. 为加快提取速度，请直接输出紧凑合法 JSON（不要输出思考过程或长段分析），单段经历 description 精炼到 120 字以内，只留核心职责、技术栈与量化结果。`
+    : '';
   const systemPrompt = `你是资深央国企高层次人才引进猎头助理。请从候选人简历中完整、精准地提取结构化字段，严格返回合法 JSON 对象（不要输出任何额外解释）。
 重要要求：
-1. 必须完整提取简历中出现的所有教育经历、工作经历、项目经历，不得遗漏或合并多段经历；按时间顺序逐段列出。
+1. 仅忠实提取简历原文中明确存在的教育经历、工作经历和项目经历，不得遗漏或合并多段经历；按时间顺序逐段列出，严禁编造或跨板块拆改。
 2. 博士后（含 Postdoc/博后）属于工作经历，严禁写入 education_history，必须写入 work_experience（title 填“博士后”，company 填设站单位/高校，description 填写研究方向与成果）。
 3. work_experience 必须覆盖所有任职单位与岗位（含全职、实习、博士后、科研助理等），不要把不同公司合并成一段。
-4. project_experience 必须覆盖简历中列出的所有项目/课题，保留项目名称、担任角色、起止时间和核心职责/成果/量化数据。
-5. 时间字段统一使用 "YYYY-MM" 或 "YYYY" 字符串，未知留空字符串。
-6. description 尽量保留原简历的关键成果、技术栈、量化指标，不要只写一句话概括；若简历原文较长可精炼但不得丢失关键信息。
-7. 若简历文本被分段或跨页，请综合全文提取，不要只看开头。
-8. 每段经历的 description 精炼保留关键成果、技术栈与量化指标（单段控制在 260 字以内），确保 JSON 严格闭合完整，避免因输出过长被截断。
+4. project_experience 严格限制：只有当简历原文中明确设有独立的项目/课题板块（如“项目经历”“项目经验”“科研项目”“代表性项目”“Project Experience”等）时，才提取其中列出的项目条目；若简历只有“工作经历”而未单独写出项目经历板块，必须返回空数组 []，严禁把工作经历中的职责要点、业务模块、“项目背景：”或项目制工作内容强行拆解/改写为 project_experience！
+5. research_experience / publications / certificates / languages 同样遵循“原文有才提，没有必须返回 []”铁律：
+   - research_experience：仅当简历明确有独立“科研经历/研究经历/学术经历/实验室经历”板块时提取；
+   - publications：仅当简历明确列出论文/发表/代表作/学术成果/期刊会议条目时提取（每条字符串尽量保留年份、期刊/会议、作者位次与标题）；
+   - certificates：仅当简历明确列出“资格证书/职业资格/执业证书/荣誉证书”时提取（如 CPA、PMP、一级建造师、证券从业等）；
+   - languages：仅当简历明确写出“语言能力/外语水平/英语四六级/雅思/托福/JLPT/俄语日常工作语言”等语种与熟练度时提取；
+   - skills：完整保留简历“我的技能 / 专业技能 / 技能特长 / 技术栈”中列出的技能标签（可补充原文高频核心技术关键词，控制在 5-15 个）。
+6. 时间字段统一使用 "YYYY-MM" 或 "YYYY" 字符串，未知留空字符串。
+7. description 尽量保留原简历的关键成果、技术栈、量化指标，不要只写一句话概括；若简历原文较长可精炼但不得丢失关键信息。
+8. 若简历文本被分段或跨页，请综合全文提取，不要只看开头。
+9. 每段经历的 description 精炼保留关键成果、技术栈与量化指标（单段控制在 260 字以内），确保 JSON 严格闭合完整，避免因输出过长被截断。${webNoiseRule}
 JSON Schema：
 {
   "name": "姓名（未知填文件名前缀或待补充）",
@@ -1111,8 +1136,14 @@ JSON Schema：
     {"company": "任职单位/公司/高校", "title": "职位/岗位/头衔", "start_date": "2020-07", "end_date": "2023-06（至今填“至今”）", "description": "主要职责、技术方向与核心成果（含量化数据）"}
   ],
   "project_experience": [
-    {"name": "项目/课题名称", "role": "担任角色", "start_date": "2021-01", "end_date": "2022-12", "description": "项目背景、职责、核心成果（含量化数据）"}
+    {"name": "仅当简历明确有独立“项目经历/项目经验/科研项目”板块时才填写，否则外层数组必须为 []", "role": "担任角色", "start_date": "2021-01", "end_date": "2022-12", "description": "项目背景、职责、核心成果（含量化数据）"}
   ],
+  "research_experience": [
+    {"title": "仅当简历明确有独立“科研经历/研究经历/学术经历”板块时填写，否则 []", "institution": "实验室/高校/机构", "role": "担任角色", "start_date": "2020-09", "end_date": "2023-06", "description": "研究内容与成果"}
+  ],
+  "publications": ["仅当原文明确列出论文/发表/代表作时提取（如：2024 · Nature Communications · 一作 · 论文标题），否则 []"],
+  "certificates": ["仅当原文明确列出资格/执业/专业证书时提取（如：PMP、注册会计师、CET-6证书以外的职业资格），否则 []"],
+  "languages": ["仅当原文明确写出语言能力/考试/熟练度时提取（如：英语 · 新托福iBT 91分/工作语言），否则 []"],
   "work_years": 数字或null（总全职工作年限，应届博士填0）,
   "overseas_years": 数字或null（海外留学/博士后/工作年限总计，无则填0）,
   "gender": "男 | 女 | 未知",
@@ -1128,19 +1159,26 @@ JSON Schema：
   "phone": "手机号",
   "email": "邮箱",
   "wechat": "微信号",
-  "skills": ["5-10个核心技术/研究方向关键词"],
+  "skills": ["完整提取“我的技能/专业技能/技能特长”标签及原文核心技术关键词（5-15个）"],
   "summary": "100字以内的高密度人才画像亮点总结（突出学历背景、核心成果、论文/产业经验）"
 }`;
 
   const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
+  const contextMeta = [
+    input.pageTitle ? `页面标题：${input.pageTitle}` : '',
+    input.sourceUrl ? `页面链接：${input.sourceUrl}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   if (imageUrls.length > 0) {
+    const auxText = (input.text || '').trim().slice(0, 3000);
     messages.push({
       role: 'user',
       content: [
         {
           type: 'text',
-          text: `请解析这份候选人简历图片（文件名：${input.fileName || '简历图片'}，共 ${imageUrls.length} 页），综合全部页面完整提取教育、工作、项目经历，严格输出 JSON：`,
+          text: `请解析以下候选人简历截图（来源：${input.fileName || '简历图片'}，共 ${imageUrls.length} 屏/页）。请综合全部画面忠实提取候选人基本信息与全部教育、工作经历；仅当画面中明确存在独立的项目经历/科研项目板块时才提取 project_experience，否则必须返回 []，严格输出 JSON。${contextMeta ? `\n${contextMeta}` : ''}${auxText ? `\n\n附带页面辅助文本（仅供参考，若含字体混淆请以截图画面为准）：\n${auxText}` : ''}`,
         },
         ...imageUrls.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
       ],
@@ -1149,13 +1187,16 @@ JSON Schema：
     const truncated = (input.text || '').slice(0, 30000);
     messages.push({
       role: 'user',
-      content: `请解析以下候选人简历文本（文件名：${input.fileName || '文本简历'}），完整提取全部经历，严格输出 JSON：\n\n${truncated}`,
+      content: `请解析以下候选人简历文本（来源：${input.fileName || '文本简历'}），严格区分工作经历与项目经历；若原文没有独立的项目经历/科研项目板块，project_experience 必须返回 []，严格输出 JSON：${contextMeta ? `\n${contextMeta}` : ''}\n\n${truncated}`,
     });
   }
 
+  const isVision = imageUrls.length > 0;
+  const resolvedProviderId = input.providerId || (!isVision ? getResumeParseProvider()?.id : undefined);
   const { data } = await callLLMJson<Partial<ParsedCandidateResult>>({
     messages,
-    mode: imageUrls.length > 0 ? 'vision' : 'text',
+    mode: isVision ? 'vision' : 'text',
+    providerId: resolvedProviderId,
     temperature: 0.1,
     maxTokens: 16384,
     timeoutMs: 240_000,
@@ -1168,6 +1209,34 @@ JSON Schema：
     workExperience: data.work_experience,
     projectExperience: data.project_experience,
   });
+  // Hard deterministic guard: when parsing text/OCR resumes that do NOT explicitly contain a
+  // dedicated project experience section, strip any LLM-fabricated project_experience entries
+  // copied out of work_experience bullets.
+  const rawSourceText = String(input.text || '').trim();
+  const safeProjectExperience =
+    rawSourceText.length >= 50 && !hasExplicitProjectExperienceSection(rawSourceText)
+      ? []
+      : normalized.project_experience;
+  const rawResearch = sanitizeResearchExperience(data.research_experience);
+  const safeResearchExperience =
+    rawSourceText.length >= 50 && !hasExplicitResearchExperienceSection(rawSourceText)
+      ? []
+      : rawResearch;
+  const rawPublications = sanitizeStringList(data.publications, 40, 320);
+  const safePublications =
+    rawSourceText.length >= 50 && !hasExplicitPublicationsSection(rawSourceText)
+      ? []
+      : rawPublications;
+  const rawCertificates = sanitizeStringList(data.certificates, 30, 160);
+  const safeCertificates =
+    rawSourceText.length >= 50 && !hasExplicitCertificatesSection(rawSourceText)
+      ? []
+      : rawCertificates;
+  const rawLanguages = sanitizeStringList(data.languages, 20, 120);
+  const safeLanguages =
+    rawSourceText.length >= 50 && !hasExplicitLanguagesMention(rawSourceText)
+      ? []
+      : rawLanguages;
   const educationHistory = normalized.education_history;
   const aiTags = Array.isArray(data.school_tags) ? data.school_tags.map(String) : [];
   const mergedSchoolTags = inferSchoolTagsFromProfile(university, educationHistory, aiTags);
@@ -1192,7 +1261,11 @@ JSON Schema：
     birth_year: birthYear,
     education_history: educationHistory,
     work_experience: normalized.work_experience,
-    project_experience: normalized.project_experience,
+    project_experience: safeProjectExperience,
+    research_experience: safeResearchExperience,
+    publications: safePublications,
+    certificates: safeCertificates,
+    languages: safeLanguages,
     expected_salary_min: numberOrNull(data.expected_salary_min),
     expected_salary_max: numberOrNull(data.expected_salary_max),
     expected_salary_text: String(data.expected_salary_text || '').trim(),
@@ -1510,7 +1583,8 @@ export function buildSuggestedTaskFromAction(
 
 const LOCAL_PARSE_CITIES = [
   '北京', '上海', '深圳', '广州', '杭州', '南京', '成都', '武汉', '西安', '天津',
-  '重庆', '苏州', '珠海', '雄安', '合肥', '青岛', '大连', '厦门', '长沙', '济南',
+  '重庆', '苏州', '宁波', '无锡', '佛山', '东莞', '珠海', '雄安', '合肥', '青岛',
+  '大连', '厦门', '长沙', '济南', '福州', '郑州', '沈阳', '哈尔滨', '昆明',
   '新加坡', '香港', '美国', '英国', '德国', '瑞士', '日本',
 ];
 
@@ -1523,6 +1597,30 @@ const LOCAL_PARSE_SKILLS = [
   'Python', 'C++', 'Rust', 'FPGA', '微电网', '变流器', '高性能计算',
 ];
 
+const LOCAL_NON_PERSON_NAMES = new Set([
+  '经历概览', '工作经历', '教育经历', '项目经历', '个人优势', '最近关注', '附件简历',
+  '求职意向', '专业技能', '荣誉奖励', '自我评价', '基本资料', '基本信息', '联系方式',
+  '俄语翻译', '英文翻译', '法语翻译', '翻译助理', '商贸助理', '外贸业务', '业务助理', '部门助理', '行政助理',
+  '产品经理', '项目经理', '运营经理', '客户经理', '销售经理', '技术总监', '研发总监', '理财顾问',
+  '职位管理', '推荐牛人', '搜索牛人', '继续沟通', '立即沟通', '直聘', '收藏', '转发', '举报',
+  '业绩', '内容', '描述', '职责', '核心业绩', '工作内容', '项目背景', '项目描述',
+  '期望职位', '今日活跃', '刚刚活跃', '本周活跃', '在线',
+]);
+
+const CN_NUM_MAP: Record<string, number> = {
+  一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+};
+
+function parseLooseWorkYears(text: string): number | null {
+  const numMatch =
+    text.match(/(\d+(?:\.\d+)?)\s*年(?:以上|\+)?(?:全职|相关)?工作经[验历]/) ||
+    text.match(/[|｜]\s*(\d+(?:\.\d+)?)\s*年(?:\s*[|｜]|$)/);
+  if (numMatch) return parseFloat(numMatch[1]);
+  const cnMatch = text.match(/近\s*([一二两三四五六七八九十])\s*年\+?(?:全职|相关)?(?:工作)?经[验历]/);
+  if (cnMatch && CN_NUM_MAP[cnMatch[1]]) return CN_NUM_MAP[cnMatch[1]];
+  return null;
+}
+
 export function parseCandidateLocally(rawText: string, fallbackName = '未命名候选人'): ParsedCandidateResult {
   const text = String(rawText || '').trim();
   const currentYear = getCurrentYear();
@@ -1531,9 +1629,37 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
   const emailMatch = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
   const wechatMatch = text.match(/(?:微信|WeChat|wx)[号：:\s]*([A-Za-z][A-Za-z0-9_-]{4,29})/i);
 
-  const nameMatch =
-    text.match(/(?:姓名|Name)[：:\s]*([\u4e00-\u9fff]{2,4})/i) ||
-    text.match(/^([\u4e00-\u9fff]{2,4})(?:[\s|·/，,]|$)/m);
+  // Name priority:
+  // 1. Explicit "姓名：" label
+  // 2. BOSS header line immediately preceding "28岁｜硕士｜3年"
+  // 3. First clean 2-4 char Chinese line that is NOT a section heading or job title
+  let extractedName = '';
+  const explicitName = text.match(/(?:姓名|Name)[：:\s]*([\u4e00-\u9fff]{2,4})/i);
+  if (explicitName && !LOCAL_NON_PERSON_NAMES.has(explicitName[1])) {
+    extractedName = explicitName[1];
+  }
+  if (!extractedName) {
+    const bossHeaderName = text.match(/(?:^|\n)[^\n\u4e00-\u9fff]*?([\u4e00-\u9fff]{2,4})(?:\s*[•·。★☆|｜]|\s+(?:在线|今日活跃|刚刚活跃|本周活跃))[^\n]*\n\s*\d{2}\s*岁\s*[|｜]/);
+    if (bossHeaderName && !LOCAL_NON_PERSON_NAMES.has(bossHeaderName[1])) {
+      extractedName = bossHeaderName[1];
+    }
+  }
+  if (!extractedName) {
+    const bossFirstLineName = text.match(/^([\u4e00-\u9fff]{2,4})(?:\s*[•·。]\s*在线|\s+今日活跃|\s+刚刚活跃|\s+本周活跃)/);
+    if (bossFirstLineName && !LOCAL_NON_PERSON_NAMES.has(bossFirstLineName[1])) {
+      extractedName = bossFirstLineName[1];
+    }
+  }
+  if (!extractedName) {
+    for (const line of text.split('\n')) {
+      const cleanLine = line.replace(/^#+\s*/, '').replace(/[★☆]/g, '').trim();
+      const m = cleanLine.match(/^([\u4e00-\u9fff]{2,4})(?:[\s|｜·/，,]|$)/);
+      if (m && !LOCAL_NON_PERSON_NAMES.has(m[1])) {
+        extractedName = m[1];
+        break;
+      }
+    }
+  }
 
   let highest_degree = '';
   if (/博士后|博后|Postdoc/i.test(text)) highest_degree = '博士后';
@@ -1558,9 +1684,7 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
   }
   const effectiveAge = computeEffectiveAge(age, birth_year);
 
-  let work_years: number | null = null;
-  const wyMatch = text.match(/(\d+(?:\.\d+)?)\s*年(?:以上|\+)?(?:全职|相关)?工作经[验历]/);
-  if (wyMatch) work_years = parseFloat(wyMatch[1]);
+  const work_years = parseLooseWorkYears(text);
 
   let overseas_years: number | null = null;
   const ovMatch =
@@ -1571,14 +1695,23 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
   let expected_salary_min: number | null = null;
   let expected_salary_max: number | null = null;
   let expected_salary_text = '';
-  const salMatch = text.match(/(\d{2,3})\s*[-~至到]\s*(\d{2,3})\s*[万wW]/);
-  if (salMatch) {
-    expected_salary_min = parseInt(salMatch[1], 10);
-    expected_salary_max = parseInt(salMatch[2], 10);
+  const salWanMatch = text.match(/(\d{2,3})\s*[-~至到]\s*(\d{2,3})\s*[万wW]/);
+  const salKMatch = text.match(/(\d{1,3})\s*[-~至到]\s*(\d{1,3})\s*[kK]\b/);
+  if (salWanMatch) {
+    expected_salary_min = parseInt(salWanMatch[1], 10);
+    expected_salary_max = parseInt(salWanMatch[2], 10);
     expected_salary_text = `${expected_salary_min}-${expected_salary_max}万/年`;
+  } else if (salKMatch) {
+    const kMin = parseInt(salKMatch[1], 10);
+    const kMax = parseInt(salKMatch[2], 10);
+    if (kMin >= 3 && kMax <= 300 && kMax >= kMin) {
+      expected_salary_min = Math.round((kMin * 12) / 10);
+      expected_salary_max = Math.round((kMax * 12) / 10);
+      expected_salary_text = `${kMin}-${kMax}K`;
+    }
   }
 
-  // Extract universities
+  // Extract universities (avoid generic "State University" fragment when paired with full Chinese name)
   const uniCandidates = new Set<string>();
   const cnUniMatches = text.match(/[\u4e00-\u9fff]{2,14}(?:大学|学院|理工|研究院)/g) || [];
   for (const u of cnUniMatches) {
@@ -1587,14 +1720,52 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
     }
   }
   const enUniMatches =
-    text.match(/\b(?:ETH Zurich|MIT|Stanford University|Harvard University|Oxford|Cambridge|Imperial College|NUS|NTU|CMU|UC Berkeley|Caltech|EPFL|University of [A-Z][a-z]+|[A-Z][a-z]+ University)\b/g) || [];
-  for (const u of enUniMatches) uniCandidates.add(u);
+    text.match(/\b(?:ETH Zurich|MIT|Stanford University|Harvard University|Oxford|Cambridge|Imperial College|NUS|NTU|CMU|UC Berkeley|Caltech|EPFL|University of [A-Z][a-z]+|[A-Z][a-z]{3,}(?:\s+[A-Z][a-z]+)?\s+University)\b/g) || [];
+  for (const u of enUniMatches) {
+    if (u === 'State University') continue;
+    uniCandidates.add(u);
+  }
   const university = Array.from(uniCandidates).slice(0, 3).join(' / ');
   const school_tags = inferSchoolTagsFromProfile(university, [], []);
 
-  const compMatch = text.match(/(?:现任职|当前公司|公司|就职于|单位)[：:\s]*([^\n，,。；;]{2,30})/);
-  const titleMatch = text.match(/(?:职位|职级|头衔|岗位)[：:\s]*([^\n，,。；;]{2,24})/);
-  const location = LOCAL_PARSE_CITIES.find((c) => text.includes(c)) || '';
+  // Company & title: handle BOSS "工作经历 公司名 | 职位 2025.02 - 至今" first; never match bare "公司" suffix!
+  let current_company = '';
+  let current_title = '';
+  const bossExpLine =
+    text.match(
+      /(?:工作经历\s+)([^\n|｜]{2,28})\s*[|｜]\s*([^\n\d]{2,28}?)(?:\s+20\d{2}|\s*$|\n)/
+    ) ||
+    text.match(
+      /([\u4e00-\u9fffA-Za-z0-9()（）\-·]{2,28}(?:有限公司|股份有限公司|分公司|子公司|总公司|股份公司|集团|研究院|实验室|大学|医院|科技公司|外贸公司|贸易公司|中心))\s*[|｜]\s*([^\n\d]{2,28}?)(?:\s+20\d{2}|\s*$|\n)/
+    );
+  if (bossExpLine) {
+    current_company = bossExpLine[1].trim();
+    current_title = bossExpLine[2].trim();
+  }
+  if (!current_company) {
+    const compMatch = text.match(/(?:^|\n)\s*(?:现任职|当前公司|就职于|当前单位)[：:\s]*([^\n，,。；;]{2,30})/);
+    if (compMatch) current_company = compMatch[1].trim();
+  }
+  if (!current_title) {
+    const titleMatch = text.match(/(?:^|\n)\s*(?:职位|职级|头衔|当前岗位|岗位)[：:\s]*([^\n，,。；;]{2,24})/);
+    if (titleMatch) current_title = titleMatch[1].trim();
+  }
+
+  // Location: prefer explicit BOSS "最近关注 / 期望城市 / 求职意向" line before falling back to full text
+  let location = '';
+  const focusLineMatch = text.match(/(?:最近关注|期望城市|期望地点|求职意向)[：:\s]*([^\n]+)/);
+  if (focusLineMatch) {
+    const focusCities = LOCAL_PARSE_CITIES.filter((c) => focusLineMatch[1].includes(c));
+    if (focusCities.length > 0) location = focusCities.slice(0, 2).join(' / ');
+  }
+  if (!location) {
+    // Exclude matches embedded inside "XX公司" lines so past employer cities don't hijack candidate location
+    const nonOrgText = text
+      .split('\n')
+      .filter((l) => !/(?:有限公司|股份有限公司|集团)/.test(l))
+      .join('\n');
+    location = LOCAL_PARSE_CITIES.find((c) => nonOrgText.includes(c)) || '';
+  }
 
   const skills = LOCAL_PARSE_SKILLS.filter((s) => text.toLowerCase().includes(s.toLowerCase())).slice(0, 8);
   const talent_types: string[] = [];
@@ -1604,7 +1775,7 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
   if (talent_types.length === 0 && work_years != null && work_years >= 2) talent_types.push('社招');
 
   return {
-    name: (nameMatch?.[1] || fallbackName || '未命名候选人').trim(),
+    name: (extractedName || fallbackName || '未命名候选人').trim(),
     highest_degree,
     university,
     school_tags,
@@ -1616,12 +1787,16 @@ export function parseCandidateLocally(rawText: string, fallbackName = '未命名
     education_history: [],
     work_experience: [],
     project_experience: [],
+    research_experience: [],
+    publications: [],
+    certificates: [],
+    languages: [],
     expected_salary_min,
     expected_salary_max,
     expected_salary_text,
     talent_types,
-    current_company: compMatch?.[1]?.trim() || '',
-    current_title: titleMatch?.[1]?.trim() || '',
+    current_company,
+    current_title,
     location,
     phone: phoneMatch ? phoneMatch[1].replace(/[\s-]/g, '') : '',
     email: emailMatch ? emailMatch[0] : '',

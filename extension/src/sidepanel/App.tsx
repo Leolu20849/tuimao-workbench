@@ -2,23 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, ExternalLink, Globe, RefreshCw } from 'lucide-react';
 import { detectSiteFromUrl, getWorkbenchSettingsUrl } from '../shared/sites.ts';
 import {
-  buildCapturePayload,
   buildRadarPayload,
-  createConflictState,
-  isCandidateDirty,
-  normalizeCaptureResponse,
   normalizeRadarResponse,
   resolveKnownCandidateId,
-  type ConflictState,
 } from '../shared/state.ts';
 import type {
   BackgroundErrorCode,
-  CaptureMode,
-  CaptureResponse,
+  CaptureJobStatus,
   DedupCandidateMatch,
-  DuplicatePolicy,
   ExtensionConfig,
   ExtractedCandidate,
+  OneClickCaptureResponse,
   OutreachResponse,
   PingResponse,
   RadarResponse,
@@ -30,7 +24,6 @@ import {
   CaptureSuccessBanner,
   type CaptureSuccessInfo,
 } from './components/CaptureSuccessBanner.tsx';
-import { ConflictBanner } from './components/ConflictBanner.tsx';
 import { HeaderBar } from './components/HeaderBar.tsx';
 import { OutreachBox, type OutreachBannerData } from './components/OutreachBox.tsx';
 import { PairingCard } from './components/PairingCard.tsx';
@@ -39,40 +32,12 @@ import { RadarSkeleton } from './components/RadarSkeleton.tsx';
 import { ToastBar, type ToastMessage } from './components/ToastBar.tsx';
 import { TopMatchesCard } from './components/TopMatchesCard.tsx';
 import { TrafficLightCard } from './components/TrafficLightCard.tsx';
-import { copyToClipboard, isMacPlatform, openExternalUrl, sendBgMessage } from './runtime.ts';
-
-function createBlankCandidate(url = ''): ExtractedCandidate {
-  const site = detectSiteFromUrl(url);
-  return {
-    url,
-    source: site.source,
-    channel: site.channel,
-    siteId: site.siteId,
-    siteLabel: site.label,
-    name: '',
-    phone: '',
-    email: '',
-    wechat: '',
-    university: '',
-    current_company: '',
-    current_title: '',
-    degree: '',
-    work_years: null,
-    overseas_years: null,
-    age: null,
-    expected_salary: '',
-    location: '',
-    summary: '',
-    work_experience: [],
-    education_history: [],
-    project_experience: [],
-    raw_text: '',
-    selectionUsed: false,
-    fontObfuscationDetected: false,
-    isProfileDetected: true,
-    extractedAt: Date.now(),
-  };
-}
+import {
+  copyToClipboard,
+  isMacPlatform,
+  openExternalUrl,
+  sendBgMessage,
+} from './runtime.ts';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -95,7 +60,6 @@ export function App() {
   const [testingConn, setTestingConn] = useState(false);
 
   const [site, setSite] = useState<SiteInfo | null>(null);
-  const [originalCandidate, setOriginalCandidate] = useState<ExtractedCandidate | null>(null);
   const [candidate, setCandidate] = useState<ExtractedCandidate | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -105,16 +69,17 @@ export function App() {
   const [radarError, setRadarError] = useState<string | null>(null);
   const [radarErrorCode, setRadarErrorCode] = useState<BackgroundErrorCode | null>(null);
 
-  const [mode, setMode] = useState<CaptureMode>('structured');
   const [autoCheckin, setAutoCheckin] = useState(true);
   const [capturing, setCapturing] = useState(false);
-  const [lastScreenshotUrl, setLastScreenshotUrl] = useState<string | null>(null);
 
   const [selectedDemandId, setSelectedDemandId] = useState<number | null>(null);
   const [capturedCandidateId, setCapturedCandidateId] = useState<number | null>(null);
+  const [capturedAction, setCapturedAction] = useState<'created' | 'merged' | 'appended' | null>(null);
+  const [enrichStatus, setEnrichStatus] = useState<'' | 'queued' | 'running' | 'done' | 'failed'>('');
+  const [enrichError, setEnrichError] = useState('');
+  const [screenshotCount, setScreenshotCount] = useState(0);
   const [busyDemandId, setBusyDemandId] = useState<number | null>(null);
 
-  const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [captureSuccess, setCaptureSuccess] = useState<CaptureSuccessInfo | null>(null);
   const [outreachBanner, setOutreachBanner] = useState<OutreachBannerData | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -122,12 +87,24 @@ export function App() {
   const scanSeqRef = useRef(0);
   const radarSeqRef = useRef(0);
   const lastScannedFingerprintRef = useRef<string>('');
+  const pollTimerRef = useRef<number | null>(null);
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
   const radarRef = useRef(radar);
   radarRef.current = radar;
+  const candidateRef = useRef(candidate);
+  candidateRef.current = candidate;
 
   const shortcutModLabel = isMacPlatform() ? '⌘↵' : 'Ctrl+↵';
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopPolling(), [stopPolling]);
 
   const pushToast = useCallback((type: ToastMessage['type'], text: string) => {
     const id = Date.now() + Math.random();
@@ -136,6 +113,51 @@ export function App() {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 3600);
   }, []);
+
+  const startPollingJob = useCallback(
+    (jobId: number) => {
+      stopPolling();
+      let attempts = 0;
+      pollTimerRef.current = window.setInterval(async () => {
+        attempts++;
+        if (attempts > 45) {
+          stopPolling();
+          return;
+        }
+        const res = await sendBgMessage<CaptureJobStatus>({
+          type: 'API_GET_CAPTURE_JOB',
+          jobId,
+        });
+        if (!res.ok) return;
+        const st = res.data.status;
+        if (st === 'done') {
+          setEnrichStatus('done');
+          setEnrichError(res.data.error_message || res.data.enrich_error || '');
+          setScreenshotCount(res.data.screenshot_count || 0);
+          setCandidate((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  name: res.data.candidate_name || prev.name,
+                  degree: res.data.highest_degree || prev.degree,
+                  university: res.data.university || prev.university,
+                  current_company: res.data.current_company || prev.current_company,
+                }
+              : prev
+          );
+          stopPolling();
+          pushToast('success', `后台履历补全完成：${res.data.candidate_name || '候选人'}`);
+        } else if (st === 'failed') {
+          setEnrichStatus('failed');
+          setEnrichError(res.data.error_message || '补全失败');
+          stopPolling();
+        } else {
+          setEnrichStatus(st);
+        }
+      }, 2500);
+    },
+    [pushToast, stopPolling]
+  );
 
   const runRadar = useCallback(async (target: ExtractedCandidate, seq?: number) => {
     const radarSeq = ++radarSeqRef.current;
@@ -147,7 +169,6 @@ export function App() {
       payload: buildRadarPayload(target),
     });
 
-    // Ignore stale responses from a superseded scan or radar refresh
     if (radarSeq !== radarSeqRef.current || (seq !== undefined && seq !== scanSeqRef.current)) {
       return;
     }
@@ -186,7 +207,6 @@ export function App() {
     async (opts?: { force?: boolean }) => {
       const force = Boolean(opts?.force);
       const seq = ++scanSeqRef.current;
-      // Invalidate any in-flight radar request from the previous page so its result cannot overwrite this scan
       radarSeqRef.current += 1;
       setScanning(true);
       setScanningRadar(false);
@@ -204,13 +224,16 @@ export function App() {
         setScanning(false);
         setScanningRadar(false);
         lastScannedFingerprintRef.current = '';
-        setOriginalCandidate(null);
+        stopPolling();
         setCandidate(null);
         setRadar(null);
         setSite(null);
-        setConflict(null);
         setCaptureSuccess(null);
         setOutreachBanner(null);
+        setCapturedCandidateId(null);
+        setCapturedAction(null);
+        setEnrichStatus('');
+        setEnrichError('');
         setPageError(extractRes.error);
         return;
       }
@@ -218,7 +241,6 @@ export function App() {
       const extracted = extractRes.data;
       const nextFingerprint = extracted.fingerprint || `${extracted.url}||${extracted.name}`;
 
-      // Auto-triggered duplicate event for the exact same page fingerprint -> avoid redundant radar call
       if (
         !force &&
         nextFingerprint &&
@@ -232,31 +254,27 @@ export function App() {
       }
 
       lastScannedFingerprintRef.current = nextFingerprint;
-
-      setConflict(null);
+      stopPolling();
       setCaptureSuccess(null);
       setOutreachBanner(null);
       setCapturedCandidateId(null);
+      setCapturedAction(null);
+      setEnrichStatus('');
+      setEnrichError('');
+      setScreenshotCount(0);
       setSelectedDemandId(null);
-      setLastScreenshotUrl(null);
       setRadar(null);
 
-      setOriginalCandidate(extracted);
+      setSite(detectSiteFromUrl(extracted.url, extracted.siteId === 'linkedin' ? 'linkedin' : null));
       setCandidate(extracted);
-      setSite(
-        detectSiteFromUrl(extracted.url, extracted.siteId === 'linkedin' ? 'linkedin' : null)
-      );
 
-      if (extracted.fontObfuscationDetected) {
-        setMode('screenshot');
-      }
-
+      // 0-token instant radar check (with locally pre-extracted degree/school/company)
       await runRadar(extracted, seq);
       if (seq === scanSeqRef.current) {
         setScanning(false);
       }
     },
-    [runRadar]
+    [runRadar, stopPolling]
   );
 
   // Initial load: fetch config & ping backend
@@ -307,16 +325,42 @@ export function App() {
     };
   }, [scanActiveTab]);
 
-  // Listen to background-verified ACTIVE_TAB_CHANGED & PAGE_PROFILE_CHANGED broadcasts
+  // Listen to background broadcasts (tab switches, SPA switches, and Alt+S / capsule capture completion)
   useEffect(() => {
     const listener = (
       message: SidePanelBroadcastEvent,
       sender: chrome.runtime.MessageSender
     ) => {
       if (!message || typeof message !== 'object') return;
-      // Ignore raw content-script broadcasts; only accept active-tab-verified background relays
       if (sender?.tab) return;
       if (!connectedRef.current) return;
+
+      if (message.type === 'CAPTURE_COMPLETED') {
+        const currentUrl = candidateRef.current?.url || '';
+        if (!currentUrl || currentUrl === message.url) {
+          const data = message.result;
+          if (data.candidate?.id) {
+            setCapturedCandidateId(data.candidate.id);
+            setCapturedAction(data.action);
+            setEnrichStatus(data.enrichStatus);
+            setScreenshotCount(data.screenshotCount || 0);
+            setCaptureSuccess({
+              candidateId: data.candidate.id,
+              candidateName: data.candidate.name || '',
+              action: data.action === 'merged' ? 'merged' : 'created',
+              checkinUpdated: Boolean(data.checkinUpdated),
+            });
+            if (data.enrichStatus === 'queued' || data.enrichStatus === 'running') {
+              startPollingJob(data.jobId);
+            }
+          }
+          if (data.radar) {
+            const norm = normalizeRadarResponse(data.radar);
+            if (norm) setRadar(norm);
+          }
+        }
+        return;
+      }
 
       if (message.type === 'PAGE_PROFILE_CHANGED') {
         if (message.fingerprint && message.fingerprint === lastScannedFingerprintRef.current) {
@@ -335,7 +379,7 @@ export function App() {
     return () => {
       chrome.runtime.onMessage.removeListener(listener);
     };
-  }, [scanActiveTab]);
+  }, [scanActiveTab, startPollingJob]);
 
   const handleSaveAndTestConfig = async (nextConfig: ExtensionConfig) => {
     setTestingConn(true);
@@ -363,7 +407,7 @@ export function App() {
     setTestingConn(false);
     if (!saveRes.ok) {
       setConnected(false);
-      setConnectionError(saveRes.error || '保存配对配置失败，请确认扩展存储权限后重试');
+      setConnectionError(saveRes.error || '保存配对配置失败');
       setConnectionErrorCode(saveRes.code ?? 'UNKNOWN');
       return;
     }
@@ -411,21 +455,6 @@ export function App() {
     await scanActiveTab({ force: true });
   }, [config, pushToast, scanActiveTab]);
 
-  const handleCandidatePatch = (patch: Partial<ExtractedCandidate>) => {
-    setCandidate((prev) => (prev ? { ...prev, ...patch } : prev));
-  };
-
-  const handleResetCandidate = () => {
-    if (!originalCandidate) return;
-    setCandidate({ ...originalCandidate });
-    pushToast('info', '已重置为页面识别值');
-  };
-
-  const dirty = useMemo(
-    () => isCandidateDirty(originalCandidate, candidate),
-    [originalCandidate, candidate]
-  );
-
   const selectedDemand = useMemo<TopMatchDemand | null>(() => {
     if (selectedDemandId === null || !radar?.topMatches) return null;
     return radar.topMatches.find((m) => m.demand_id === selectedDemandId) ?? null;
@@ -436,58 +465,56 @@ export function App() {
     [capturedCandidateId, radar]
   );
 
-  const executeCapture = useCallback(
-    async (opts: {
-      captureMode: CaptureMode;
-      onDuplicate: DuplicatePolicy;
-      mergeTargetId?: number;
-      demandForOutreach?: TopMatchDemand | null;
-      cachedImageDataUrl?: string;
-      preparsedData?: Record<string, unknown>;
-    }) => {
-      const targetCandidate = candidate ?? createBlankCandidate('');
-      setCapturing(true);
-      if (opts.demandForOutreach) {
-        setBusyDemandId(opts.demandForOutreach.demand_id);
-      }
-
+  const generateOutreachFor = useCallback(
+    async (candidateId: number, demand: TopMatchDemand) => {
+      setBusyDemandId(demand.demand_id);
       try {
-        let imageDataUrl = opts.cachedImageDataUrl;
-        if (opts.captureMode === 'screenshot' && !imageDataUrl) {
-          const shotRes = await sendBgMessage<{ imageDataUrl: string }>({
-            type: 'CAPTURE_SCREENSHOT',
-          });
-          if (!shotRes.ok) {
-            pushToast('error', shotRes.error);
-            return;
-          }
-          imageDataUrl = shotRes.data.imageDataUrl;
-          setLastScreenshotUrl(imageDataUrl);
-        }
-
-        const payload = buildCapturePayload({
-          mode: opts.captureMode,
-          candidate: targetCandidate,
-          autoCheckin,
-          onDuplicate: opts.onDuplicate,
-          mergeTargetId: opts.mergeTargetId,
-          generateOutreachForDemandId: opts.demandForOutreach?.demand_id,
-          imageDataUrl,
-          parsedDataOverride: opts.preparsedData,
+        const res = await sendBgMessage<OutreachResponse>({
+          type: 'API_OUTREACH',
+          payload: { candidateId, demandId: demand.demand_id },
         });
+        if (!res.ok) {
+          pushToast('error', res.error);
+          return;
+        }
+        const copied = await copyToClipboard(res.data.script);
+        setOutreachBanner({
+          demandLabel: `${demand.group_name ? `${demand.group_name} · ` : ''}${demand.company_name}（${demand.direction}）`,
+          script: res.data.script,
+          is_confidential: res.data.is_confidential,
+          no_ai_comment: res.data.no_ai_comment,
+        });
+        pushToast(
+          'success',
+          copied ? '脱敏触达话术已生成并复制到剪贴板' : '触达话术已生成，请点击复制'
+        );
+      } finally {
+        setBusyDemandId(null);
+      }
+    },
+    [pushToast]
+  );
 
-        const res = await sendBgMessage<CaptureResponse>({
-          type: 'API_CAPTURE',
-          payload,
+  const executeOneClickCapture = useCallback(
+    async (opts?: {
+      mergeTargetId?: number;
+      append?: boolean;
+      demandForOutreach?: TopMatchDemand | null;
+    }) => {
+      setCapturing(true);
+      try {
+        const res = await sendBgMessage<OneClickCaptureResponse>({
+          type: 'CAPSULE_ONE_CLICK_CAPTURE',
+          candidate: candidate ?? undefined,
+          mergeTargetId: opts?.mergeTargetId,
+          appendToCandidateId:
+            opts?.append && capturedCandidateId ? capturedCandidateId : undefined,
+          autoCheckin,
         });
 
         if (!res.ok) {
-          if (res.code === 'UNAUTHORIZED') {
+          if (res.code === 'UNAUTHORIZED' || res.code === 'NETWORK') {
             setConnected(false);
-            setConnectionError(res.error);
-            setConnectionErrorCode(res.code);
-            setShowSettings(true);
-          } else if (res.code === 'NETWORK') {
             setConnectionError(res.error);
             setConnectionErrorCode(res.code);
             setShowSettings(true);
@@ -496,120 +523,62 @@ export function App() {
           return;
         }
 
-        const data = normalizeCaptureResponse(res.data);
-        if (!data) {
-          pushToast('error', '工作台返回的入库结果格式异常，请重试');
-          return;
-        }
-
-        if (data.action === 'duplicate_warning') {
-          const nextConflict = createConflictState(
-            data,
-            opts.captureMode,
-            opts.demandForOutreach?.demand_id,
-            imageDataUrl
-          );
-          setConflict(nextConflict);
-          pushToast('info', '检测到人才库中疑似重复候选人，请选择合并或新建');
-          return;
-        }
-
-        setConflict(null);
-        setConnectionError(null);
-        setConnectionErrorCode(null);
-
-        let nextCandidate = candidate;
-        // Sync back AI-parsed fields if returned
-        if (data.parsedData && candidate) {
-          const pd = data.parsedData;
-          nextCandidate = {
-            ...candidate,
-            name: String(pd.name || candidate.name || ''),
-            degree: String(pd.highest_degree || pd.degree || candidate.degree || ''),
-            university: String(pd.university || candidate.university || ''),
-            current_company: String(pd.current_company || candidate.current_company || ''),
-            current_title: String(pd.current_title || candidate.current_title || ''),
-            location: String(pd.location || candidate.location || ''),
-            expected_salary: String(
-              pd.expected_salary_text || pd.expected_salary || candidate.expected_salary || ''
-            ),
-          };
-          setCandidate(nextCandidate);
-        }
-
+        const data = res.data;
         if (data.candidate?.id) {
           setCapturedCandidateId(data.candidate.id);
+          setCapturedAction(data.action);
+          setEnrichStatus(data.enrichStatus);
+          setEnrichError('');
+          setScreenshotCount(data.screenshotCount || 0);
           setCaptureSuccess({
             candidateId: data.candidate.id,
-            candidateName: data.candidate.name || nextCandidate?.name || '',
+            candidateName: data.candidate.name || candidate?.name || '',
             action: data.action === 'merged' ? 'merged' : 'created',
             checkinUpdated: Boolean(data.checkinUpdated),
           });
+          if (data.enrichStatus === 'queued' || data.enrichStatus === 'running') {
+            startPollingJob(data.jobId);
+          }
         }
 
-        const actionLabel = data.action === 'merged' ? '已合并更新至人才库' : '已成功入库';
-        const checkinSuffix = data.checkinUpdated ? ' · 今日寻访记录 +1' : '';
-
-        if (data.outreach?.script) {
-          const copied = await copyToClipboard(data.outreach.script);
-          const matchedDemand =
-            opts.demandForOutreach ??
-            radar?.topMatches.find((m) => m.demand_id === data.outreach?.demand_id) ??
-            null;
-          setOutreachBanner({
-            demandLabel: matchedDemand
-              ? `${matchedDemand.group_name ? `${matchedDemand.group_name} · ` : ''}${matchedDemand.company_name}（${matchedDemand.direction}）`
-              : `岗位 #${data.outreach.demand_id}`,
-            script: data.outreach.script,
-            is_confidential: Boolean(matchedDemand?.is_confidential),
-            no_ai_comment: Boolean(matchedDemand?.no_ai_comment),
-          });
-          pushToast(
-            'success',
-            copied
-              ? `${actionLabel}${checkinSuffix}，触达话术已复制`
-              : `${actionLabel}${checkinSuffix}，请手动复制话术`
-          );
-        } else {
-          pushToast('success', `${actionLabel}${checkinSuffix}`);
+        if (data.radar) {
+          const norm = normalizeRadarResponse(data.radar);
+          if (norm) setRadar(norm);
         }
 
-        // Refresh radar so traffic light reflects updated DB state
-        if (nextCandidate) {
-          await runRadar(nextCandidate);
+        const screenNote =
+          (data.screenshotCount || 0) > 1
+            ? `（已存 ${data.screenshotCount} 屏${data.captureMethod === 'canvas_direct' ? ' · 直读完整画布' : ' · 自动滚动连截'}）`
+            : '';
+        const msg =
+          data.action === 'appended'
+            ? `已补拍第 ${data.screenshotCount || 1} 屏，后台重跑补全中`
+            : data.action === 'merged'
+            ? `已合并更新至正式人才库${screenNote}，后台补全中`
+            : `已极速入库${screenNote}${data.checkinUpdated ? ' · 寻访 +1' : ''}，可立刻看下一个人`;
+        pushToast('success', msg);
+
+        if (opts?.demandForOutreach && data.candidate?.id) {
+          await generateOutreachFor(data.candidate.id, opts.demandForOutreach);
         }
       } finally {
         setCapturing(false);
-        setBusyDemandId(null);
       }
     },
-    [autoCheckin, candidate, pushToast, radar, runRadar]
+    [autoCheckin, candidate, capturedCandidateId, generateOutreachFor, pushToast, startPollingJob]
   );
 
-  const handlePrimaryCapture = useCallback(() => {
-    void executeCapture({
-      captureMode: mode,
-      onDuplicate: 'warn',
-      demandForOutreach: selectedDemand,
-    });
-  }, [executeCapture, mode, selectedDemand]);
-
-  // Keyboard shortcuts: Cmd/Ctrl + Enter to capture, R (non-input) to rescan
+  // Global keyboard shortcuts inside sidepanel: Cmd/Ctrl+Enter capture, R rescan
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!connected) return;
-
-      // Cmd/Ctrl + Enter -> trigger current capture mode
+      if (!connected || showSettings) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        if (capturing || showSettings || conflict || (!candidate && mode !== 'screenshot')) {
-          return;
-        }
         e.preventDefault();
-        handlePrimaryCapture();
+        if (!capturing) {
+          void executeOneClickCapture({ demandForOutreach: selectedDemand });
+        }
         return;
       }
-
-      // R (when not typing in form fields) -> rescan active tab
       if (
         !e.metaKey &&
         !e.ctrlKey &&
@@ -617,129 +586,24 @@ export function App() {
         (e.key === 'r' || e.key === 'R') &&
         !isEditableElement(e.target)
       ) {
-        if (scanning) return;
         e.preventDefault();
         void scanActiveTab({ force: true });
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [
-    candidate,
-    capturing,
-    conflict,
-    connected,
-    handlePrimaryCapture,
-    mode,
-    scanActiveTab,
-    scanning,
-    showSettings,
-  ]);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [capturing, connected, executeOneClickCapture, scanActiveTab, selectedDemand, showSettings]);
 
   const handleQuickMerge = (match: DedupCandidateMatch) => {
-    void executeCapture({
-      captureMode: mode,
-      onDuplicate: 'merge',
-      mergeTargetId: match.id,
-      demandForOutreach: selectedDemand,
-    });
+    void executeOneClickCapture({ mergeTargetId: match.id });
   };
 
   const handleDemandOutreachAction = async (demand: TopMatchDemand) => {
-    setSelectedDemandId(demand.demand_id);
-
-    // If candidate is already known in DB, directly call /api/extension/outreach
     if (knownCandidateId !== null) {
-      setBusyDemandId(demand.demand_id);
-      const res = await sendBgMessage<OutreachResponse>({
-        type: 'API_OUTREACH',
-        payload: {
-          candidateId: knownCandidateId,
-          demandId: demand.demand_id,
-        },
-      });
-      setBusyDemandId(null);
-
-      if (!res.ok) {
-        if (res.code === 'UNAUTHORIZED') {
-          setConnected(false);
-          setConnectionError(res.error);
-          setConnectionErrorCode(res.code);
-          setShowSettings(true);
-        } else if (res.code === 'NETWORK') {
-          setConnectionError(res.error);
-          setConnectionErrorCode(res.code);
-          setShowSettings(true);
-        }
-        pushToast('error', res.error);
-        return;
-      }
-
-      const copied = await copyToClipboard(res.data.script);
-      setOutreachBanner({
-        demandLabel: `${demand.group_name ? `${demand.group_name} · ` : ''}${demand.company_name}（${demand.direction}）`,
-        script: res.data.script,
-        is_confidential: res.data.is_confidential,
-        no_ai_comment: res.data.no_ai_comment,
-      });
-      pushToast(
-        'success',
-        copied ? '脱敏触达话术已生成并复制到剪贴板' : '触达话术已生成，请点击下方复制'
-      );
+      await generateOutreachFor(knownCandidateId, demand);
       return;
     }
-
-    // Otherwise capture candidate + generate outreach in one step
-    await executeCapture({
-      captureMode: mode,
-      onDuplicate: 'warn',
-      demandForOutreach: demand,
-    });
-  };
-
-  const handleConflictMerge = () => {
-    if (!conflict || conflict.selectedMergeId === null) return;
-    const targetDemand =
-      conflict.pendingDemandId !== undefined
-        ? radar?.topMatches.find((m) => m.demand_id === conflict.pendingDemandId) ?? null
-        : null;
-    const hasPreparsed = Boolean(conflict.pendingParsedData);
-    void executeCapture({
-      // Reuse the AI-parsed data returned with the duplicate warning instead of re-running AI parsing
-      captureMode: hasPreparsed ? 'structured' : conflict.pendingMode,
-      onDuplicate: 'merge',
-      mergeTargetId: conflict.selectedMergeId,
-      demandForOutreach: targetDemand,
-      cachedImageDataUrl: hasPreparsed ? undefined : conflict.pendingImageDataUrl,
-      preparsedData: conflict.pendingParsedData,
-    });
-  };
-
-  const handleConflictCreateNew = () => {
-    if (!conflict) return;
-    const targetDemand =
-      conflict.pendingDemandId !== undefined
-        ? radar?.topMatches.find((m) => m.demand_id === conflict.pendingDemandId) ?? null
-        : null;
-    const hasPreparsed = Boolean(conflict.pendingParsedData);
-    void executeCapture({
-      captureMode: hasPreparsed ? 'structured' : conflict.pendingMode,
-      onDuplicate: 'create',
-      demandForOutreach: targetDemand,
-      cachedImageDataUrl: hasPreparsed ? undefined : conflict.pendingImageDataUrl,
-      preparsedData: conflict.pendingParsedData,
-    });
-  };
-
-  const handleScreenshotOnlyFallback = () => {
-    void executeCapture({
-      captureMode: 'screenshot',
-      onDuplicate: 'warn',
-      demandForOutreach: null,
-    });
+    await executeOneClickCapture({ demandForOutreach: demand });
   };
 
   const settingsUrl = getWorkbenchSettingsUrl(config.apiBase);
@@ -750,14 +614,13 @@ export function App() {
         connected={connected}
         appVersion={appVersion}
         site={site}
-        scanning={scanning || scanningRadar}
+        scanning={scanning || scanningRadar || capturing}
         showSettings={showSettings}
         onRescan={() => void scanActiveTab({ force: true })}
         onToggleSettings={() => setShowSettings((prev) => !prev)}
       />
 
-      <main className="flex-1 p-3 space-y-3 pb-16">
-        {/* Pairing / Settings panel */}
+      <main className="flex-1 p-3 space-y-3 pb-10">
         {(!connected || showSettings) && (
           <PairingCard
             config={config}
@@ -772,13 +635,10 @@ export function App() {
           />
         )}
 
-        {/* Connected workspace */}
         {connected && (
           <>
-            {/* Initial full-page skeleton */}
             {scanning && !candidate && <RadarSkeleton variant="full" />}
 
-            {/* Restricted or unreadable page fallback */}
             {!scanning && pageError && !candidate && (
               <section className="animate-fade-in bg-white rounded-xl border border-slate-200/85 shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-4 space-y-3 text-center">
                 <div className="w-9 h-9 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
@@ -786,7 +646,7 @@ export function App() {
                 </div>
                 <div className="space-y-1">
                   <div className="text-[12.5px] font-semibold text-slate-800">
-                    暂无法直接读取页面 DOM
+                    无法读取页面正文，可一键截屏入库
                   </div>
                   <p className="text-[11px] text-slate-500 leading-relaxed">{pageError}</p>
                 </div>
@@ -802,17 +662,16 @@ export function App() {
                   <button
                     type="button"
                     disabled={capturing}
-                    onClick={handleScreenshotOnlyFallback}
+                    onClick={() => void executeOneClickCapture()}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <Camera className="w-3.5 h-3.5" />
-                    <span>截屏视觉采集</span>
+                    <span>一键截屏入库</span>
                   </button>
                 </div>
               </section>
             )}
 
-            {/* Capture / Merge Success Banner with Workbench Deep Link */}
             {captureSuccess && (
               <CaptureSuccessBanner
                 apiBase={config.apiBase}
@@ -821,21 +680,6 @@ export function App() {
               />
             )}
 
-            {/* Inline duplicate conflict resolution */}
-            {conflict && (
-              <ConflictBanner
-                conflict={conflict}
-                submitting={capturing}
-                onSelectMergeTarget={(id) =>
-                  setConflict((prev) => (prev ? { ...prev, selectedMergeId: id } : prev))
-                }
-                onConfirmMerge={handleConflictMerge}
-                onConfirmCreateNew={handleConflictCreateNew}
-                onCancel={() => setConflict(null)}
-              />
-            )}
-
-            {/* Generated editable outreach script preview */}
             {outreachBanner && (
               <OutreachBox
                 outreach={outreachBanner}
@@ -844,7 +688,6 @@ export function App() {
               />
             )}
 
-            {/* Radar error with one-click reconnect & settings link */}
             {radarError && (
               <div className="animate-fade-in rounded-xl bg-rose-50/90 border border-rose-200 border-l-[3px] border-l-rose-500 p-3 text-[11.5px] text-rose-800 space-y-2">
                 <div className="flex items-start justify-between gap-2">
@@ -874,9 +717,8 @@ export function App() {
                       type="button"
                       onClick={() => openExternalUrl(settingsUrl)}
                       className="inline-flex items-center justify-center gap-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium py-1.5 px-2 transition-colors cursor-pointer"
-                      title={settingsUrl}
                     >
-                      <span>直达工作台设置页</span>
+                      <span>直达设置页</span>
                       <ExternalLink className="w-3 h-3" />
                     </button>
                   </div>
@@ -884,10 +726,33 @@ export function App() {
               </div>
             )}
 
-            {/* Inline radar-only skeleton when rescanning radar while candidate form is visible */}
+            {candidate && (
+              <ProfileFormCard
+                apiBase={config.apiBase}
+                candidate={candidate}
+                autoCheckin={autoCheckin}
+                capturing={capturing}
+                scanningRadar={scanningRadar}
+                selectedDemand={selectedDemand}
+                capturedId={capturedCandidateId}
+                capturedAction={capturedAction}
+                enrichStatus={enrichStatus}
+                enrichError={enrichError}
+                screenshotCount={screenshotCount}
+                onChangeCandidate={(patch) =>
+                  setCandidate((prev) => (prev ? { ...prev, ...patch } : prev))
+                }
+                onChangeAutoCheckin={setAutoCheckin}
+                onRefreshRadar={() => void runRadar(candidate)}
+                onOneClickCapture={() =>
+                  void executeOneClickCapture({ demandForOutreach: selectedDemand })
+                }
+                onAppendScreenshot={() => void executeOneClickCapture({ append: true })}
+              />
+            )}
+
             {scanningRadar && candidate && !radar && <RadarSkeleton variant="radar-only" />}
 
-            {/* Traffic light card */}
             {radar && (
               <TrafficLightCard
                 apiBase={config.apiBase}
@@ -897,27 +762,6 @@ export function App() {
               />
             )}
 
-            {/* Candidate editable preview & capture controls */}
-            {candidate && (
-              <ProfileFormCard
-                candidate={candidate}
-                isDirty={dirty}
-                mode={mode}
-                autoCheckin={autoCheckin}
-                capturing={capturing}
-                scanningRadar={scanningRadar}
-                selectedDemand={selectedDemand}
-                lastScreenshotUrl={lastScreenshotUrl}
-                onChangeCandidate={handleCandidatePatch}
-                onResetCandidate={handleResetCandidate}
-                onChangeMode={setMode}
-                onChangeAutoCheckin={setAutoCheckin}
-                onRefreshRadar={() => void runRadar(candidate)}
-                onCapture={handlePrimaryCapture}
-              />
-            )}
-
-            {/* Top 3 matching demands radar */}
             {radar && (
               <TopMatchesCard
                 apiBase={config.apiBase}
@@ -931,11 +775,11 @@ export function App() {
               />
             )}
 
-            {/* Subtle keyboard shortcut legend */}
             {candidate && (
               <footer className="pt-0.5 text-center text-[10px] text-slate-400 select-none">
-                快捷键：<span className="font-mono text-slate-500">{shortcutModLabel}</span>{' '}
-                立即入库 · <span className="font-mono text-slate-500">R</span> 重新扫描当前页
+                快捷键：<span className="font-mono text-slate-500">Alt+S</span> 全局一键入库 ·{' '}
+                <span className="font-mono text-slate-500">{shortcutModLabel}</span> 侧栏入库 ·{' '}
+                <span className="font-mono text-slate-500">R</span> 重扫
               </footer>
             )}
           </>

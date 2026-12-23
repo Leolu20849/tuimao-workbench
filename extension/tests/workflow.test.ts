@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyAiExtractToCandidate,
   buildCapturePayload,
   buildRadarPayload,
   createConflictState,
@@ -12,13 +13,19 @@ import {
 } from '../src/shared/state.ts';
 import {
   apiCapture,
+  apiExtract,
   apiOutreach,
   apiPing,
   apiRadar,
   workbenchRequest,
   type FetchLike,
 } from '../src/background/api.ts';
-import type { CaptureResponse, ExtractedCandidate, RadarResponse } from '../src/shared/types.ts';
+import type {
+  AiExtractResponse,
+  CaptureResponse,
+  ExtractedCandidate,
+  RadarResponse,
+} from '../src/shared/types.ts';
 
 const SAMPLE_CANDIDATE: ExtractedCandidate = {
   url: 'https://www.zhipin.com/web/boss/recommend',
@@ -52,6 +59,7 @@ const SAMPLE_CANDIDATE: ExtractedCandidate = {
   raw_text: '张博士，清华大学博士，海外3年工作经验...',
   selectionUsed: false,
   fontObfuscationDetected: false,
+  readability: 'readable',
   extractedAt: 1700000000000,
 };
 
@@ -393,4 +401,83 @@ test('isCandidateDirty tracks manual candidate edits and resets cleanly', () => 
 
   const reset: ExtractedCandidate = { ...original };
   assert.equal(isCandidateDirty(original, reset), false);
+});
+
+test('apiExtract and applyAiExtractToCandidate populate full preview fields from backend AI response', async () => {
+  const mockResp: AiExtractResponse = {
+    extracted: {
+      name: '沈明轩',
+      degree: '博士',
+      highest_degree: '博士',
+      university: 'Stanford University / 清华大学',
+      school_tags: ['QS50', 'C9', '985', '海外高校'],
+      current_company: 'NVIDIA',
+      current_title: 'Staff AI Infra Architect',
+      work_years: 6,
+      overseas_years: 5,
+      age: 33,
+      birth_year: 1993,
+      gender: '男',
+      expected_salary: '120-150万/年',
+      expected_salary_min: 120,
+      expected_salary_max: 150,
+      expected_salary_text: '120-150万/年',
+      talent_types: ['CC', 'BSH'],
+      location: 'Santa Clara, CA',
+      phone: '',
+      email: 'mshen@stanford.edu',
+      wechat: '',
+      skills: ['CUDA', '分布式训练', '算力调度'],
+      summary: '斯坦福博士，NVIDIA 核心算力架构师。',
+      work_experience: [
+        { company: 'NVIDIA', title: 'Staff AI Infra Architect', start_date: '2021-06', end_date: '至今', description: '主导万卡训练调度系统' },
+      ],
+      education_history: [
+        { degree: '博士', school: 'Stanford University', major: 'CS', start_year: 2016, end_year: 2021 },
+      ],
+      project_experience: [
+        { name: 'Megatron-Scale', role: 'Tech Lead', start_date: '2022-01', end_date: '2025-12', description: '千亿模型并行优化' },
+      ],
+    },
+    radar: {
+      status: 'new',
+      dedup: { exactMatches: [], possibleMatches: [] },
+      collisions: [],
+      topMatches: [],
+    },
+    usedAI: true,
+    providerName: 'MiniMax（国内站）',
+    latencyMs: 2450,
+  };
+
+  let sentBody = '';
+  const fetchMock: FetchLike = async (input, init) => {
+    assert.ok(input.endsWith('/api/extension/extract'));
+    sentBody = String(init?.body || '');
+    return new Response(JSON.stringify(mockResp), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const apiRes = await apiExtract(
+    { apiBase: 'http://127.0.0.1:3888', token: 'tok' },
+    { mode: 'screenshot', imageDataUrls: ['data:image/png;base64,AAA', 'data:image/png;base64,BBB'] },
+    fetchMock
+  );
+  assert.equal(apiRes.ok, true);
+  assert.ok(sentBody.includes('imageDataUrls'));
+
+  if (apiRes.ok) {
+    const merged = applyAiExtractToCandidate(
+      { ...SAMPLE_CANDIDATE, name: '', university: '', work_experience: [] },
+      apiRes.data
+    );
+    assert.equal(merged.name, '沈明轩');
+    assert.equal(merged.aiExtracted, true);
+    assert.deepEqual(merged.school_tags, ['QS50', 'C9', '985', '海外高校']);
+    assert.equal(merged.work_experience?.length, 1);
+    assert.equal(merged.education_history?.length, 1);
+    assert.equal(merged.project_experience?.length, 1);
+  }
 });

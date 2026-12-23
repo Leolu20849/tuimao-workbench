@@ -1,9 +1,8 @@
 /**
- * Production build pipeline for Chrome MV3 extension:
+ * Production build pipeline for Chrome MV3 extension (100% passive, zero MAIN-world hooks):
  * 1. Builds Side Panel (React + Tailwind) and copies public/ (manifest.json + icons) -> dist/
  * 2. Bundles Background Service Worker into a single standalone ESM file -> dist/background.js
  * 3. Bundles Content Script into a single standalone IIFE file -> dist/content.js
- *    (MV3 content scripts cannot use top-level ES imports)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,37 +67,12 @@ async function run() {
     },
   });
 
-  console.log('[4/4] Bundling Canvas Hook (MAIN world IIFE)...');
-  await build({
-    configFile: false,
-    root: ROOT,
-    publicDir: false,
-    build: {
-      outDir: DIST,
-      emptyOutDir: false,
-      sourcemap: false,
-      minify: 'esbuild',
-      lib: {
-        entry: path.resolve(ROOT, 'src/content/canvasHook.ts'),
-        name: 'TuimaoCanvasHook',
-        formats: ['iife'],
-        fileName: () => 'canvas-hook.js',
-      },
-      rollupOptions: {
-        output: {
-          inlineDynamicImports: true,
-        },
-      },
-    },
-  });
-
-  // Verify required MV3 artifacts
+  // Verify required MV3 artifacts (strictly no canvas-hook.js)
   const requiredFiles = [
     'manifest.json',
     'sidepanel.html',
     'background.js',
     'content.js',
-    'canvas-hook.js',
     'icons/icon16.png',
     'icons/icon48.png',
     'icons/icon128.png',

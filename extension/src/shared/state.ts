@@ -1,4 +1,5 @@
 import type {
+  AiExtractResponse,
   CaptureMode,
   CaptureRequest,
   CaptureResponse,
@@ -301,7 +302,44 @@ export interface BuildCaptureOptions {
   mergeTargetId?: number;
   generateOutreachForDemandId?: number;
   imageDataUrl?: string;
+  imageDataUrls?: string[];
   parsedDataOverride?: Record<string, unknown>;
+}
+
+export function applyAiExtractToCandidate(
+  base: ExtractedCandidate,
+  resp: AiExtractResponse
+): ExtractedCandidate {
+  const ex = resp.extracted;
+  return {
+    ...base,
+    name: ex.name || base.name || '',
+    degree: ex.degree || ex.highest_degree || base.degree || '',
+    university: ex.university || base.university || '',
+    school_tags: Array.isArray(ex.school_tags) ? ex.school_tags : base.school_tags || [],
+    current_company: ex.current_company || base.current_company || '',
+    current_title: ex.current_title || base.current_title || '',
+    work_years: ex.work_years !== undefined ? ex.work_years : base.work_years,
+    overseas_years: ex.overseas_years !== undefined ? ex.overseas_years : base.overseas_years,
+    age: ex.age !== undefined ? ex.age : base.age,
+    birth_year: ex.birth_year !== undefined ? ex.birth_year : base.birth_year ?? null,
+    gender: ex.gender || base.gender || '',
+    expected_salary: ex.expected_salary || ex.expected_salary_text || base.expected_salary || '',
+    talent_types: Array.isArray(ex.talent_types) ? ex.talent_types : base.talent_types || [],
+    location: ex.location || base.location || '',
+    phone: ex.phone || base.phone || '',
+    email: ex.email || base.email || '',
+    wechat: ex.wechat || base.wechat || '',
+    skills: Array.isArray(ex.skills) ? ex.skills : base.skills || [],
+    summary: ex.summary || base.summary || '',
+    work_experience: Array.isArray(ex.work_experience) ? ex.work_experience : base.work_experience || [],
+    education_history: Array.isArray(ex.education_history) ? ex.education_history : base.education_history || [],
+    project_experience: Array.isArray(ex.project_experience) ? ex.project_experience : base.project_experience || [],
+    aiExtracted: true,
+    aiProviderName: resp.providerName || '',
+    aiLatencyMs: resp.latencyMs,
+    isProfileDetected: true,
+  };
 }
 
 export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
@@ -312,13 +350,18 @@ export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
     degree: candidate.degree.trim(),
     highest_degree: candidate.degree.trim(),
     university: candidate.university.trim(),
+    school_tags: candidate.school_tags || [],
     current_company: candidate.current_company.trim(),
     current_title: candidate.current_title.trim(),
     work_years: candidate.work_years,
     overseas_years: candidate.overseas_years,
     age: candidate.age,
+    birth_year: candidate.birth_year ?? null,
+    gender: (candidate.gender || '').trim(),
     expected_salary: candidate.expected_salary.trim(),
     expected_salary_text: candidate.expected_salary.trim(),
+    talent_types: candidate.talent_types || [],
+    skills: candidate.skills || [],
     location: candidate.location.trim(),
     phone: candidate.phone.trim(),
     email: candidate.email.trim(),
@@ -353,6 +396,13 @@ export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
     payload.generateOutreachForDemandId = opts.generateOutreachForDemandId;
   }
 
+  const allScreenshots = (opts.imageDataUrls && opts.imageDataUrls.length > 0
+    ? opts.imageDataUrls
+    : opts.imageDataUrl
+      ? [opts.imageDataUrl]
+      : []
+  ).slice(0, 4);
+
   if (mode === 'structured') {
     payload.data = opts.parsedDataOverride
       ? mergeStructuredData(opts.parsedDataOverride, structuredData)
@@ -360,11 +410,16 @@ export function buildCapturePayload(opts: BuildCaptureOptions): CaptureRequest {
     if (!opts.parsedDataOverride && candidate.raw_text.trim()) {
       payload.raw_text = candidate.raw_text.trim();
     }
+    if (allScreenshots.length > 0) {
+      payload.imageDataUrls = allScreenshots;
+      payload.imageDataUrl = allScreenshots[0];
+    }
   } else if (mode === 'text') {
     payload.raw_text = candidate.raw_text.trim();
     payload.data = structuredData;
   } else if (mode === 'screenshot') {
-    payload.imageDataUrl = opts.imageDataUrl;
+    payload.imageDataUrl = allScreenshots[0];
+    payload.imageDataUrls = allScreenshots;
     payload.data = structuredData;
   }
 

@@ -11,8 +11,18 @@ process.env.WORKBENCH_DATA_DIR = tmpDir;
 
 const { db, initDatabase, migratePostdocEducationEntries } = await import('../dist/db/database.js');
 const { createApp } = await import('../dist/app.js');
-const { sanitizeEducationHistory, sanitizeWorkExperience, sanitizeProjectExperience, mergeWorkExperience, mergeProjectExperience } =
-  await import('../dist/utils/experience.js');
+const {
+  sanitizeEducationHistory,
+  sanitizeWorkExperience,
+  sanitizeProjectExperience,
+  mergeWorkExperience,
+  mergeProjectExperience,
+  hasExplicitProjectExperienceSection,
+  hasExplicitResearchExperienceSection,
+  hasExplicitPublicationsSection,
+  hasExplicitCertificatesSection,
+  hasExplicitLanguagesMention,
+} = await import('../dist/utils/experience.js');
 const { mergeCandidateRecord } = await import('../dist/services/dedup.js');
 const { parseCandidateWithAI } = await import('../dist/services/parser.js');
 const { buildCandidateEmbeddingText } = await import('../dist/services/search.js');
@@ -666,4 +676,194 @@ test('Experience-7: 候选人批量软删除移入回收站、重复幂等、恢
     body: JSON.stringify({ ids: ['abc'] }),
   });
   assert.equal(bad.status, 400);
+});
+
+test('Experience-8: 简历原文无独立项目经历板块时严禁将工作经历拆成 project_experience', async () => {
+  // Pure function checks (including BOSS 吴先生 real pattern with "项目背景：" & "项目经理/主管")
+  const bossWorkOnly = `吴先生 刚刚活跃
+44岁 | 硕士 | 10年以上
+工作经历  华友钴业-印尼 | 高级管理职位  2023.08 - 2026.09
+1. 统筹印尼园区自备电厂大宗能源物资采购保供。
+协鑫新能源 | 副总裁  2022.01 - 2023.07
+项目背景：埃塞俄比亚气田开发与天然气液化项目，配套LNG车辆改装。
+中石化尼日利亚 | 项目经理/主管  2004.07 - 2009.09
+1. 东方炼油厂总承包项目，负责政府关系协调。
+教育经历  中国石油大学（北京）  2009 - 2012
+油气田开发工程 | 硕士`;
+  assert.equal(hasExplicitProjectExperienceSection(bossWorkOnly), false);
+  assert.equal(hasExplicitProjectExperienceSection('项目经历：无\n工作经历：xxx'), false);
+  assert.equal(hasExplicitProjectExperienceSection('### 项目经历\n暂无'), false);
+  assert.equal(hasExplicitProjectExperienceSection('个人优势：项目经历非常丰富，擅长项目管理。'), false);
+
+  // Explicit headings MUST be allowed
+  assert.equal(hasExplicitProjectExperienceSection('项目经历  智慧电网调度平台  2022.01 - 2023.06\n负责算法研发'), true);
+  assert.equal(hasExplicitProjectExperienceSection('### 项目经历（共2段）\n1. 大模型微调平台'), true);
+  assert.equal(hasExplicitProjectExperienceSection('【科研项目】\n国家自然科学基金面上项目'), true);
+  assert.equal(hasExplicitProjectExperienceSection('Project Experience\nLLM Serving Engine'), true);
+  assert.equal(hasExplicitProjectExperienceSection('项目经验：\n供应链降本专项'), true);
+
+  // End-to-end parseCandidateWithAI hard guard against hallucinated LLM project_experience
+  let callCount = 0;
+  const mockLlm = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      callCount++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  name: '吴先生',
+                  highest_degree: '硕士',
+                  university: '中国石油大学（北京）',
+                  work_experience: [
+                    { company: '华友钴业-印尼', title: '高级管理职位', start_date: '2023-08', end_date: '2026-09', description: '大宗能源采购保供' },
+                  ],
+                  project_experience: [
+                    { name: '印尼园区自备电厂大宗能源采购保供', role: '统筹负责人', description: '模型硬拆出来的假项目' },
+                  ],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 80, total_tokens: 180 },
+        })
+      );
+    });
+  });
+  await new Promise((resolve) => mockLlm.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockLlm.address().port;
+  db.prepare(
+    "UPDATE model_providers SET base_url = ?, api_key = 'sk-mock-proj-guard', vendor = 'openai', model_name = 'mock-model', enabled = 1, is_default_text = 1 WHERE id = 'openai'"
+  ).run(`http://127.0.0.1:${mockPort}/v1`);
+
+  try {
+    // 1) No explicit project section -> stripped to []
+    const resWorkOnly = await parseCandidateWithAI({ text: bossWorkOnly, isWebPage: true, providerId: 'openai' });
+    assert.equal(resWorkOnly.work_experience.length, 1);
+    assert.deepEqual(resWorkOnly.project_experience, []);
+
+    // 2) With explicit project section -> preserved intact!
+    const withProj = `${bossWorkOnly}\n项目经历  印尼园区自备电厂大宗能源采购保供  2023.08 - 2026.09\n统筹LNG、动力煤全球采购。`;
+    const resWithProj = await parseCandidateWithAI({ text: withProj, isWebPage: true, providerId: 'openai' });
+    assert.equal(resWithProj.project_experience.length, 1);
+    assert.equal(resWithProj.project_experience[0].name, '印尼园区自备电厂大宗能源采购保供');
+    assert.equal(callCount, 2);
+  } finally {
+    db.prepare("UPDATE model_providers SET api_key = '', enabled = 0, is_default_text = 0 WHERE id = 'openai'").run();
+    mockLlm.close();
+  }
+});
+
+test('Experience-9: 科研经历、论文成果、资格证书、语言能力、我的技能 按原文精准提取、落库与搜索命中', async () => {
+  // Section guards (positive & negative)
+  const plainWorkOnly = '工作经历\n某公司 | 采购经理 2021-2024\n负责采购谈判与供应商管理。';
+  assert.equal(hasExplicitResearchExperienceSection(plainWorkOnly), false);
+  assert.equal(hasExplicitPublicationsSection(plainWorkOnly), false);
+  assert.equal(hasExplicitCertificatesSection(plainWorkOnly), false);
+  assert.equal(hasExplicitLanguagesMention(plainWorkOnly), false);
+
+  const richResume = `张三
+我的技能
+Python、PyTorch、大模型训练、算力调度
+科研经历
+清华大学交叉信息研究院 | 博士生研究 2020-2024
+从事分布式训练通信优化研究。
+论文成果
+2024 · NeurIPS · 一作 · Communication-Efficient LLM Training
+资格证书
+PMP、注册信息安全专业人员
+语言能力
+英语 · IELTS 7.5（日常工作语言）`;
+  assert.equal(hasExplicitResearchExperienceSection(richResume), true);
+  assert.equal(hasExplicitPublicationsSection(richResume), true);
+  assert.equal(hasExplicitCertificatesSection(richResume), true);
+  assert.equal(hasExplicitLanguagesMention(richResume), true);
+
+  // Create candidate with all 5 fields and verify round-trip + FTS/search
+  const created = await apiFetch('/api/candidates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: '张科研测试',
+      highest_degree: '博士',
+      university: '清华大学',
+      skills: ['Python', 'PyTorch', '算力调度'],
+      research_experience: [
+        { title: '分布式训练通信优化', institution: '清华大学', role: '核心成员', start_date: '2020', end_date: '2024', description: '降低通信延迟40%' },
+      ],
+      publications: ['2024 · NeurIPS · 一作 · Communication-Efficient LLM Training'],
+      certificates: ['PMP', 'CISP'],
+      languages: ['英语 · IELTS 7.5'],
+    }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.research_experience.length, 1);
+  assert.deepEqual(created.json.publications, ['2024 · NeurIPS · 一作 · Communication-Efficient LLM Training']);
+  assert.deepEqual(created.json.certificates, ['PMP', 'CISP']);
+  assert.deepEqual(created.json.languages, ['英语 · IELTS 7.5']);
+
+  // Verify LIKE search hits new fields (e.g. certificate/publication/language)
+  const searchPub = await apiFetch('/api/candidates?q=NeurIPS');
+  assert.ok(searchPub.json.some((c) => c.id === created.json.id));
+  const searchCert = await apiFetch('/api/candidates?q=CISP');
+  assert.ok(searchCert.json.some((c) => c.id === created.json.id));
+  const searchLang = await apiFetch('/api/candidates?q=IELTS');
+  assert.ok(searchLang.json.some((c) => c.id === created.json.id));
+
+  // End-to-end parseCandidateWithAI strips hallucinated sections when resume lacks them, keeps when present
+  const mockLlm = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  name: '张三',
+                  skills: ['Python', '大模型训练'],
+                  research_experience: [{ title: '分布式训练通信优化', institution: '清华大学' }],
+                  publications: ['2024 · NeurIPS · 一作 · Communication-Efficient LLM Training'],
+                  certificates: ['PMP'],
+                  languages: ['英语 · IELTS 7.5'],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 90, completion_tokens: 70, total_tokens: 160 },
+        })
+      );
+    });
+  });
+  await new Promise((resolve) => mockLlm.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockLlm.address().port;
+  db.prepare(
+    "UPDATE model_providers SET base_url = ?, api_key = 'sk-mock-rich', vendor = 'openai', model_name = 'mock-model', enabled = 1, is_default_text = 1 WHERE id = 'openai'"
+  ).run(`http://127.0.0.1:${mockPort}/v1`);
+  try {
+    const paddedPlain = `${plainWorkOnly}\n工作业绩：统筹多品类招标与降本增效工作，年采购规模超2亿元。`;
+    const stripped = await parseCandidateWithAI({ text: paddedPlain, isWebPage: true, providerId: 'openai' });
+    assert.deepEqual(stripped.research_experience, []);
+    assert.deepEqual(stripped.publications, []);
+    assert.deepEqual(stripped.certificates, []);
+    assert.deepEqual(stripped.languages, []);
+
+    const kept = await parseCandidateWithAI({ text: richResume, isWebPage: true, providerId: 'openai' });
+    assert.equal(kept.research_experience.length, 1);
+    assert.equal(kept.publications.length, 1);
+    assert.equal(kept.certificates.length, 1);
+    assert.equal(kept.languages.length, 1);
+    assert.deepEqual(kept.skills, ['Python', '大模型训练']);
+  } finally {
+    db.prepare("UPDATE model_providers SET api_key = '', enabled = 0, is_default_text = 0 WHERE id = 'openai'").run();
+    mockLlm.close();
+  }
 });

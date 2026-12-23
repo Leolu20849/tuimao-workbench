@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { inferSchoolTagsFromProfile } from '../services/universities.js';
 import {
   formatProjectExperienceText,
+  formatResearchExperienceText,
   formatWorkExperienceText,
   isPostdocDegree,
   mergeWorkExperience,
@@ -18,6 +19,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const ROOT_DIR = path.resolve(__dirname, '..', '..', '..');
+if (process.env.NODE_TEST_CONTEXT && !process.env.WORKBENCH_DATA_DIR) {
+  throw new Error(
+    '安全拦截：检测到测试环境（NODE_TEST_CONTEXT）但未设置 WORKBENCH_DATA_DIR，拒绝打开真实 data/workbench.db！'
+  );
+}
 export const DATA_DIR = process.env.WORKBENCH_DATA_DIR
   ? path.resolve(process.env.WORKBENCH_DATA_DIR)
   : path.join(ROOT_DIR, 'data');
@@ -167,6 +173,10 @@ export function syncCandidateIndex(candidateId: number): void {
 
   const workText = formatWorkExperienceText(row.work_experience);
   const projectText = formatProjectExperienceText(row.project_experience);
+  const researchText = formatResearchExperienceText(row.research_experience);
+  const pubsText = parseJsonStringArray(row.publications);
+  const certsText = parseJsonStringArray(row.certificates);
+  const langsText = parseJsonStringArray(row.languages);
 
   db.prepare(`
     INSERT INTO candidates_fts (
@@ -180,9 +190,9 @@ export function syncCandidateIndex(candidateId: number): void {
     tokenizeForFts(row.current_title),
     tokenizeForFts(`${row.university || ''} ${schoolTagsText} ${eduText}`),
     tokenizeForFts(`${row.highest_degree || ''} ${talentTypesText}`),
-    tokenizeForFts(skillsText),
+    tokenizeForFts(`${skillsText} ${certsText} ${langsText}`),
     tokenizeForFts(row.location),
-    tokenizeForFts(`${row.summary || ''} ${row.notes || ''}\n${workText}\n${projectText}`),
+    tokenizeForFts(`${row.summary || ''} ${row.notes || ''}\n${workText}\n${projectText}\n${researchText}\n${pubsText}`),
     tokenizeForFts(String(row.raw_resume_text || '').slice(0, 30000))
   );
 }
@@ -323,6 +333,10 @@ export function initDatabase(): void {
       education_history TEXT DEFAULT '[]', -- JSON array of education entries
       work_experience TEXT DEFAULT '[]', -- JSON array of work experience entries
       project_experience TEXT DEFAULT '[]', -- JSON array of project experience entries
+      research_experience TEXT DEFAULT '[]', -- JSON array of research experience entries
+      publications TEXT DEFAULT '[]', -- JSON array of paper/publication strings
+      certificates TEXT DEFAULT '[]', -- JSON array of qualification/certificate strings
+      languages TEXT DEFAULT '[]', -- JSON array of language proficiency strings
       summary TEXT DEFAULT '',
       raw_resume_text TEXT DEFAULT '',
       resume_file_name TEXT DEFAULT '',
@@ -420,7 +434,14 @@ export function initDatabase(): void {
   ensureColumn('candidates', 'education_history', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'work_experience', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'project_experience', "TEXT DEFAULT '[]'");
+  ensureColumn('candidates', 'research_experience', "TEXT DEFAULT '[]'");
+  ensureColumn('candidates', 'publications', "TEXT DEFAULT '[]'");
+  ensureColumn('candidates', 'certificates', "TEXT DEFAULT '[]'");
+  ensureColumn('candidates', 'languages', "TEXT DEFAULT '[]'");
   ensureColumn('candidates', 'deleted_at', 'TEXT DEFAULT NULL');
+  ensureColumn('candidates', 'enrich_status', "TEXT DEFAULT ''");
+  ensureColumn('candidates', 'enrich_error', "TEXT DEFAULT ''");
+  ensureColumn('candidates', 'enrich_updated_at', 'TEXT DEFAULT NULL');
   ensureColumn('daily_checkins', 'maimai_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('daily_checkins', 'wechat_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('candidate_activities', 'audio_path', "TEXT DEFAULT ''");
@@ -568,6 +589,43 @@ export function initDatabase(): void {
       is_default INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- One-click Extension Capture Async Enrichment Jobs (idempotency + background queue)
+    CREATE TABLE IF NOT EXISTS extension_capture_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_key TEXT NOT NULL UNIQUE,
+      candidate_id INTEGER,
+      action TEXT NOT NULL DEFAULT 'created', -- 'created' | 'merged'
+      status TEXT NOT NULL DEFAULT 'queued', -- 'queued' | 'running' | 'done' | 'failed'
+      source TEXT DEFAULT '',
+      channel TEXT DEFAULT '',
+      url TEXT DEFAULT '',
+      page_title TEXT DEFAULT '',
+      raw_text TEXT DEFAULT '',
+      screenshot_paths_json TEXT DEFAULT '[]',
+      prefer_vision INTEGER NOT NULL DEFAULT 0,
+      provider_name TEXT DEFAULT '',
+      model_name TEXT DEFAULT '',
+      error_message TEXT DEFAULT '',
+      duration_ms INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_capture_jobs_status ON extension_capture_jobs(status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_capture_jobs_candidate ON extension_capture_jobs(candidate_id, id DESC);
+
+    -- Zero-click Download Folder Watcher SHA-256 Deduplication Log
+    CREATE TABLE IF NOT EXISTS ingested_download_files (
+      file_hash TEXT PRIMARY KEY,
+      file_name TEXT NOT NULL,
+      file_path TEXT DEFAULT '',
+      candidate_id INTEGER,
+      status TEXT NOT NULL DEFAULT 'ingested', -- 'ingested' | 'skipped' | 'failed'
+      note TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE SET NULL
     );
   `);
 
@@ -763,6 +821,10 @@ function seedDefaultProvidersAndSettings(): void {
     ['asr_base_url', ''],
     ['asr_api_key', ''],
     ['asr_model', 'whisper-1'],
+    ['resume_parse_provider_id', ''],
+    ['watch_download_enabled', 'false'],
+    ['watch_download_dir', ''],
+    ['watch_download_resume_only', 'true'],
   ];
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)');

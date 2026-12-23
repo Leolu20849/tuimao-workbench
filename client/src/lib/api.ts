@@ -10,6 +10,7 @@ import type {
   Demand,
   DemandImportPreview,
   DemandImportResult,
+  DownloadWatcherStatus,
   ExtensionTokenInfo,
   FollowUpTask,
   HealthStatus,
@@ -854,8 +855,13 @@ export const api = {
         asr_model: string;
         has_asr_api_key: boolean;
         asr_api_key_masked: string;
+        resume_parse_provider_id?: string;
+        watch_download_enabled?: boolean;
+        watch_download_dir?: string;
+        watch_download_resume_only?: boolean;
       };
       backup: BackupStatus;
+      downloadWatcher?: DownloadWatcherStatus;
     }>('/api/settings'),
   getAsrStatus: () => request<AsrStatus>('/api/settings/asr-status'),
   addProvider: (payload: {
@@ -909,8 +915,17 @@ export const api = {
     asr_api_key?: string | null;
     clear_asr_api_key?: boolean;
     asr_model?: string;
+    resume_parse_provider_id?: string;
+    watch_download_enabled?: boolean;
+    watch_download_dir?: string;
+    watch_download_resume_only?: boolean;
   }) =>
-    request<{ ok: boolean; backup?: BackupStatus; asr?: AsrStatus }>('/api/settings/app', {
+    request<{
+      ok: boolean;
+      backup?: BackupStatus;
+      asr?: AsrStatus;
+      downloadWatcher?: DownloadWatcherStatus;
+    }>('/api/settings/app', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

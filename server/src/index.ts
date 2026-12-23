@@ -3,6 +3,8 @@ import { createApp } from './app.js';
 import { startReminderScheduler, stopReminderScheduler } from './services/notifier.js';
 import { startBackupScheduler, stopBackupScheduler } from './services/backup.js';
 import { startTaskEngineScheduler, stopTaskEngineScheduler } from './services/taskEngine.js';
+import { resumePendingCaptureJobs } from './services/captureEnricher.js';
+import { startDownloadWatcher, stopDownloadWatcher } from './services/downloadWatcher.js';
 
 initDatabase();
 
@@ -15,6 +17,9 @@ const server = app.listen(PORT, '127.0.0.1', () => {
   startBackupScheduler();
   startReminderScheduler();
   startTaskEngineScheduler();
+  const resumed = resumePendingCaptureJobs();
+  if (resumed > 0) console.log(`♻️ 已恢复 ${resumed} 个后台简历补全任务`);
+  startDownloadWatcher();
 });
 
 let shuttingDown = false;
@@ -27,6 +32,7 @@ function gracefulShutdown(signal: NodeJS.Signals): void {
   stopReminderScheduler();
   stopBackupScheduler();
   stopTaskEngineScheduler();
+  stopDownloadWatcher();
 
   const forceTimer = setTimeout(() => {
     console.warn('⚠️ 优雅关闭超时，执行 WAL 写入后强制退出');

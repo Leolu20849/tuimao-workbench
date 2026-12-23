@@ -1,6 +1,6 @@
 import { cleanInline } from '../shared/parsers.ts';
 import type { PageProfileChangedEvent, SpaChangeReason } from '../shared/types.ts';
-import { queryFirstText } from './types.ts';
+import { collectAccessibleDocs, selectPrimaryContainer } from './domDistiller.ts';
 
 export const SPA_DEBOUNCE_MS = 600;
 export const SPA_MAX_WAIT_MS = 1800;
@@ -13,48 +13,6 @@ export interface PageFingerprintInput {
   mockProfile?: string;
 }
 
-const PROFILE_HEADING_SELECTORS = [
-  '#candidate-name',
-  'main h1.text-heading-xlarge',
-  '.pv-text-details__left-panel h1',
-  '[data-view-name="profile-top-card"] h1',
-  'section[data-view-name*="profile"] h1',
-  '.top-card-layout__title',
-  '[class*="top-card"] h1',
-  '[class*="profile-name"]',
-  '[data-anonymize="person-name"]',
-  '.resume-detail-wrap .geek-name',
-  '.resume-box .geek-name',
-  '.geek-name',
-  '.resume-name',
-  '.candidate-name',
-  '.name-box .name',
-  '.resume-header .name',
-  '[class*="resume-name"]',
-  '[class*="candidate-name"]',
-  '.contact-name',
-  '.profile-name',
-  '#gsc_prf_in',
-  'main h1',
-  'article h1',
-  'h1',
-];
-
-const PROFILE_SUBHEADING_SELECTORS = [
-  '#candidate-headline',
-  '.pv-text-details__left-panel .text-body-medium',
-  '[data-view-name="profile-top-card"] .text-body-medium',
-  '.top-card-layout__headline',
-  '[class*="top-card"] .text-body-medium',
-  '[data-anonymize="headline"]',
-  '.resume-detail-wrap .info-labels',
-  '.geek-expect-box',
-  '.basic-info-list',
-  '.company-info',
-  '.position-info',
-  '.gsc_prf_il',
-];
-
 export function computePageFingerprint(input: PageFingerprintInput): string {
   const url = (input.url || '').trim();
   const title = cleanInline(input.title).slice(0, 120);
@@ -64,90 +22,37 @@ export function computePageFingerprint(input: PageFingerprintInput): string {
   return [url, title, heading, sub, mockProfile].join('||');
 }
 
-function collectSnapshotDocs(root: Document, out: Document[] = [], depth = 0, seen = new Set<Document>()): Document[] {
-  if (!root || seen.has(root)) return out;
-  seen.add(root);
-  out.push(root);
-  if (depth >= 4) return out;
+function readHeadingFromContainer(container: Element): { heading: string; subHeading: string } {
+  let heading = '';
+  let subHeading = '';
   try {
-    for (const frame of Array.from(root.querySelectorAll('iframe'))) {
-      try {
-        const fd = (frame as HTMLIFrameElement).contentDocument;
-        if (fd && fd.body) collectSnapshotDocs(fd, out, depth + 1, seen);
-      } catch {
-        // Cross-origin iframe
-      }
+    const h1 = container.querySelector('h1, h2');
+    if (h1) {
+      heading = cleanInline((h1 as HTMLElement).innerText || h1.textContent || '').slice(0, 80);
+    }
+    const rawSnippet = cleanInline(
+      ((container as HTMLElement).innerText || container.textContent || '').slice(0, 220)
+    );
+    if (!heading) {
+      heading = rawSnippet.slice(0, 80);
+    } else {
+      subHeading = rawSnippet.replace(heading, '').trim().slice(0, 100);
     }
   } catch {
     // ignore
   }
-  return out;
-}
-
-function isBossIframeContext(doc: Document): boolean {
-  try {
-    const href = doc.defaultView?.location?.href || doc.URL || '';
-    if (/zhipin\.com/i.test(href)) return true;
-    return doc.documentElement?.dataset?.mockSite === 'boss';
-  } catch {
-    return false;
-  }
-}
-
-function findActiveSnapshotRoot(doc: Document): Document | Element {
-  if (!isBossIframeContext(doc)) return doc;
-  const docs = collectSnapshotDocs(doc);
-
-  // Prefer the last visible resume modal/dialog container so switching candidates on a list page updates fingerprint
-  const modalSelectors = [
-    '.resume-detail-wrap',
-    '.resume-layout-wrap',
-    '.lib-standard-resume',
-    '.geek-resume-dialog',
-    '.resume-dialog',
-    '.resume-box',
-    '[class*="resume-detail"]',
-    '[class*="resume-layout"]',
-    '[class*="geek-detail"]',
-    '[class*="resume-dialog"]',
-    '.boss-popup__content',
-  ];
-
-  for (let dIdx = docs.length - 1; dIdx >= 0; dIdx--) {
-    const curDoc = docs[dIdx];
-    for (const sel of modalSelectors) {
-      try {
-        const nodes = Array.from(curDoc.querySelectorAll(sel));
-        for (let i = nodes.length - 1; i >= 0; i--) {
-          const el = nodes[i] as HTMLElement;
-          const txt = (el.innerText || el.textContent || '').trim();
-          if (txt.length < 30) continue;
-          const style = curDoc.defaultView?.getComputedStyle?.(el);
-          if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
-          return el;
-        }
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  return docs.length > 1 ? docs[docs.length - 1] : doc;
+  return { heading, subHeading };
 }
 
 export function readPageSnapshot(doc: Document, win: Window): PageFingerprintInput {
-  const root = findActiveSnapshotRoot(doc) as Document;
-  const rootText =
-    root !== doc
-      ? cleanInline(((root as unknown as HTMLElement).innerText || (root as unknown as HTMLElement).textContent || '').slice(0, 120))
-      : '';
-  const headingText = queryFirstText(root, PROFILE_HEADING_SELECTORS) || rootText;
-  const subHeadingText = queryFirstText(root, PROFILE_SUBHEADING_SELECTORS);
+  const docs = collectAccessibleDocs(doc, 3);
+  const { element } = selectPrimaryContainer(docs);
+  const { heading, subHeading } = readHeadingFromContainer(element);
   return {
     url: win.location?.href || '',
     title: doc.title || '',
-    headingText,
-    subHeadingText,
+    headingText: heading,
+    subHeadingText: subHeading,
     mockProfile: doc.documentElement?.dataset?.mockProfile || '',
   };
 }
@@ -211,7 +116,6 @@ export function createSpaMonitor(options: SpaMonitorOptions): SpaMonitorControll
   const schedule = (reason: SpaChangeReason) => {
     if (disposed) return;
 
-    // Preserve higher-priority explicit navigation/mock switch reasons over generic DOM mutations
     if (
       pendingReason === 'dom_mutation' ||
       reason === 'mock_switch' ||
@@ -267,10 +171,15 @@ export function createSpaMonitor(options: SpaMonitorOptions): SpaMonitorControll
 export function attachSpaMonitor(
   doc: Document,
   win: Window,
-  onProfileChanged: (event: PageProfileChangedEvent) => void
+  onProfileChanged: (event: PageProfileChangedEvent) => void,
+  getCanvasSample?: () => string
 ): SpaMonitorController {
   const monitor = createSpaMonitor({
-    getSnapshot: () => readPageSnapshot(doc, win),
+    getSnapshot: () => {
+      const snap = readPageSnapshot(doc, win);
+      const canvasSig = getCanvasSample?.() || '';
+      return canvasSig ? { ...snap, mockProfile: canvasSig } : snap;
+    },
     onChange: onProfileChanged,
     debounceMs: SPA_DEBOUNCE_MS,
     maxWaitMs: SPA_MAX_WAIT_MS,
@@ -292,13 +201,12 @@ export function attachSpaMonitor(
   const observers: MutationObserver[] = [];
   const observedBodies = new WeakSet<Node>();
 
-  const observeBody = (targetBody: HTMLElement | null | undefined, watchIframes = false) => {
+  const observeBody = (targetBody: HTMLElement | null | undefined) => {
     if (!targetBody || observedBodies.has(targetBody) || typeof MutationObserver === 'undefined') return;
     observedBodies.add(targetBody);
     const obs = new MutationObserver((mutations) => {
       for (const m of mutations) {
         if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-          if (watchIframes) attachIframeObservers();
           monitor.schedule('dom_mutation');
           return;
         }
@@ -311,27 +219,7 @@ export function attachSpaMonitor(
     observers.push(obs);
   };
 
-  const attachIframeObservers = (rootDoc: Document = doc, depth = 0) => {
-    if (depth > 4) return;
-    try {
-      for (const frame of Array.from(rootDoc.querySelectorAll('iframe'))) {
-        try {
-          const fd = (frame as HTMLIFrameElement).contentDocument;
-          if (fd?.body) {
-            observeBody(fd.body, true);
-            attachIframeObservers(fd, depth + 1);
-          }
-        } catch {
-          // Cross-origin iframe
-        }
-      }
-    } catch {
-      // ignore
-    }
-  };
-
   if (typeof MutationObserver !== 'undefined') {
-    // 1. Watch <title> text updates (lightweight SPA route indicator)
     const titleEl = doc.querySelector('title') || doc.head;
     if (titleEl) {
       const titleObserver = new MutationObserver(() => {
@@ -345,7 +233,6 @@ export function attachSpaMonitor(
       observers.push(titleObserver);
     }
 
-    // 2. Watch mock-linkedin profile dataset switch on <html>
     if (doc.documentElement) {
       const attrObserver = new MutationObserver(() => {
         monitor.schedule('mock_switch');
@@ -357,11 +244,7 @@ export function attachSpaMonitor(
       observers.push(attrObserver);
     }
 
-    // 3. Lightweight body childList observer for SPA drawer / modal / h1 swaps
-    // (same-origin iframe bridging is BOSS-only so other sites keep top-document behavior)
-    const bossIframeContext = isBossIframeContext(doc);
-    observeBody(doc.body, bossIframeContext);
-    if (bossIframeContext) attachIframeObservers();
+    observeBody(doc.body);
   }
 
   const originalDispose = monitor.dispose;

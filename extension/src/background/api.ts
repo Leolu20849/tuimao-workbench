@@ -1,9 +1,14 @@
 import { normalizeApiBase } from '../shared/sites.ts';
 import type {
+  AiExtractRequest,
+  AiExtractResponse,
   BackgroundResponse,
+  CaptureJobStatus,
   CaptureRequest,
   CaptureResponse,
   ExtensionConfig,
+  OneClickCaptureRequest,
+  OneClickCaptureResponse,
   OutreachRequest,
   OutreachResponse,
   PingResponse,
@@ -146,6 +151,21 @@ export function apiRadar(
   });
 }
 
+export function apiExtract(
+  config: ExtensionConfig,
+  payload: AiExtractRequest,
+  fetchImpl?: FetchLike
+): Promise<BackgroundResponse<AiExtractResponse>> {
+  return workbenchRequest<AiExtractResponse>({
+    method: 'POST',
+    path: '/api/extension/extract',
+    body: payload,
+    timeoutMs: 120_000,
+    config,
+    fetchImpl,
+  });
+}
+
 export function apiCapture(
   config: ExtensionConfig,
   payload: CaptureRequest,
@@ -171,6 +191,35 @@ export function apiOutreach(
     path: '/api/extension/outreach',
     body: payload,
     timeoutMs: 60_000,
+    config,
+    fetchImpl,
+  });
+}
+
+export function apiOneClickCapture(
+  config: ExtensionConfig,
+  payload: OneClickCaptureRequest,
+  fetchImpl?: FetchLike
+): Promise<BackgroundResponse<OneClickCaptureResponse>> {
+  return workbenchRequest<OneClickCaptureResponse>({
+    method: 'POST',
+    path: '/api/extension/one-click-capture',
+    body: payload,
+    timeoutMs: 25_000,
+    config,
+    fetchImpl,
+  });
+}
+
+export function apiGetCaptureJob(
+  config: ExtensionConfig,
+  jobId: number,
+  fetchImpl?: FetchLike
+): Promise<BackgroundResponse<CaptureJobStatus>> {
+  return workbenchRequest<CaptureJobStatus>({
+    method: 'GET',
+    path: `/api/extension/capture-jobs/${encodeURIComponent(String(jobId))}`,
+    timeoutMs: 10_000,
     config,
     fetchImpl,
   });

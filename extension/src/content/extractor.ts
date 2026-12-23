@@ -1,83 +1,26 @@
-import { cleanText, truncateRawText } from '../shared/parsers.ts';
+/**
+ * Universal, site-agnostic page snapshot extractor (0-token passive read).
+ *
+ * Responsibilities:
+ * 1. Distill the active visible profile/modal/main content into clean Markdown (zero site CSS selectors).
+ * 2. Extract only ultra-conservative clues (name/phone/email/wechat) for instant 0-token dedup radar.
+ * 3. Detect Canvas / image-only / font-obfuscated resumes so the Side Panel can guide multi-screenshot vision AI.
+ */
+import {
+  parseEmail,
+  parsePhone,
+  parseWechat,
+  sniffLocalProfileClues,
+  stripCandidateNameNoise,
+} from '../shared/parsers.ts';
 import { detectSiteFromUrl } from '../shared/sites.ts';
 import type { ExtractedCandidate } from '../shared/types.ts';
-import { bossAdapter } from './adapters/boss.ts';
-import { genericAdapter } from './adapters/generic.ts';
-import { liepinAdapter } from './adapters/liepin.ts';
-import { linkedinAdapter } from './adapters/linkedin.ts';
-import { maimaiAdapter } from './adapters/maimai.ts';
-import { scholarAdapter } from './adapters/scholar.ts';
-import { captureBossCanvasLines, collectAccessibleDocs, type CanvasLine } from './canvasResume.ts';
+import { distillPage } from './domDistiller.ts';
 import { computePageFingerprint, readPageSnapshot } from './spaMonitor.ts';
-import { evaluateProfileDetection, type AdapterContext, type SiteAdapter } from './types.ts';
 
-const ADAPTER_MAP: Record<string, SiteAdapter> = {
-  boss: bossAdapter,
-  liepin: liepinAdapter,
-  maimai: maimaiAdapter,
-  linkedin: linkedinAdapter,
-  scholar: scholarAdapter,
-  generic: genericAdapter,
-};
-
-function collectAccessibleFrameDocs(doc: Document): Document[] {
-  return collectAccessibleDocs(doc, 4);
-}
-
-function resolveEffectiveDocument(doc: Document, siteId: string): Document {
-  if (siteId !== 'boss') return doc;
-  const docs = collectAccessibleFrameDocs(doc);
-  if (docs.length <= 1) return doc;
-  // Prefer an iframe document that actually renders a resume modal / candidate detail container
-  const resumeMarkers = [
-    '.resume-layout-wrap',
-    '.resume-detail-wrap',
-    '.lib-standard-resume',
-    '.geek-resume-dialog',
-    '.resume-box',
-    '.geek-name',
-    '.work-exp-item',
-    '[class*="work-exp"]',
-    '[class*="resume-detail"]',
-    '[class*="resume-layout"]',
-  ];
-  for (let i = 1; i < docs.length; i++) {
-    const candidateDoc = docs[i];
-    for (const sel of resumeMarkers) {
-      try {
-        if (candidateDoc.querySelector(sel)) {
-          return candidateDoc;
-        }
-      } catch {}
-    }
-  }
-  // Fallback: if top document has minimal text and an iframe has rich text, use the richest iframe
-  const topLen = (doc.body?.innerText || '').trim().length;
-  let bestDoc = doc;
-  let bestLen = topLen;
-  for (let i = 1; i < docs.length; i++) {
-    const len = (docs[i].body?.innerText || '').trim().length;
-    if (len > bestLen + 120) {
-      bestDoc = docs[i];
-      bestLen = len;
-    }
-  }
-  return bestDoc;
-}
-
-function readVisibleBodyText(doc: Document, effectiveDoc?: Document): string {
-  // Passive read only: never mutate DOM, never scroll, never paginate
-  const target = effectiveDoc || doc;
-  const raw = target.body?.innerText || target.documentElement?.innerText || '';
-  return truncateRawText(cleanText(raw));
-}
-
-function readSelectionText(win: Window): string {
-  try {
-    return cleanText(win.getSelection()?.toString() || '');
-  } catch {
-    return '';
-  }
+function sniffExplicitNameFromText(text: string): string {
+  const m = text.match(/(?:姓名|候选人姓名|Name)\s*[:：]\s*([^\n|｜,，]{2,24})/i);
+  return m ? stripCandidateNameNoise(m[1]) : '';
 }
 
 export async function extractCandidateFromPage(
@@ -86,79 +29,60 @@ export async function extractCandidateFromPage(
   precomputedFingerprint?: string
 ): Promise<ExtractedCandidate> {
   const url = win.location?.href || '';
-  const title = doc.title || '';
   const mockSite = doc.documentElement?.dataset?.mockSite || null;
   const site = detectSiteFromUrl(url, mockSite);
-  const effectiveDoc = resolveEffectiveDocument(doc, site.siteId);
-  const selectionText = readSelectionText(effectiveDoc.defaultView || win) || readSelectionText(win);
-  const bodyText = readVisibleBodyText(doc, effectiveDoc);
-  const fingerprint = precomputedFingerprint ?? computePageFingerprint(readPageSnapshot(effectiveDoc, win));
 
-  let canvasLines: CanvasLine[] | undefined;
-  if (site.siteId === 'boss') {
-    try {
-      canvasLines = await captureBossCanvasLines(doc);
-    } catch {
-      canvasLines = undefined;
-    }
-  }
+  const distilled = distillPage(doc, win);
+  const fingerprint = precomputedFingerprint ?? computePageFingerprint(readPageSnapshot(doc, win));
 
-  const ctx: AdapterContext = {
-    doc: effectiveDoc,
-    url,
-    title,
-    selectionText,
-    bodyText,
-    site,
-    canvasLines,
-  };
+  const name =
+    distilled.titleHeading ||
+    sniffExplicitNameFromText(distilled.markdown) ||
+    '';
 
-  const adapter = ADAPTER_MAP[site.siteId] || genericAdapter;
-  const partial = adapter.extract(ctx);
-
-  const selectionUsed = Boolean(partial.selectionUsed);
-  const detection =
-    partial.isProfileDetected !== undefined
-      ? {
-          isProfileDetected: partial.isProfileDetected,
-          profileHint: partial.profileHint,
-          sanitizedName: partial.name ?? '',
-        }
-      : evaluateProfileDetection(partial, {
-          siteId: site.siteId,
-          url,
-          selectionUsed,
-          bodyLength: bodyText.length,
-        });
+  const phone = parsePhone(distilled.markdown);
+  const email = parseEmail(distilled.markdown);
+  const wechat = parseWechat(distilled.markdown);
+  const clues = sniffLocalProfileClues(distilled.markdown);
 
   return {
     url,
+    pageTitle: distilled.pageTitle,
     source: site.source,
     channel: site.channel,
     siteId: site.siteId,
     siteLabel: site.label,
-    name: detection.sanitizedName,
-    phone: partial.phone ?? '',
-    email: partial.email ?? '',
-    wechat: partial.wechat ?? '',
-    university: partial.university ?? '',
-    current_company: partial.current_company ?? '',
-    current_title: partial.current_title ?? '',
-    degree: partial.degree ?? '',
-    work_years: partial.work_years ?? null,
-    overseas_years: partial.overseas_years ?? null,
-    age: partial.age ?? null,
-    expected_salary: partial.expected_salary ?? '',
-    location: partial.location ?? '',
-    summary: partial.summary ?? '',
-    work_experience: partial.work_experience ?? [],
-    education_history: partial.education_history ?? [],
-    project_experience: partial.project_experience ?? [],
-    raw_text: partial.raw_text ?? (selectionText || bodyText),
-    selectionUsed,
-    fontObfuscationDetected: Boolean(partial.fontObfuscationDetected),
-    isProfileDetected: detection.isProfileDetected,
-    profileHint: detection.profileHint,
+    name,
+    phone,
+    email,
+    wechat,
+    university: clues.university,
+    school_tags: [],
+    current_company: clues.current_company,
+    current_title: clues.current_title,
+    degree: clues.degree,
+    work_years: clues.work_years,
+    overseas_years: clues.overseas_years,
+    age: clues.age,
+    birth_year: null,
+    gender: clues.gender,
+    expected_salary: clues.expected_salary,
+    talent_types: [],
+    skills: [],
+    location: clues.location,
+    summary: '',
+    work_experience: [],
+    education_history: [],
+    project_experience: [],
+    raw_text: distilled.markdown,
+    selectionUsed: distilled.selectionUsed,
+    fontObfuscationDetected: distilled.fontObfuscationDetected,
+    hasLargeCanvas: distilled.hasLargeCanvas || distilled.hasLargeResumeImage,
+    readability: distilled.readability,
+    readabilityHint: distilled.readabilityHint,
+    aiExtracted: false,
+    isProfileDetected: distilled.readability === 'readable' || Boolean(name),
+    profileHint: distilled.readabilityHint,
     fingerprint,
     extractedAt: Date.now(),
   };

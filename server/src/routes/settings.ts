@@ -9,6 +9,7 @@ import {
   testEmbeddingConnection,
 } from '../services/search.js';
 import { detectAsrEnvironment, getAsrConfig } from '../services/audio.js';
+import { getDownloadWatcherStatus, startDownloadWatcher } from '../services/downloadWatcher.js';
 import {
   isMaskedApiKey,
   isValidHttpUrl,
@@ -74,8 +75,13 @@ settingsRouter.get('/', (_req, res) => {
       has_asr_api_key: Boolean(asrCfg.asr_api_key),
       asr_api_key: asrMasked,
       asr_api_key_masked: asrMasked,
+      resume_parse_provider_id: getSetting('resume_parse_provider_id', ''),
+      watch_download_enabled: getSetting('watch_download_enabled', 'false') === 'true',
+      watch_download_dir: getSetting('watch_download_dir', ''),
+      watch_download_resume_only: getSetting('watch_download_resume_only', 'true') === 'true',
     },
     backup: getBackupStatus(),
+    downloadWatcher: getDownloadWatcherStatus(),
   });
 });
 
@@ -351,11 +357,31 @@ settingsRouter.put('/app', (req, res) => {
   ) {
     updates.push(['asr_api_key', b.asr_api_key.trim()]);
   }
+  if (b.resume_parse_provider_id !== undefined) {
+    updates.push(['resume_parse_provider_id', toText(b.resume_parse_provider_id).trim()]);
+  }
+  let touchWatcher = false;
+  if (b.watch_download_enabled !== undefined) {
+    const enabled = parseBooleanInput(b.watch_download_enabled);
+    if (enabled === null) return res.status(400).json({ error: '下载监听开关格式不正确' });
+    updates.push(['watch_download_enabled', String(enabled)]);
+    touchWatcher = true;
+  }
+  if (b.watch_download_dir !== undefined) {
+    updates.push(['watch_download_dir', toText(b.watch_download_dir).trim()]);
+    touchWatcher = true;
+  }
+  if (b.watch_download_resume_only !== undefined) {
+    const resumeOnly = parseBooleanInput(b.watch_download_resume_only);
+    if (resumeOnly === null) return res.status(400).json({ error: '仅监听简历开关格式不正确' });
+    updates.push(['watch_download_resume_only', String(resumeOnly)]);
+  }
 
   runInTransaction(() => {
     for (const [k, v] of updates) setSetting(k, v);
   });
-  res.json({ ok: true, backup: getBackupStatus(), asr: detectAsrEnvironment() });
+  const downloadWatcher = touchWatcher ? startDownloadWatcher() : getDownloadWatcherStatus();
+  res.json({ ok: true, backup: getBackupStatus(), asr: detectAsrEnvironment(), downloadWatcher });
 });
 
 settingsRouter.get('/asr-status', (_req, res) => {

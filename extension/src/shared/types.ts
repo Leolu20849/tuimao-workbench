@@ -6,6 +6,8 @@ export type CaptureMode = 'structured' | 'text' | 'screenshot';
 
 export type DuplicatePolicy = 'warn' | 'merge' | 'create';
 
+export type PageReadability = 'readable' | 'visual_only' | 'obfuscated' | 'sparse';
+
 export interface ExtensionConfig {
   apiBase: string;
   token: string;
@@ -46,6 +48,7 @@ export interface ProjectExperienceEntry {
 
 export interface ExtractedCandidate {
   url: string;
+  pageTitle?: string;
   source: string;
   channel: Channel;
   siteId: SiteId;
@@ -55,13 +58,18 @@ export interface ExtractedCandidate {
   email: string;
   wechat: string;
   university: string;
+  school_tags?: string[];
   current_company: string;
   current_title: string;
   degree: string;
   work_years: number | null;
   overseas_years: number | null;
   age: number | null;
+  birth_year?: number | null;
+  gender?: string;
   expected_salary: string;
+  talent_types?: string[];
+  skills?: string[];
   location: string;
   summary: string;
   work_experience?: WorkExperienceEntry[];
@@ -70,6 +78,12 @@ export interface ExtractedCandidate {
   raw_text: string;
   selectionUsed: boolean;
   fontObfuscationDetected: boolean;
+  hasLargeCanvas?: boolean;
+  readability: PageReadability;
+  readabilityHint?: string;
+  aiExtracted?: boolean;
+  aiProviderName?: string;
+  aiLatencyMs?: number;
   isProfileDetected?: boolean;
   profileHint?: string;
   fingerprint?: string;
@@ -99,6 +113,54 @@ export interface RadarRequest {
   expected_salary?: string;
   location?: string;
   raw_text?: string;
+  headerImageDataUrl?: string;
+}
+
+export interface AiExtractRequest {
+  mode: 'text' | 'screenshot';
+  url?: string;
+  pageTitle?: string;
+  source?: string;
+  raw_text?: string;
+  imageDataUrl?: string;
+  imageDataUrls?: string[];
+}
+
+export interface AiExtractResponse {
+  extracted: {
+    name: string;
+    degree: string;
+    highest_degree: string;
+    university: string;
+    school_tags: string[];
+    current_company: string;
+    current_title: string;
+    work_years: number | null;
+    overseas_years: number | null;
+    age: number | null;
+    birth_year: number | null;
+    gender: string;
+    expected_salary: string;
+    expected_salary_min: number | null;
+    expected_salary_max: number | null;
+    expected_salary_text: string;
+    talent_types: string[];
+    location: string;
+    phone: string;
+    email: string;
+    wechat: string;
+    skills: string[];
+    summary: string;
+    work_experience: WorkExperienceEntry[];
+    education_history: EducationEntry[];
+    project_experience: ProjectExperienceEntry[];
+  };
+  radar: RadarResponse;
+  usedAI: boolean;
+  providerName?: string;
+  modelName?: string;
+  latencyMs?: number;
+  warning?: string;
 }
 
 export interface DedupCandidateMatch {
@@ -137,6 +199,18 @@ export interface TopMatchDemand {
   alreadyRecommendedStage: string | null;
 }
 
+export interface RadarPreview {
+  name?: string;
+  degree?: string;
+  university?: string;
+  school_tags?: string[];
+  current_company?: string;
+  current_title?: string;
+  work_years?: number | null;
+  overseas_years?: number | null;
+  location?: string;
+}
+
 export interface RadarResponse {
   status: 'new' | 'existing' | 'collision';
   dedup: {
@@ -145,6 +219,60 @@ export interface RadarResponse {
   };
   collisions: CollisionRecord[];
   topMatches: TopMatchDemand[];
+  preview?: RadarPreview;
+}
+
+export interface OneClickCaptureRequest {
+  request_key: string;
+  url?: string;
+  pageTitle?: string;
+  source?: string;
+  channel?: Channel;
+  raw_text?: string;
+  fontObfuscationDetected?: boolean;
+  hasLargeCanvas?: boolean;
+  preferVision?: boolean;
+  imageDataUrl?: string;
+  imageDataUrls?: string[];
+  data?: Record<string, unknown>;
+  mergeTargetId?: number;
+  appendToCandidateId?: number;
+  autoCheckin?: boolean;
+}
+
+export interface OneClickCaptureResponse {
+  action: 'created' | 'merged' | 'appended';
+  deduplicated?: boolean;
+  candidate: {
+    id: number;
+    name: string;
+    enrich_status?: string;
+    [key: string]: unknown;
+  } | null;
+  jobId: number;
+  enrichStatus: 'queued' | 'running' | 'done' | 'failed';
+  screenshotCount?: number;
+  captureMethod?: 'canvas_direct' | 'scroll_capture' | 'single_viewport';
+  checkinUpdated: boolean;
+  radar: RadarResponse;
+}
+
+export interface CaptureJobStatus {
+  id: number;
+  candidate_id: number;
+  candidate_name: string;
+  highest_degree: string;
+  university: string;
+  current_company: string;
+  action: 'created' | 'merged';
+  status: 'queued' | 'running' | 'done' | 'failed';
+  enrich_status: string;
+  enrich_error: string;
+  provider_name: string;
+  model_name: string;
+  error_message: string;
+  duration_ms: number;
+  screenshot_count: number;
 }
 
 export interface CaptureRequest {
@@ -155,6 +283,7 @@ export interface CaptureRequest {
   data?: Record<string, unknown>;
   raw_text?: string;
   imageDataUrl?: string;
+  imageDataUrls?: string[];
   onDuplicate?: DuplicatePolicy;
   mergeTargetId?: number;
   autoCheckin?: boolean;
@@ -195,10 +324,17 @@ export interface OutreachResponse {
 export type BackgroundMessage =
   | { type: 'GET_CONFIG' }
   | { type: 'SAVE_CONFIG'; config: ExtensionConfig }
+  | { type: 'PAIR_FROM_WORKBENCH'; apiBase: string; token: string; force?: boolean }
   | { type: 'API_PING'; configOverride?: ExtensionConfig }
   | { type: 'API_RADAR'; payload: RadarRequest }
+  | { type: 'API_EXTRACT'; payload: AiExtractRequest }
   | { type: 'API_CAPTURE'; payload: CaptureRequest }
+  | { type: 'API_ONE_CLICK_CAPTURE'; payload: OneClickCaptureRequest }
+  | { type: 'API_GET_CAPTURE_JOB'; jobId: number }
   | { type: 'API_OUTREACH'; payload: OutreachRequest }
+  | { type: 'CAPSULE_ONE_CLICK_CAPTURE'; candidate?: ExtractedCandidate; appendToCandidateId?: number; mergeTargetId?: number; autoCheckin?: boolean }
+  | { type: 'OPEN_SIDE_PANEL' }
+  | { type: 'OPEN_URL'; url: string }
   | { type: 'EXTRACT_ACTIVE_TAB' }
   | { type: 'CAPTURE_SCREENSHOT' };
 
@@ -232,7 +368,16 @@ export interface PageProfileChangedEvent {
   tabId?: number;
 }
 
-export type SidePanelBroadcastEvent = ActiveTabChangedEvent | PageProfileChangedEvent;
+export interface CaptureCompletedEvent {
+  type: 'CAPTURE_COMPLETED';
+  url: string;
+  result: OneClickCaptureResponse;
+}
+
+export type SidePanelBroadcastEvent =
+  | ActiveTabChangedEvent
+  | PageProfileChangedEvent
+  | CaptureCompletedEvent;
 
 export interface ExtractPageMessage {
   type: 'EXTRACT_PAGE';

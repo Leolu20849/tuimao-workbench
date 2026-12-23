@@ -22,6 +22,15 @@ export interface ProjectExperienceEntry {
   description?: string;
 }
 
+export interface ResearchExperienceEntry {
+  title: string;
+  institution?: string;
+  role?: string;
+  start_date?: string;
+  end_date?: string;
+  description?: string;
+}
+
 export interface Demand {
   id: number;
   category: 'non_special' | 'special';
@@ -102,6 +111,10 @@ export interface Candidate {
   education_history?: EducationEntry[];
   work_experience?: WorkExperienceEntry[];
   project_experience?: ProjectExperienceEntry[];
+  research_experience?: ResearchExperienceEntry[];
+  publications?: string[];
+  certificates?: string[];
+  languages?: string[];
   expected_salary_min: number | null;
   expected_salary_max: number | null;
   expected_salary_text: string;
@@ -118,6 +131,8 @@ export interface Candidate {
   resume_file_name: string;
   resume_stored_path: string;
   notes: string;
+  enrich_status?: '' | 'queued' | 'running' | 'done' | 'failed';
+  enrich_error?: string;
   deleted_at?: string | null;
   rec_count?: number;
   activity_count?: number;
@@ -460,6 +475,16 @@ export interface NLSearchResponse {
 export interface ExtensionTokenInfo {
   token: string;
   apiBase: string;
+}
+
+export interface DownloadWatcherStatus {
+  enabled: boolean;
+  running: boolean;
+  dir: string;
+  resumeOnly: boolean;
+  ingestedCount: number;
+  lastIngestedAt: string | null;
+  error: string | null;
 }
 
 export interface RebuildSearchIndexResult {

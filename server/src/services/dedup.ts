@@ -3,9 +3,14 @@ import { computeEffectiveAge } from './parser.js';
 import { EducationEntry, inferSchoolTagsFromProfile } from './universities.js';
 import {
   mergeProjectExperience,
+  mergeResearchExperience,
+  mergeStringList,
   mergeWorkExperience,
   normalizeExperienceData,
+  sanitizeResearchExperience,
+  sanitizeStringList,
   type ProjectExperienceEntry,
+  type ResearchExperienceEntry,
   type WorkExperienceEntry,
 } from '../utils/experience.js';
 
@@ -16,6 +21,9 @@ export interface DedupCandidateInput {
   wechat?: string;
   university?: string;
   current_company?: string;
+  age?: number | null;
+  degree?: string;
+  work_years?: number | null;
   exclude_id?: number;
 }
 
@@ -57,6 +65,10 @@ export function hydrateCandidateRow(row: any): any {
     education_history: parseJsonArray<EducationEntry>(row.education_history),
     work_experience: parseJsonArray<WorkExperienceEntry>(row.work_experience),
     project_experience: parseJsonArray<ProjectExperienceEntry>(row.project_experience),
+    research_experience: parseJsonArray<ResearchExperienceEntry>(row.research_experience),
+    publications: parseJsonArray<string>(row.publications),
+    certificates: parseJsonArray<string>(row.certificates),
+    languages: parseJsonArray<string>(row.languages),
   };
 }
 
@@ -105,11 +117,19 @@ function hasTextOverlap(a: unknown, b: unknown): boolean {
   return false;
 }
 
+const GENERIC_HONORIFIC_NAME_RE = /^[\u4e00-\u9fff]{1,2}(?:先生|女士|小姐|同学|老师|总|博士|硕士|经理|候选人)$/;
+
 export function findDuplicateCandidates(input: DedupCandidateInput): DedupCheckResult {
   const inName = normalizeName(input.name);
   const inPhone = normalizePhone(input.phone);
   const inEmail = normalizeEmail(input.email);
   const inWechat = normalizeWechat(input.wechat);
+  const inAge = typeof input.age === 'number' && Number.isFinite(input.age) ? Math.trunc(input.age) : null;
+  const inDegree = String(input.degree || '').trim().toLowerCase();
+  const inWorkYears =
+    typeof input.work_years === 'number' && Number.isFinite(input.work_years)
+      ? Math.round(input.work_years)
+      : null;
   const excludeId = input.exclude_id ? Number(input.exclude_id) : null;
 
   if (!inName && !inPhone && !inEmail && !inWechat) {
@@ -146,6 +166,33 @@ export function findDuplicateCandidates(input: DedupCandidateInput): DedupCheckR
       }
       if (compOverlap) {
         suspectedReasons.push(`姓名相同且现任职单位重合 (${row.current_company})`);
+      }
+      // Fallback for header-only Canvas OCR where university/company may not be in the top strip yet
+      if (
+        !uniOverlap &&
+        !compOverlap &&
+        !GENERIC_HONORIFIC_NAME_RE.test(inName) &&
+        inName.length >= 2 &&
+        inAge !== null &&
+        inDegree &&
+        inWorkYears !== null
+      ) {
+        const rowAge = computeEffectiveAge(row.age, row.birth_year);
+        const rowDegree = String(row.highest_degree || '').trim().toLowerCase();
+        const rowWorkYears =
+          typeof row.work_years === 'number' && Number.isFinite(row.work_years)
+            ? Math.round(row.work_years)
+            : null;
+        if (
+          rowAge !== null &&
+          Math.abs(rowAge - inAge) <= 1 &&
+          rowDegree &&
+          rowDegree === inDegree &&
+          rowWorkYears !== null &&
+          Math.abs(rowWorkYears - inWorkYears) <= 1
+        ) {
+          suspectedReasons.push(`姓名、年龄(${rowAge})、学历(${row.highest_degree})及年限(${row.work_years}年)一致`);
+        }
       }
     }
 
@@ -247,6 +294,22 @@ export function mergeCandidateRecord(
   const mergedEdu = mergeEducationHistory(existingExp.education_history, incomingExp.education_history);
   const mergedWork = mergeWorkExperience(existingExp.work_experience, incomingExp.work_experience);
   const mergedProject = mergeProjectExperience(existingExp.project_experience, incomingExp.project_experience);
+  const mergedResearch = mergeResearchExperience(
+    sanitizeResearchExperience(parseJsonArray(existing.research_experience)),
+    sanitizeResearchExperience(incoming.research_experience)
+  );
+  const mergedPublications = mergeStringList(
+    parseJsonArray<string>(existing.publications),
+    sanitizeStringList(incoming.publications, 40, 320)
+  );
+  const mergedCertificates = mergeStringList(
+    parseJsonArray<string>(existing.certificates),
+    sanitizeStringList(incoming.certificates, 30, 160)
+  );
+  const mergedLanguages = mergeStringList(
+    parseJsonArray<string>(existing.languages),
+    sanitizeStringList(incoming.languages, 20, 120)
+  );
   const mergedTags = inferSchoolTagsFromProfile(
     mergedUniversity,
     mergedEdu,
@@ -295,6 +358,7 @@ export function mergeCandidateRecord(
       highest_degree = ?, university = ?, school_tags = ?,
       work_years = ?, overseas_years = ?, gender = ?, age = ?, birth_year = ?,
       education_history = ?, work_experience = ?, project_experience = ?,
+      research_experience = ?, publications = ?, certificates = ?, languages = ?,
       expected_salary_min = ?, expected_salary_max = ?, expected_salary_text = ?,
       talent_types = ?, current_company = ?, current_title = ?, location = ?,
       phone = ?, email = ?, wechat = ?, skills = ?, summary = ?,
@@ -313,6 +377,10 @@ export function mergeCandidateRecord(
     JSON.stringify(mergedEdu),
     JSON.stringify(mergedWork),
     JSON.stringify(mergedProject),
+    JSON.stringify(mergedResearch),
+    JSON.stringify(mergedPublications),
+    JSON.stringify(mergedCertificates),
+    JSON.stringify(mergedLanguages),
     mergedSalaryMin,
     mergedSalaryMax,
     mergedSalaryText,
