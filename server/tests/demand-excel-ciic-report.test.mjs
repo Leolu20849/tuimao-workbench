@@ -252,3 +252,62 @@ test('中智 CIIC 标准推荐报告模板为默认模板并完整导出原版�
   assert.ok(!blindXml.includes('13812345678'), '盲推模式不应包含手机号');
   assert.ok(blindXml.includes('盲推脱敏版'));
 });
+
+test('支持导入公司名称为空的「2026年引才需求」表头（含 领域/关键词/专业方向/岗位职责/岗位要求）', async () => {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['序号', '公司名称', '公司简介', '领域', '关键词', '岗位名称', '工作地点', '岗位职责', '岗位要求', '专业方向'],
+    [
+      1,
+      '',
+      '',
+      '人工智能',
+      '人工智能、电力大模型',
+      '行业大模型研发岗位',
+      '广州',
+      '带领团队攻克电力大模型关键核心技术。',
+      '具备5年以上工作经验者优先，熟练使用PyTorch、vLLM。',
+      '计算机科学、人工智能、数据科学等相关领域',
+    ],
+    [
+      2,
+      '',
+      '',
+      '能源经济',
+      '输电价格机制、电价管理',
+      '电价研究岗位',
+      '广州',
+      '深化跨省跨区输电价格机制研究。',
+      '电气类、能源经济类相关专业，博士学历。',
+      '电气类、能源经济类、经济学类、数学类相关业务专业，博士学历',
+    ],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, '2026年引才需求');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+  const form = new FormData();
+  form.append(
+    'file',
+    new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    '2026年引才需求.xlsx'
+  );
+  const previewRes = await fetch(`${baseUrl}/api/demands/import/preview`, {
+    method: 'POST',
+    body: form,
+  });
+  assert.equal(previewRes.status, 200);
+  const preview = await previewRes.json();
+  assert.equal(preview.totalParsed, 2, '空公司名称但有岗位名称的行不应被静默跳过');
+  assert.equal(preview.toCreate.length, 2);
+  assert.ok(
+    (preview.warnings || []).some((w) => String(w).includes('待补充公司')),
+    '应提示未填写公司名称已暂填为「待补充公司」'
+  );
+  assert.equal(preview.toCreate[0].company_name, '待补充公司');
+  assert.equal(preview.toCreate[0].demand_year, '2026');
+  assert.equal(preview.toCreate[0].business_field, '人工智能');
+  assert.equal(preview.toCreate[0].job_title, '行业大模型研发岗位');
+  assert.ok(preview.toCreate[0].directions.includes('电力大模型'));
+  assert.ok(preview.toCreate[0].directions.includes('计算机科学'));
+  assert.equal(preview.toCreate[1].min_degree, '博士');
+});

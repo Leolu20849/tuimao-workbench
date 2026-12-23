@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-23 11:18
+> 最后更新：2026-12-23 17:21
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -193,6 +193,9 @@
   - **验证**：`server/tests/experience.test.mjs` 新增 `Experience-9`，`server` `tsc` + **72/72 全部通过**，`client` `tsc --noEmit` + Vite 生产打包零错误零警告。
 - **推进看板卡片补齐悬停删除 / 撤回推荐按钮（2026-12-23）**：
   - 后端 `DELETE /api/matching/recommendations/:id` 与前端列表/已淘汰视图原本已有删除（撤回）入口，但默认看板视图卡片缺少直接入口；已在 `client/src/pages/PipelinePage.tsx` `renderBoardCard` 右下角补齐悬停浮现的垃圾桶按钮（`删除 / 撤回推荐`，带二次确认、阻止事件冒泡，删除后自动重算候选人人才库状态），并同步统一列表与已淘汰视图 tooltip；`client` `tsc --noEmit` + Vite 构建零错误零警告。
+- **修复「2026年引才需求」类无公司名 Excel 岗位表导入为 0 条问题（2026-12-23）**：
+  - **根因**：① 该表 15 行的「公司名称」列全空，旧解析器 `if (!company) continue;` 直接静默跳过全部行；② 「领域」占用了 `directions` 导致后面的「专业方向」被丢弃，「关键词」与「公司简介」未映射。
+  - **修复（`server/src/services/parser.ts`）**：① 允许无公司名但含岗位名称/方向/要求的行导入，暂填为「待补充公司」并在预览/导入 `warnings` 中明确提醒；② 将 `领域` 归入 `business_field`，支持 `关键词` + `专业方向` 双列合并写入 `directions`（`extraDirectionCols`），`公司简介` 归入 `notes`，`岗位要求` 显式归入 `requirements`，无年份列时自动从 Sheet 名提取（如 `2026年引才需求` → `2026`）；③ 新增 `server/tests/demand-excel-ciic-report.test.mjs` 回归用例，`server` `tsc` + **73/73 全部通过**。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（打开本地工作台 `http://127.0.0.1:3888` 将自动完成配对，也可在「设置 → 扩展与工具」点「一键连接插件」）。

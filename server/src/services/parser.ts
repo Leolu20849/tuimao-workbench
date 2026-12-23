@@ -452,7 +452,7 @@ function classifyHeaderCell(rawCell: unknown): DemandHeaderField | null {
   if (/^直属单位$|^直属企业$|^直属机构$/.test(s)) return 'direct_unit';
   if (/^岗位名称$|^职位名称$|^岗位$/.test(s)) return 'job_title';
   if (/^职位层级$|^岗位层级$|^职级$/.test(s)) return 'job_level';
-  if (/^业务领域$|^业务板块$/.test(s)) return 'business_field';
+  if (/^业务领域$|^业务板块$|^研究领域$|^所属领域$|^领域$/.test(s)) return 'business_field';
   if (/^需求人数$|^招聘人数$|^需求数量$|^人数$/.test(s)) return 'headcount';
   if (/^(?:工作地点)?[（(]?省份[)）]?$|^省$/.test(s)) return 'province';
   if (/^(?:工作地点)?[（(]?城市[)）]?$|^市$/.test(s)) return 'city';
@@ -471,12 +471,12 @@ function classifyHeaderCell(rawCell: unknown): DemandHeaderField | null {
   }
   if (/启动时间|立项时间|提出时间|创建时间|^时间$|^日期$/.test(s)) return 'start_time';
   if (/优先级|关注度|推进状态|紧迫度|跟进级别|^状态$/.test(s)) return 'priority';
-  if (/^其他岗位要求$|^岗位任职要求$|^任职要求$/.test(s)) return 'requirements';
-  if (/需求方向|岗位关键词|方向|专业方向|技术方向|^领域$/.test(s)) return 'directions';
+  if (/^其他岗位要求$|^岗位任职要求$|^任职要求$|^岗位要求$/.test(s)) return 'requirements';
+  if (/需求方向|岗位关键词|^关键词$|方向|专业方向|技术方向/.test(s)) return 'directions';
   if (/要求|门槛|任职|条件|画像|资质|^jd$/i.test(s)) return 'requirements';
   if (/地点|城市|地区|工作地|^base$/i.test(s)) return 'location';
   if (/附件|原台账|文档参考/.test(s)) return 'doc_ref';
-  if (/备注|说明|注意|红线|保密/.test(s)) return 'notes';
+  if (/备注|说明|注意|红线|保密|公司简介|企业简介|单位简介/.test(s)) return 'notes';
 
   return null;
 }
@@ -486,6 +486,7 @@ function detectDynamicHeaders(rows: any[][]): {
   dataStartRow: number;
   colMap: Partial<Record<DemandHeaderField, number>>;
   extraNoteCols: number[];
+  extraDirectionCols: number[];
 } | null {
   const maxScan = Math.min(5, rows.length);
   let best: {
@@ -493,6 +494,7 @@ function detectDynamicHeaders(rows: any[][]): {
     dataStartRow: number;
     colMap: Partial<Record<DemandHeaderField, number>>;
     extraNoteCols: number[];
+    extraDirectionCols: number[];
     score: number;
   } | null = null;
 
@@ -500,6 +502,7 @@ function detectDynamicHeaders(rows: any[][]): {
     const row = rows[r] || [];
     const colMap: Partial<Record<DemandHeaderField, number>> = {};
     const extraNoteCols: number[] = [];
+    const extraDirectionCols: number[] = [];
 
     for (let c = 0; c < row.length; c++) {
       const field = classifyHeaderCell(row[c]);
@@ -507,6 +510,9 @@ function detectDynamicHeaders(rows: any[][]): {
       if (field === 'notes') {
         if (colMap.notes === undefined) colMap.notes = c;
         else extraNoteCols.push(c);
+      } else if (field === 'directions') {
+        if (colMap.directions === undefined) colMap.directions = c;
+        else extraDirectionCols.push(c);
       } else if (colMap[field] === undefined) {
         colMap[field] = c;
       }
@@ -532,9 +538,12 @@ function detectDynamicHeaders(rows: any[][]): {
     }
 
     const mappedCount = Object.keys(colMap).length;
-    if (colMap.company_name !== undefined && mappedCount >= 3) {
+    const hasCoreIdentity =
+      colMap.company_name !== undefined ||
+      (colMap.job_title !== undefined && (colMap.requirements !== undefined || colMap.directions !== undefined));
+    if (hasCoreIdentity && mappedCount >= 3) {
       if (!best || mappedCount > best.score) {
-        best = { headerRowIndex: r, dataStartRow, colMap, extraNoteCols, score: mappedCount };
+        best = { headerRowIndex: r, dataStartRow, colMap, extraNoteCols, extraDirectionCols, score: mappedCount };
       }
     }
   }
@@ -545,6 +554,7 @@ function detectDynamicHeaders(rows: any[][]): {
     dataStartRow: best.dataStartRow,
     colMap: best.colMap,
     extraNoteCols: best.extraNoteCols,
+    extraDirectionCols: best.extraDirectionCols,
   };
 }
 
@@ -589,7 +599,7 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         : String(rows[1]?.join('') || '').includes('BSH') || String(rows[0]?.join('') || '').includes('需求人才类型');
 
     if (dynamic) {
-      const { colMap, dataStartRow, headerRowIndex, extraNoteCols } = dynamic;
+      const { colMap, dataStartRow, headerRowIndex, extraNoteCols, extraDirectionCols } = dynamic;
       const isSpecial =
         isSpecialByNameOrCells ||
         colMap.talent_type !== undefined ||
@@ -597,7 +607,10 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         colMap.talent_bsh !== undefined ||
         colMap.talent_phd !== undefined;
       const category: 'special' | 'non_special' = isSpecial ? 'special' : 'non_special';
+      const sheetYearMatch = sheetName.match(/(20\d{2})\s*年?/);
+      const sheetFallbackYear = sheetYearMatch ? sheetYearMatch[1] : '';
       let sheetParsed = 0;
+      let missingCompanyCount = 0;
 
       const cellStr = (r: any[], col?: number): string =>
         col !== undefined ? String(r[col] ?? '').trim() : '';
@@ -605,16 +618,29 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
 
       for (let i = dataStartRow; i < rows.length; i++) {
         const r = rows[i] || [];
-        const company = cellStr(r, colMap.company_name);
-        if (!company) continue;
+        const rawCompany = cellStr(r, colMap.company_name);
+        const jobTitle = cellStr(r, colMap.job_title);
+        const primaryDir = cellStr(r, colMap.directions);
+        const extraDirs = extraDirectionCols.map((c) => cellStr(r, c)).filter(Boolean);
+        const jobResponsibilities = cellStr(r, colMap.job_responsibilities);
+        const requirements = cellStr(r, colMap.requirements);
+
+        // Skip truly empty rows
+        if (!rawCompany && !jobTitle && !primaryDir && extraDirs.length === 0 && !requirements) {
+          continue;
+        }
         // Skip accidental repeated header row inside sheet
         if (
-          classifyHeaderCell(company) === 'company_name' &&
-          (classifyHeaderCell(cellStr(r, colMap.directions)) === 'directions' ||
-            classifyHeaderCell(cellStr(r, colMap.job_title)) === 'job_title')
+          rawCompany &&
+          classifyHeaderCell(rawCompany) === 'company_name' &&
+          (classifyHeaderCell(primaryDir) === 'directions' ||
+            classifyHeaderCell(jobTitle) === 'job_title')
         ) {
           continue;
         }
+
+        const company = rawCompany || '待补充公司';
+        if (!rawCompany) missingCompanyCount++;
 
         const groupName = cellStr(r, colMap.group_name);
         let directUnit = cellStr(r, colMap.direct_unit);
@@ -623,17 +649,14 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
         } else if (lastDirectUnit && company.startsWith(lastDirectUnit)) {
           directUnit = lastDirectUnit;
         }
-        const jobTitle = cellStr(r, colMap.job_title);
         const jobLevel = cellStr(r, colMap.job_level);
         const businessField = cellStr(r, colMap.business_field);
         const startTime = cellStr(r, colMap.start_time);
         const demandYearRaw = cellStr(r, colMap.demand_year);
-        const demandYear = demandYearRaw || extractDemandYear({ start_time: startTime });
+        const demandYear = demandYearRaw || extractDemandYear({ start_time: startTime }) || sheetFallbackYear;
         const priority =
           colMap.priority !== undefined ? normalizePriority(cellStr(r, colMap.priority)) : '重点关注';
-        const directions = cellStr(r, colMap.directions);
-        const jobResponsibilities = cellStr(r, colMap.job_responsibilities);
-        const requirements = cellStr(r, colMap.requirements);
+        const directions = Array.from(new Set([primaryDir, ...extraDirs].filter(Boolean))).join('；');
         const salaryText = cellStr(r, colMap.salary_text);
         const hardRequirementsText = cellStr(r, colMap.hard_requirements_text);
         const locationCol = cellStr(r, colMap.location);
@@ -705,6 +728,12 @@ export function parseDemandsExcelWithMeta(filePath: string): ParsedDemandsExcelR
           headcount,
         });
         sheetParsed++;
+      }
+
+      if (missingCompanyCount > 0) {
+        warnings.push(
+          `工作表「${sheetName}」中有 ${missingCompanyCount} 行未填写「公司名称」，已暂填为「待补充公司」，导入后可在职位详情中补全`
+        );
       }
 
       const mappedColumns: Record<string, number> = {};
