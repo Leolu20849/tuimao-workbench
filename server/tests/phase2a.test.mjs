@@ -591,14 +591,15 @@ test('Phase2A-5: Chrome 插件 Token 配对、CORS 安全隔离与 /api/extensio
       generateOutreachForDemandId: dems[0].id,
     }),
   });
+  // Merge into existing candidate should NOT double-count daily checkin
   assert.equal(capMerge.status, 200);
   const capMergeJson = await capMerge.json();
   assert.equal(capMergeJson.action, 'merged');
-  assert.equal(capMergeJson.checkinUpdated, true);
+  assert.equal(capMergeJson.checkinUpdated, false);
   assert.ok(capMergeJson.candidate.skills.includes('大模型'));
   assert.ok(capMergeJson.candidate.skills.includes('液冷'));
   assert.ok(capMergeJson.outreach && capMergeJson.outreach.script.length > 20);
-  assert.equal((await apiFetch('/api/dashboard')).json.today.liepin_count, beforeLiepin + 1);
+  assert.equal((await apiFetch('/api/dashboard')).json.today.liepin_count, beforeLiepin);
 
   // 8b. /api/extension/capture screenshot mode persists screenshot cleanly
   const tinyPngBase64 =

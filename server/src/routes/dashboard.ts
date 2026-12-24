@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { db, getSetting } from '../db/database.js';
+import { appendAuditLog } from '../services/auditLog.js';
 import { classifyTaskBucket, scanAndGenerateTasks } from '../services/taskEngine.js';
 import { DASHBOARD_PERIOD_SET, toText } from '../utils/validate.js';
 
@@ -18,7 +19,8 @@ export type CheckinChannel = 'boss' | 'liepin' | 'linkedin' | 'maimai' | 'wechat
 export function incrementDailyCheckin(
   channel: CheckinChannel,
   delta = 1,
-  dateStr = getTodayDateString()
+  dateStr = getTodayDateString(),
+  auditMeta?: { source?: string; candidateId?: number; url?: string }
 ): {
   checkin_date: string;
   boss_count: number;
@@ -61,6 +63,22 @@ export function incrementDailyCheckin(
       updated_at = datetime('now', 'localtime')
   `).run(dateStr, boss, liepin, linkedin, maimai, wechat, targetCount, note);
 
+  const total = boss + liepin + linkedin + maimai + wechat;
+  appendAuditLog('CHECKIN', {
+    source: auditMeta?.source || 'extension_auto',
+    date: dateStr,
+    channel,
+    delta: delta >= 0 ? `+${delta}` : String(delta),
+    boss,
+    liepin,
+    linkedin,
+    maimai,
+    wechat,
+    total,
+    candidate_id: auditMeta?.candidateId,
+    url: auditMeta?.url,
+  });
+
   return {
     checkin_date: dateStr,
     boss_count: boss,
@@ -69,7 +87,7 @@ export function incrementDailyCheckin(
     maimai_count: maimai,
     wechat_count: wechat,
     target_count: targetCount,
-    total: boss + liepin + linkedin + maimai + wechat,
+    total,
     note,
   };
 }
@@ -429,6 +447,20 @@ dashboardRouter.post('/checkin', (req, res) => {
       updated_at = datetime('now', 'localtime')
   `).run(today, boss, liepin, linkedin, maimai, wechat, targetCount, note);
 
+  const total = boss + liepin + linkedin + maimai + wechat;
+  appendAuditLog('CHECKIN', {
+    source: 'dashboard_manual',
+    date: today,
+    channel: b.channel ? String(b.channel) : 'direct_set',
+    delta: delta !== null ? (delta >= 0 ? `+${delta}` : String(delta)) : undefined,
+    boss,
+    liepin,
+    linkedin,
+    maimai,
+    wechat,
+    total,
+  });
+
   res.json({
     checkin_date: today,
     boss_count: boss,
@@ -437,7 +469,7 @@ dashboardRouter.post('/checkin', (req, res) => {
     maimai_count: maimai,
     wechat_count: wechat,
     target_count: targetCount,
-    total: boss + liepin + linkedin + maimai + wechat,
+    total,
     note,
   });
 });

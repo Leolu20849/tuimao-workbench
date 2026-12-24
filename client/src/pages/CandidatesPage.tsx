@@ -173,19 +173,49 @@ function parseNoteProvenance(notes: string) {
 }
 
 function renderLinkifiedText(text: string) {
-  const parts = (text || '').split(/(https?:\/\/[^\s)]+)/g);
-  if (parts.length === 1) return text;
-  return parts.map((part, i) => {
-    if (!/^https?:\/\//i.test(part)) return <React.Fragment key={i}>{part}</React.Fragment>;
+  const input = text || '';
+  const urlRe = /https?:\/\/[^\s\uFF08\uFF09<>"]+/g;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = urlRe.exec(input)) !== null) {
+    let rawUrl = match[0];
+    let trailing = '';
+    // Trim unbalanced trailing ASCII ')' or punctuation without breaking URLs that contain balanced (...) query params
+    while (rawUrl.length > 0) {
+      const lastChar = rawUrl[rawUrl.length - 1];
+      if (lastChar === ')') {
+        const opens = (rawUrl.match(/\(/g) || []).length;
+        const closes = (rawUrl.match(/\)/g) || []).length;
+        if (closes > opens) {
+          trailing = lastChar + trailing;
+          rawUrl = rawUrl.slice(0, -1);
+          continue;
+        }
+      } else if (lastChar === ',' || lastChar === '.' || lastChar === ';') {
+        trailing = lastChar + trailing;
+        rawUrl = rawUrl.slice(0, -1);
+        continue;
+      }
+      break;
+    }
+
+    if (match.index > lastIndex) {
+      nodes.push(<React.Fragment key={`t-${keyIdx++}`}>{input.slice(lastIndex, match.index)}</React.Fragment>);
+    }
+
     let label = '查看原链接';
     try {
-      const host = new URL(part).hostname.replace(/^www\./, '');
+      const host = new URL(rawUrl).hostname.replace(/^www\./, '');
       if (host) label = `${host} 链接`;
     } catch {}
-    return (
+
+    nodes.push(
       <a
-        key={i}
-        href={part}
+        key={`a-${keyIdx++}`}
+        href={rawUrl}
         target="_blank"
         rel="noreferrer"
         className="font-medium text-blue-600 hover:underline break-all"
@@ -193,7 +223,18 @@ function renderLinkifiedText(text: string) {
         {label}
       </a>
     );
-  });
+
+    if (trailing) {
+      nodes.push(<React.Fragment key={`p-${keyIdx++}`}>{trailing}</React.Fragment>);
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex === 0) return input;
+  if (lastIndex < input.length) {
+    nodes.push(<React.Fragment key={`t-${keyIdx++}`}>{input.slice(lastIndex)}</React.Fragment>);
+  }
+  return nodes;
 }
 
 export function CandidatesPage({
@@ -5283,7 +5324,7 @@ export function CandidatesPage({
                                   )}
                                 </div>
                               ) : (
-                                <p className="whitespace-pre-wrap leading-relaxed text-slate-700">
+                                <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed text-slate-700">
                                   {renderLinkifiedText(act.content)}
                                 </p>
                               )}

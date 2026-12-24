@@ -365,3 +365,65 @@ test('dedup matches header-only Canvas OCR (name+age+degree+work_years) without 
     mockServer.close();
   }
 });
+
+test('merging an existing candidate via one-click-capture does not double-count checkin, and audit.log records events', async () => {
+  const beforeDash = await (await fetch(`${baseUrl}/api/dashboard`)).json();
+  const beforeLinkedin = beforeDash.today.linkedin_count;
+
+  // Create fresh LinkedIn candidate -> checkin +1
+  const createResp = await fetch(`${baseUrl}/api/extension/one-click-capture`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Workbench-Token': token },
+    body: JSON.stringify({
+      request_key: `li-create-${Date.now()}`,
+      url: 'https://www.linkedin.com/in/audit-test-phd/',
+      source: '领英',
+      channel: 'linkedin',
+      autoCheckin: true,
+      data: { name: '林审博', phone: '13977778888', university: '清华大学' },
+    }),
+  });
+  assert.equal(createResp.status, 201);
+  const created = await createResp.json();
+  assert.equal(created.action, 'created');
+  assert.equal(created.checkinUpdated, true);
+
+  const afterCreateDash = await (await fetch(`${baseUrl}/api/dashboard`)).json();
+  assert.equal(afterCreateDash.today.linkedin_count, beforeLinkedin + 1);
+
+  // Re-capturing same LinkedIn candidate -> merged, must NOT increment linkedin_count again
+  const mergeResp = await fetch(`${baseUrl}/api/extension/one-click-capture`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Workbench-Token': token },
+    body: JSON.stringify({
+      request_key: `li-merge-${Date.now()}`,
+      url: 'https://www.linkedin.com/in/audit-test-phd/',
+      source: '领英',
+      channel: 'linkedin',
+      autoCheckin: true,
+      data: { name: '林审博', phone: '13977778888', location: '上海' },
+    }),
+  });
+  assert.equal(mergeResp.status, 200);
+  const merged = await mergeResp.json();
+  assert.equal(merged.action, 'merged');
+  assert.equal(merged.checkinUpdated, false);
+
+  const afterMergeDash = await (await fetch(`${baseUrl}/api/dashboard`)).json();
+  assert.equal(afterMergeDash.today.linkedin_count, beforeLinkedin + 1);
+
+  // Manual dashboard checkin +1 should also be logged
+  const manualResp = await fetch(`${baseUrl}/api/dashboard/checkin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'linkedin', delta: 1 }),
+  });
+  assert.equal(manualResp.status, 200);
+
+  const auditPath = path.join(tmpDir, 'logs', 'audit.log');
+  assert.ok(fs.existsSync(auditPath), 'audit.log should be created under DATA_DIR/logs');
+  const logText = fs.readFileSync(auditPath, 'utf-8');
+  assert.match(logText, /\[CHECKIN\].*source=extension_one_click.*channel=linkedin/);
+  assert.match(logText, /\[CAPTURE\].*action=merged.*checkin_updated=false/);
+  assert.match(logText, /\[CHECKIN\].*source=dashboard_manual.*channel=linkedin/);
+});

@@ -25,6 +25,7 @@ import {
   scheduleCaptureEnrichment,
 } from '../services/captureEnricher.js';
 import { CheckinChannel, incrementDailyCheckin } from './dashboard.js';
+import { appendAuditLog } from '../services/auditLog.js';
 import { parsePositiveIntId } from '../utils/validate.js';
 
 export const extensionRouter = Router();
@@ -705,10 +706,24 @@ extensionRouter.post('/capture', async (req, res) => {
     }
 
     let checkinUpdated = false;
-    if (autoCheckin) {
-      incrementDailyCheckin(channel, 1);
+    if (autoCheckin && action === 'created') {
+      incrementDailyCheckin(channel, 1, undefined, {
+        source: 'extension_capture',
+        candidateId: candidate.id,
+        url,
+      });
       checkinUpdated = true;
     }
+
+    appendAuditLog('CAPTURE', {
+      source: 'extension_capture',
+      mode,
+      action,
+      candidate_id: candidate.id,
+      channel,
+      checkin_updated: checkinUpdated,
+      url,
+    });
 
     let outreach: { demand_id: number; script: string } | null = null;
     if (b.generateOutreachForDemandId) {
@@ -914,10 +929,24 @@ extensionRouter.post('/one-click-capture', (req, res) => {
     }
 
     let checkinUpdated = false;
-    if (autoCheckin) {
-      incrementDailyCheckin(channel, 1);
+    if (autoCheckin && action === 'created') {
+      incrementDailyCheckin(channel, 1, undefined, {
+        source: 'extension_one_click',
+        candidateId: candidate.id,
+        url,
+      });
       checkinUpdated = true;
     }
+
+    appendAuditLog('CAPTURE', {
+      source: 'extension_one_click',
+      action,
+      candidate_id: candidate.id,
+      channel,
+      checkin_updated: checkinUpdated,
+      screenshots: savedPaths.length,
+      url,
+    });
 
     // Create job record & trigger detached background enrichment
     const initialStatus = shouldEnrich ? 'queued' : 'done';

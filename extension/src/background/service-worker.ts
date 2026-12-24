@@ -1,4 +1,4 @@
-import { isRestrictedUrl } from '../shared/sites.ts';
+import { detectSiteFromUrl, isNonProfileListingUrl, isRestrictedUrl } from '../shared/sites.ts';
 import type {
   ActiveTabChangedEvent,
   BackgroundMessage,
@@ -459,6 +459,18 @@ async function performOneClickCapture(opts: {
   const url = cand?.url || tab.url || '';
   const isAppendExplicit = Boolean(opts.appendToCandidateId);
   let appendTargetId = opts.appendToCandidateId;
+
+  // Guard against accidental Option+S / context-menu / capsule capture on search/feed/messaging listing pages
+  const detectedSite = detectSiteFromUrl(url, cand?.siteId === 'linkedin' ? 'linkedin' : null);
+  const effectiveSiteId = cand?.siteId || detectedSite.siteId;
+  if (!appendTargetId && isNonProfileListingUrl(url, effectiveSiteId) && !cand?.hasLargeCanvas) {
+    flashBadge('×', '#d97706', 2800);
+    return {
+      ok: false,
+      code: 'RESTRICTED_PAGE',
+      error: `当前为${detectedSite.shortLabel}列表/搜索页，请打开具体候选人详情页后再入库`,
+    };
+  }
 
   // Smart append: if user presses Alt+S again on the exact same URL within 3 minutes and
   // the page is a Canvas/image resume, automatically attach the scrolled screenshot to the same candidate!

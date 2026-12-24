@@ -110,6 +110,13 @@ test('workbench deep-link builders generate hash URLs for settings, candidates, 
 test('isNonProfileListingUrl distinguishes feed/search pages from single-profile pages', () => {
   assert.equal(isNonProfileListingUrl('https://www.linkedin.com/feed/', 'linkedin'), true);
   assert.equal(isNonProfileListingUrl('https://www.linkedin.com/search/results/people/', 'linkedin'), true);
+  assert.equal(
+    isNonProfileListingUrl(
+      'https://www.linkedin.com/search/results/people/?keywords=(Data%20Scientist)&start=25&trk=SEARCH_GLOBAL&uiOrigin=PAGINATION',
+      'linkedin'
+    ),
+    true
+  );
   assert.equal(isNonProfileListingUrl('https://www.linkedin.com/in/wei-zhang/', 'linkedin'), false);
   assert.equal(
     isNonProfileListingUrl(

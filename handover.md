@@ -1,6 +1,6 @@
 # 腿毛工作台 · 项目交接文档 (Handover)
 
-> 最后更新：2026-12-23 17:21
+> 最后更新：2026-12-24 13:38
 
 ## 1. 项目背景与目标
 专为央国企高层次人才引进（海外引才专项 CC / BSH / 应届博士 + 非专项高端社招）个人猎头打造的 **100% 本地化部署 AI 工作台**，运行于 Mac Mini，实现：
@@ -196,6 +196,11 @@
 - **修复「2026年引才需求」类无公司名 Excel 岗位表导入为 0 条问题（2026-12-23）**：
   - **根因**：① 该表 15 行的「公司名称」列全空，旧解析器 `if (!company) continue;` 直接静默跳过全部行；② 「领域」占用了 `directions` 导致后面的「专业方向」被丢弃，「关键词」与「公司简介」未映射。
   - **修复（`server/src/services/parser.ts`）**：① 允许无公司名但含岗位名称/方向/要求的行导入，暂填为「待补充公司」并在预览/导入 `warnings` 中明确提醒；② 将 `领域` 归入 `business_field`，支持 `关键词` + `专业方向` 双列合并写入 `directions`（`extraDirectionCols`），`公司简介` 归入 `notes`，`岗位要求` 显式归入 `requirements`，无年份列时自动从 Sheet 名提取（如 `2026年引才需求` → `2026`）；③ 新增 `server/tests/demand-excel-ciic-report.test.mjs` 回归用例，`server` `tsc` + **73/73 全部通过**。
+- **领英非简历页防误采、合并老档案不重复打卡、前端打卡提示/时间轴链接修复与轻量审计日志（2026-12-24）**：
+  - **插件非简历列表页硬拦截**：`extension/src/content/floatingCapsule.ts` 与 `extension/src/background/service-worker.ts` 接入 `isNonProfileListingUrl` 校验（无大 Canvas 简历弹窗时），拦截领英 `/search/`（如全局搜索翻页 `trk=SEARCH_GLOBAL`）、`/feed/`、`/messaging/`、`/talent/hire/.../manage/all` 等非个人主页自动弹胶囊及误按 `Option+S`/右键一键入库，扩展 `extension/tests/sites.test.ts` 回归用例。
+  - **合并老档案不重复累加今日寻访 + 轻量本地审计日志**：`server/src/routes/extension.ts` 在 `/capture` 与 `/one-click-capture` 中仅当 `action === 'created'` 时自动执行今日寻访 `+1`（`merged` 合并更新不再虚增寻访）；新增 `server/src/services/auditLog.ts`，将每次寻访计数变更与插件入库（含来源 `dashboard_manual`/`extension_one_click`/`extension_capture`、渠道、动作、变动量、URL，零密钥零简历隐私）以单行纯文本写入 `data/logs/audit.log`（超过 2 MB 自动轮转 `.1`）。
+  - **前端打卡 Toast 反馈 & 时间轴长 URL 修复**：`client/src/pages/DashboardPage.tsx` 手动点击 `+1/+5/+10/-1` 弹出轻量 Toast 防止无感误触；`client/src/pages/CandidatesPage.tsx` 重构 `renderLinkifiedText` 兼容含平衡括号 `(...)` 的领英长链接且不再在中文括号 `）` 处误截断，同时补充 `break-words [overflow-wrap:anywhere]` 彻底消除时间轴文本撑破右边框问题。
+  - **验证与构建**：`server` `tsc` + **74/74 全部通过**，`client` `tsc --noEmit` + Vite 生产打包零警告通过，`extension` `tsc --noEmit` + **36/36 全部通过**并已重新打包 `extension/dist`。
 
 ## 5. 下一步待办 / 可选扩展
 - 前往 Chrome `chrome://extensions/` 点击刷新图标加载最新 `/Users/a1-6/Projects/腿毛工作台/extension/dist`（打开本地工作台 `http://127.0.0.1:3888` 将自动完成配对，也可在「设置 → 扩展与工具」点「一键连接插件」）。

@@ -333,6 +333,26 @@ export function DashboardPage({
       });
       if (delta > 0 && updated.total >= updated.target_count && prevTotal < updated.target_count) {
         toast('success', `今日 ${updated.target_count} 条触达目标已达成！`);
+      } else if (actualDelta !== 0) {
+        const labelMap: Record<typeof channel, string> = {
+          boss: 'BOSS 直聘',
+          liepin: '猎聘网',
+          linkedin: 'LinkedIn 领英',
+          maimai: '脉脉',
+          wechat: '微信 / 转介绍',
+        };
+        const chCount =
+          channel === 'boss'
+            ? updated.boss_count
+            : channel === 'liepin'
+              ? updated.liepin_count
+              : channel === 'linkedin'
+                ? updated.linkedin_count
+                : channel === 'maimai'
+                  ? updated.maimai_count || 0
+                  : updated.wechat_count || 0;
+        const sign = actualDelta > 0 ? `+${actualDelta}` : String(actualDelta);
+        toast('info', `${labelMap[channel]} ${sign}（今日 ${chCount} 条）`);
       }
     } catch (e: any) {
       toast('error', e.message);

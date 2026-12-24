@@ -7,7 +7,7 @@
  * - Supports incremental "+补拍" for long Canvas resumes and detached background enrichment status
  * - Never mutates business DOM, never auto-scrolls, never auto-clicks
  */
-import { getWorkbenchCandidateUrl } from '../shared/sites.ts';
+import { getWorkbenchCandidateUrl, isNonProfileListingUrl } from '../shared/sites.ts';
 import type {
   BackgroundResponse,
   CaptureJobStatus,
@@ -387,6 +387,13 @@ export class FloatingCapsuleController {
     const fp = `${extracted.fingerprint || `${extracted.url}||${extracted.name}`}${canvasSig ? `||c:${canvasSig}` : ''}`;
     const isDifferentProfile = Boolean(fp && fp !== this.lastFingerprint);
     if (!opts?.force && !isDifferentProfile && this.state.radar) {
+      return;
+    }
+
+    // Never auto-show floating capsule on non-profile listing/search/feed pages (unless a Canvas resume modal is open)
+    if (isNonProfileListingUrl(extracted.url, extracted.siteId) && !extracted.hasLargeCanvas) {
+      this.state.visible = false;
+      this.render();
       return;
     }
 
